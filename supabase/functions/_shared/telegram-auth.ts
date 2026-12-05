@@ -61,6 +61,31 @@ export async function verifyTelegramAuth(
   return constantTimeEqual(toHex(sig), hash);
 }
 
+export const DEFAULT_AUTH_EMAIL_DOMAIN = 'hq360.example.com';
+const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * Synthetic, never-mailed auth email for a Telegram-only user: tg<id>@<domain>.
+ * `domain` comes from the optional HQ_AUTH_EMAIL_DOMAIN env var; blank or malformed → default.
+ */
+export function authEmail(telegramId: number, domain?: string): string {
+  const d = (domain ?? '').trim().toLowerCase();
+  return `tg${telegramId}@${DOMAIN_RE.test(d) ? d : DEFAULT_AUTH_EMAIL_DOMAIN}`;
+}
+
+/**
+ * True only for an auth user that tg-login itself created for this Telegram id.
+ * app_metadata is writable only with the service role, so a user who pre-registered the
+ * predictable synthetic email through public signUp can never pass this check.
+ */
+export function isTelegramUser(
+  user: { app_metadata?: Record<string, unknown> } | null | undefined,
+  telegramId: number,
+): boolean {
+  const meta = user?.app_metadata;
+  return !!meta && meta.provider === 'telegram' && meta.telegram_id === telegramId;
+}
+
 /**
  * The id of the invited person for a verified Telegram identity, or null.
  * Bound Telegram user id wins (survives username changes). Otherwise the username,

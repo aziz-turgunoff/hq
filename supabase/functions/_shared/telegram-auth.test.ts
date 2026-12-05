@@ -1,6 +1,12 @@
 import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { matchPerson, verifyTelegramAuth, type PersonRow } from './telegram-auth.ts';
+import {
+  authEmail,
+  isTelegramUser,
+  matchPerson,
+  verifyTelegramAuth,
+  type PersonRow,
+} from './telegram-auth.ts';
 
 const BOT_TOKEN = '123456:FAKE-test-token-not-real';
 const NOW = 1_765_000_000;
@@ -70,5 +76,40 @@ describe('matchPerson', () => {
   it('match_unknown_null', () => {
     expect(matchPerson(people, { id: 42, username: 'stranger' })).toBeNull();
     expect(matchPerson(people, { id: 42 })).toBeNull();
+  });
+});
+
+describe('isTelegramUser', () => {
+  it('guard_accepts_user_created_by_tg_login', () => {
+    expect(isTelegramUser({ app_metadata: { provider: 'telegram', telegram_id: 555 } }, 555)).toBe(true);
+  });
+
+  it('guard_rejects_self_signup_user', () => {
+    // A public signUp gets provider 'email' and no telegram_id; users cannot write app_metadata.
+    expect(isTelegramUser({ app_metadata: { provider: 'email', providers: ['email'] } }, 555)).toBe(false);
+    expect(isTelegramUser({ app_metadata: {} }, 555)).toBe(false);
+    expect(isTelegramUser({}, 555)).toBe(false);
+    expect(isTelegramUser(null, 555)).toBe(false);
+  });
+
+  it('guard_rejects_other_telegram_id', () => {
+    expect(isTelegramUser({ app_metadata: { provider: 'telegram', telegram_id: 556 } }, 555)).toBe(false);
+    expect(isTelegramUser({ app_metadata: { provider: 'telegram', telegram_id: '555' } }, 555)).toBe(false);
+  });
+});
+
+describe('authEmail', () => {
+  it('email_default_domain', () => {
+    expect(authEmail(555)).toBe('tg555@hq360.example.com');
+    expect(authEmail(555, '')).toBe('tg555@hq360.example.com');
+  });
+
+  it('email_custom_domain', () => {
+    expect(authEmail(555, ' Auth.HQ360.dev ')).toBe('tg555@auth.hq360.dev');
+  });
+
+  it('email_invalid_domain_falls_back', () => {
+    expect(authEmail(555, 'not a domain')).toBe('tg555@hq360.example.com');
+    expect(authEmail(555, 'x@evil.com')).toBe('tg555@hq360.example.com');
   });
 });

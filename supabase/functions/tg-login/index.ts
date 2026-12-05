@@ -3,12 +3,16 @@
 // matches an invited person, ensures their Supabase auth user, binds the Telegram id, and
 // returns a one-time magic-link token hash that the app exchanges for a session (spec §6).
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { matchPerson, verifyTelegramAuth, type PersonRow } from '../_shared/telegram-auth.ts';
+import {
+  authEmail,
+  isTelegramUser,
+  matchPerson,
+  verifyTelegramAuth,
+  type PersonRow,
+} from '../_shared/telegram-auth.ts';
 import { corsHeaders, json } from '../_shared/http.ts';
 
 const CORS = corsHeaders('POST');
-// Synthetic, never-mailed address for Telegram-only auth users.
-const authEmail = (telegramId: number) => `tg${telegramId}@hq360.example.com`;
 
 interface PersonRecord extends PersonRow {
   auth_user_id: string | null;
@@ -68,12 +72,15 @@ Deno.serve(async (req) => {
 
     // Ensure the auth user. A person already bound to an auth user keeps it (whatever its email).
     let email: string | null = null;
+    let synthetic = false;
     if (person.auth_user_id) {
       const { data, error } = await admin.auth.admin.getUserById(person.auth_user_id);
       if (!error && data.user?.email) email = data.user.email;
     }
     if (!email) {
-      email = authEmail(telegramId);
+      synthetic = true;
+      // Synthetic, never-mailed address; domain overridable via HQ_AUTH_EMAIL_DOMAIN.
+      email = authEmail(telegramId, Deno.env.get('HQ_AUTH_EMAIL_DOMAIN'));
       const { error } = await admin.auth.admin.createUser({
         email,
         email_confirm: true,
@@ -85,6 +92,14 @@ Deno.serve(async (req) => {
     const { data: link, error: linkErr } = await admin.auth.admin.generateLink({ type: 'magiclink', email });
     if (linkErr || !link?.properties?.hashed_token || !link.user?.id) {
       throw new Error(`generate link: ${linkErr?.code ?? linkErr?.message ?? 'empty'}`);
+    }
+
+    // The synthetic email is predictable (Telegram ids are public), so someone could pre-register
+    // it through public signUp. Only a user that tg-login created for this Telegram id (service-role
+    // app_metadata) may be bound and handed a token; anything else is refused before any write.
+    if (synthetic && !isTelegramUser(link.user, telegramId)) {
+      console.error(`tg-login: ${email} belongs to auth user ${link.user.id} not created by tg-login; refusing (person ${person.id})`);
+      return json({ error: 'server_error' }, 500, CORS);
     }
 
     // Bind the auth user and the Telegram id to the invited row.
