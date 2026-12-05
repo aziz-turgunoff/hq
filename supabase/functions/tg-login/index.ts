@@ -75,6 +75,8 @@ Deno.serve(async (req) => {
     let synthetic = false;
     if (person.auth_user_id) {
       const { data, error } = await admin.auth.admin.getUserById(person.auth_user_id);
+      // A transient lookup failure must not silently re-bind the person to a new auth user.
+      if (error && error.status !== 404) throw new Error(`get user: ${error.code ?? error.message}`);
       if (!error && data.user?.email) email = data.user.email;
     }
     if (!email) {
