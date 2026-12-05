@@ -121,6 +121,185 @@
   }
 }
 
+/* Filters (owner): All / Shared with … / Mine only */
+.board-filters {
+  display: flex;
+  gap: var(--s-2);
+  margin: 0 0 var(--s-3);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.board-filters::-webkit-scrollbar {
+  display: none;
+}
+.board-filter-empty {
+  margin: 0 var(--s-1) var(--s-3);
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+
+/* A section lights up while a card is dragged over it (phones: also the collapsed ones). */
+.board-column {
+  transition: box-shadow var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+.board-column.is-target {
+  box-shadow: 0 0 0 2px var(--tint), var(--shadow-1);
+}
+.board-column.is-target .board-column-head {
+  color: var(--tint-text);
+}
+
+/* ---------- Project card ---------- */
+.pcard-slot {
+  position: relative;
+  border-radius: var(--r-md);
+  outline-offset: 2px;
+  cursor: pointer;
+  /* long-press is the drag on touch: no text selection, no iOS callout; scrolling still works */
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.pcard-slot.is-draggable {
+  cursor: grab;
+}
+.pcard {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s-3) var(--s-3) calc(var(--s-3) - 1px);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+.pcard-slot:active .pcard {
+  transform: scale(0.98);
+  transition-duration: var(--dur-instant);
+}
+.pcard-name {
+  font: var(--t-callout);
+  font-weight: 600;
+  color: var(--label);
+  overflow-wrap: anywhere;
+}
+.pcard-line {
+  font: var(--t-footnote);
+  color: var(--label-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pcard-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  font: var(--t-caption);
+  font-weight: 500;
+  color: var(--tint-text);
+}
+/* Its place in the list while the copy is under the finger. */
+.pcard.is-placeholder {
+  opacity: 0.35;
+}
+/* The lifted copy: a touch larger, a deeper shadow, glued to the finger. */
+.pcard.is-overlay {
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+  transform: scale(1.03);
+  cursor: grabbing;
+  animation: pcard-lift var(--dur-fast) var(--ease-out);
+}
+@keyframes pcard-lift {
+  from {
+    transform: scale(1);
+    box-shadow: var(--shadow-1);
+  }
+}
+/* Phones: where a card from another section would land. */
+.pcard-slot.is-drop-before::before,
+.pcard-slot.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: var(--s-2);
+  right: var(--s-2);
+  height: 3px;
+  border-radius: 2px;
+  background: var(--tint);
+}
+.pcard-slot.is-drop-before::before {
+  top: -5px;
+}
+.pcard-slot.is-drop-after::after {
+  bottom: -5px;
+}
+.board.is-dragging .pcard-slot {
+  cursor: grabbing;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pcard,
+  .pcard.is-overlay {
+    animation: none;
+    transition: opacity var(--dur-fast) ease;
+  }
+  .pcard.is-overlay {
+    transform: none;
+  }
+}
+@media (min-width: 900px) {
+  .board-filters {
+    margin-bottom: var(--s-4);
+  }
+  .board-column.is-target {
+    background: var(--tint-soft);
+    box-shadow: none;
+  }
+  .pcard {
+    background: var(--surface);
+    box-shadow: var(--shadow-1);
+  }
+  @media (hover: hover) {
+    .pcard-slot:hover .pcard:not(.is-placeholder) {
+      box-shadow: var(--shadow-2);
+    }
+  }
+}
+
+/* ---------- Project sheet ---------- */
+.project-form {
+  padding-top: var(--s-1);
+}
+.project-error {
+  margin: 0 var(--s-1) var(--s-4);
+  font: var(--t-footnote);
+  color: var(--destructive);
+}
+.project-delete {
+  margin-top: var(--s-2);
+}
+.project-readonly-name {
+  margin: var(--s-1) var(--s-1) var(--s-4);
+  font: var(--t-title2);
+}
+.project-note {
+  margin: var(--s-3) var(--s-1) 0;
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.confirm-text {
+  margin: 0 var(--s-1) var(--s-5);
+  font: var(--t-callout);
+  color: var(--label-2);
+  text-align: center;
+}
+.confirm-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
 /* An empty screen's EmptyState sits in the optical centre, not hard under the title. */
 .page-body > .empty:only-child {
   padding-top: max(var(--s-8), 9vh);

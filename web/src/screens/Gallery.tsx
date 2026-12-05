@@ -25,7 +25,7 @@ import {
   useToast,
   type IconName,
 } from '../ui';
-import { stageColor, stageLabel } from './Board';
+import { stageColor, stageLabel } from '../lib/stages';
 
 const ICONS: IconName[] = [
   'today', 'board', 'money', 'people', 'settings', 'plus', 'close', 'check', 'chevronRight', 'chevronLeft',

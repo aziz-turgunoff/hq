@@ -53,8 +53,11 @@ such as Board drag (Task 7); `useMediaQuery`, `useIsDesktop`, `useReducedMotion`
 ## Screen skeletons and layouts for later tasks
 
 - `screens/Today.tsx`: `TodaySkeleton`, `todayLabel()` (date in Asia/Tashkent).
-- `screens/Board.tsx`: `BoardColumns`, `stageLabel`, `stageColor`. Phones stack stages as sections
-  (an empty stage collapses to its header via `is-empty`); laptops scroll columns sideways.
+- `screens/Board.tsx` (Task 7): the stage board. Phones stack stages as sections (an empty stage
+  collapses to its header via `is-empty`) and drag between them by long-press; laptops scroll
+  columns sideways. `lib/stages.ts`: `stageLabel`, `stageColor`. `components/`: `ProjectCard`,
+  `ProjectSheet` (has a `children` slot for Task 8's sections), `ConfirmDialog`.
+- `lib/data.ts`: the shared, typed data layer (see its header). `lib/position.ts`: `between()`.
 - `screens/Money.tsx`: `MoneySkeleton`; `screens/People.tsx`: `PeopleSkeleton`.
 
 ## App plumbing
