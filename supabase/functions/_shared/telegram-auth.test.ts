@@ -93,9 +93,16 @@ describe('isTelegramUser', () => {
     expect(isTelegramUser(null, 555)).toBe(false);
   });
 
+  it('guard_accepts_tg_login_user_after_gotrue_rewrote_provider', () => {
+    // Seen live (6 Dec, owner): after sign-in GoTrue sets provider 'email' and providers ['email']
+    // but keeps telegram_id. A retry or re-check must still accept the user tg-login created.
+    expect(isTelegramUser({ app_metadata: { provider: 'email', providers: ['email'], telegram_id: 555 } }, 555)).toBe(true);
+  });
+
   it('guard_rejects_other_telegram_id', () => {
     expect(isTelegramUser({ app_metadata: { provider: 'telegram', telegram_id: 556 } }, 555)).toBe(false);
     expect(isTelegramUser({ app_metadata: { provider: 'telegram', telegram_id: '555' } }, 555)).toBe(false);
+    expect(isTelegramUser({ app_metadata: { provider: 'telegram' } }, 555)).toBe(false);
   });
 });
 

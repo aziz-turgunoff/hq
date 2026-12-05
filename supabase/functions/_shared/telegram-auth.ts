@@ -155,16 +155,18 @@ export function authEmail(telegramId: number, domain?: string): string {
 }
 
 /**
- * True only for an auth user that tg-login itself created for this Telegram id.
+ * True only for an auth user that tg-login (or dev-login) created for this Telegram id.
  * app_metadata is writable only with the service role, so a user who pre-registered the
- * predictable synthetic email through public signUp can never pass this check.
+ * predictable synthetic email through public signUp can never carry a telegram_id.
+ * Only telegram_id is checked: GoTrue rewrites app_metadata.provider to 'email' (and adds
+ * providers ['email']) once the user signs in, but keeps telegram_id (seen live, 6 Dec).
  */
 export function isTelegramUser(
   user: { app_metadata?: Record<string, unknown> } | null | undefined,
   telegramId: number,
 ): boolean {
   const meta = user?.app_metadata;
-  return !!meta && meta.provider === 'telegram' && meta.telegram_id === telegramId;
+  return !!meta && meta.telegram_id === telegramId;
 }
 
 /**
