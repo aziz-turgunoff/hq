@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Development sign-in for a person without the Telegram widget.
 // Usage: node tools/dev-login.mjs <telegram_username> [--base <app url>]
-//   --base  where the one-time link points (default: the live app). For a local check use the
+//   --base  where the one-time link points (default: the live app). Only http://localhost,
+//           http://127.0.0.1 and the live origin are accepted. For a local check use the
 //           preview origin, e.g. --base http://localhost:4173/hq/ (verifyOtp and RLS reads work
 //           there; tg-login does not, because its CORS allows only the live origin).
 // Needs SUPABASE_ACCESS_TOKEN. Fetches the service-role key in memory only (never printed or stored),
@@ -9,10 +10,10 @@
 // (?dev_token=...) and then strips from the address bar. Treat the printed URL like a password.
 import { createClient } from '@supabase/supabase-js';
 import { authEmail, isTelegramUser } from '../supabase/functions/_shared/telegram-auth.ts';
+import { appBase } from './app-base.mjs';
 
 const REF = 'svqldsxelocvsslgifpn';
 const SUPABASE_URL = `https://${REF}.supabase.co`;
-const APP_URL = 'https://aziz-turgunoff.github.io/hq/';
 
 function fail(msg) {
   console.error(msg);
@@ -21,21 +22,10 @@ function fail(msg) {
 
 const args = process.argv.slice(2);
 const baseAt = args.indexOf('--base');
-let appUrl = APP_URL;
-if (baseAt >= 0) {
-  const raw = args[baseAt + 1] ?? '';
-  let u;
-  try {
-    u = new URL(raw);
-  } catch {
-    fail('--base needs an absolute http(s) URL, e.g. http://localhost:4173/hq/');
-  }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') fail('--base must be http or https.');
-  u.search = '';
-  u.hash = '';
-  appUrl = u.toString();
-  args.splice(baseAt, 2);
-}
+const base = appBase(baseAt >= 0 ? (args[baseAt + 1] ?? '') : undefined);
+if (base.error) fail(base.error);
+const appUrl = base.url;
+if (baseAt >= 0) args.splice(baseAt, 2);
 const username = (args[0] ?? '').replace(/^@+/, '').toLowerCase();
 if (!username) fail('Usage: node tools/dev-login.mjs <telegram_username> [--base <app url>]');
 const accessToken = process.env.SUPABASE_ACCESS_TOKEN;

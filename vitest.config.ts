@@ -2,6 +2,6 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
-    include: ['shared/**/*.test.ts', 'web/src/**/*.test.ts', 'supabase/functions/_shared/**/*.test.ts'],
+    include: ['shared/**/*.test.ts', 'web/src/**/*.test.ts', 'supabase/functions/_shared/**/*.test.ts', 'tools/**/*.test.mjs'],
   },
 });

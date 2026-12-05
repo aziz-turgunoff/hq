@@ -17,7 +17,7 @@ Personal command centre: a PWA on GitHub Pages backed by Supabase (project `svql
 - `tools/set-env-secret.ps1 -Name <VAR>` stores a secret as a User environment variable (prompts twice, prints only "Saved").
 - `tools/set-function-secret.ps1 -Name <NAME>` sets an Edge Function secret (prompts securely, prints only the status).
 - `node tools/make-icons.mjs [--preview <dir>]` regenerates the app icons in `web/public/icons` from `web/src/ui/mark.ts` (needs the `sharp` dev dependency). `--preview` also writes the maskable icon under a circle mask for checking by eye.
-- `node tools/dev-login.mjs <telegram_username> [--base <url>]` prints a one-time sign-in URL (treat it like a password). Needs `SUPABASE_ACCESS_TOKEN`.
+- `node tools/dev-login.mjs <telegram_username> [--base <url>]` prints a one-time sign-in URL (treat it like a password). `--base` accepts only `http://localhost`, `http://127.0.0.1` or the live origin. Needs `SUPABASE_ACCESS_TOKEN`.
 
 ## Design system
 
