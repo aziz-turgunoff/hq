@@ -1,15 +1,19 @@
 {
+  "id": "/hq/",
   "name": "HQ360",
   "short_name": "HQ360",
-  "description": "Personal command centre",
+  "description": "Personal command centre: projects, tasks and money.",
   "start_url": "/hq/",
   "scope": "/hq/",
   "display": "standalone",
-  "background_color": "#0e1116",
-  "theme_color": "#0e1116",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "categories": ["productivity", "business"],
   "icons": [
-    { "src": "/hq/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "/hq/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "/hq/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "/hq/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/hq/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/hq/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/hq/icons/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ]
 }

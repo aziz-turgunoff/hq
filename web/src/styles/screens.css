@@ -1,0 +1,190 @@
+/* Screen-specific layout. */
+
+/* ---------- Today ---------- */
+.today-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.today-skeleton .card {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+/* ---------- Board ----------
+ * Phones/tablets (< 900 px): stages stack vertically as sections, so the whole pipeline is
+ * visible at a glance; an empty stage collapses to its header row.
+ * Laptops (>= 900 px): horizontal stage columns, scrolling sideways.
+ */
+.board-scroller {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.board-column {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+.board-column-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 50px;
+  padding: 0 var(--s-4);
+}
+.board-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+}
+.board-column-name {
+  flex: 1;
+  font: var(--t-body);
+}
+.board-count {
+  min-width: 24px;
+  padding: 1px 8px;
+  border-radius: var(--r-full);
+  background: var(--fill);
+  color: var(--label-2);
+  font: var(--t-footnote);
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.board-column.is-empty .board-count {
+  background: transparent;
+  color: var(--label-3);
+  font-weight: 500;
+}
+.board-column-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: 0 var(--s-2) var(--s-2);
+}
+.board-column.is-empty .board-column-body {
+  display: none;
+}
+.board-column-empty {
+  display: grid;
+  place-items: center;
+  min-height: 5.5rem;
+  border: 1.5px dashed var(--separator);
+  border-radius: var(--r-md);
+  color: var(--label-3);
+  font: var(--t-footnote);
+}
+.board-foot {
+  margin: var(--s-4) var(--s-4) 0;
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+@media (min-width: 900px) {
+  .board {
+    /* columns run edge to edge; the first and last keep the page gutter */
+    margin: 0 calc(-1 * var(--gutter));
+  }
+  .board-scroller {
+    flex-direction: row;
+    gap: var(--s-3);
+    overflow-x: auto;
+    padding: 0 var(--gutter) var(--s-3);
+    overscroll-behavior-x: contain;
+  }
+  .board-column {
+    flex: none;
+    width: 16rem;
+    min-height: calc(100dvh - 13rem);
+    border-radius: var(--r-lg);
+    background: var(--fill-2);
+    box-shadow: none;
+  }
+  .board-column-head {
+    min-height: 0;
+    padding: var(--s-3) var(--s-3) var(--s-2) var(--s-4);
+  }
+  .board-column-name {
+    font: var(--t-headline);
+  }
+  .board-column.is-empty .board-column-body {
+    display: flex;
+  }
+  .board-foot {
+    display: none;
+  }
+}
+
+/* An empty screen's EmptyState sits in the optical centre, not hard under the title. */
+.page-body > .empty:only-child {
+  padding-top: max(var(--s-8), 9vh);
+}
+
+/* ---------- Settings ---------- */
+.settings-lang {
+  width: 11rem;
+}
+.about {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--s-3) 0 var(--s-6);
+  text-align: center;
+}
+.about .logo {
+  margin-bottom: var(--s-4);
+  border-radius: 22.5%;
+  box-shadow: 0 6px 18px rgba(180, 120, 0, 0.2), 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.about-name {
+  font: var(--t-title2);
+  letter-spacing: var(--t-title2-track);
+}
+.about-text {
+  margin-top: var(--s-2);
+  max-width: 22rem;
+  font: var(--t-subhead);
+  color: var(--label-2);
+  text-wrap: pretty;
+}
+
+/* ---------- Gallery (component reference, #/gallery) ---------- */
+.gallery-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  margin-bottom: var(--s-6);
+}
+.gallery-icons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: var(--s-2);
+  margin-bottom: var(--s-6);
+}
+.gallery-icon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: var(--s-3) var(--s-1);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--label);
+  font: var(--t-caption2);
+  color: var(--label-2);
+}
+.gallery-icon svg {
+  color: var(--label);
+}
+.gallery-h {
+  margin: var(--s-6) 0 var(--s-3);
+  font: var(--t-title3);
+  letter-spacing: var(--t-title3-track);
+}

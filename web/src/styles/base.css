@@ -1,0 +1,148 @@
+/* Reset, document defaults and text styles. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  background: var(--bg);
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--label);
+  font: var(--t-body);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior-y: none;
+  /* ease theme switches instead of an abrupt brightness jump */
+  transition: background-color var(--dur-base) ease, color var(--dur-base) ease;
+}
+
+#root {
+  min-height: 100dvh;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation; /* no 300 ms tap delay */
+}
+
+a {
+  color: var(--tint-text);
+  text-decoration: none;
+}
+
+img,
+svg {
+  display: block;
+}
+
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--tint) 70%, transparent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--tint-soft);
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---- Text styles (use these, or the tokens directly) ---- */
+.t-large {
+  font: var(--t-large);
+  letter-spacing: var(--t-large-track);
+}
+.t-title1 {
+  font: var(--t-title1);
+  letter-spacing: var(--t-title1-track);
+}
+.t-title2 {
+  font: var(--t-title2);
+  letter-spacing: var(--t-title2-track);
+}
+.t-title3 {
+  font: var(--t-title3);
+  letter-spacing: var(--t-title3-track);
+}
+.t-headline {
+  font: var(--t-headline);
+}
+.t-body {
+  font: var(--t-body);
+}
+.t-callout {
+  font: var(--t-callout);
+}
+.t-subhead {
+  font: var(--t-subhead);
+}
+.t-footnote {
+  font: var(--t-footnote);
+  letter-spacing: var(--t-small-track);
+}
+.t-caption {
+  font: var(--t-caption);
+  letter-spacing: var(--t-small-track);
+}
+.secondary {
+  color: var(--label-2);
+}
+.tertiary {
+  color: var(--label-3);
+}
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Thin, quiet scrollbars on desktop */
+@media (pointer: fine) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--label-3) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}
