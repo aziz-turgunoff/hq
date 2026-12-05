@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -40,11 +41,27 @@ export interface SheetProps {
  */
 export function Sheet(props: SheetProps) {
   const [mounted, setMounted] = useState(props.open);
+  const openRef = useRef(props.open);
+  openRef.current = props.open;
   useEffect(() => {
     if (props.open) setMounted(true);
   }, [props.open]);
+  // Unmount only if it is still meant to be closed: a re-open during the exit keeps the panel,
+  // and the panel animates back in from where it is.
+  const onExited = useCallback(() => {
+    if (!openRef.current) setMounted(false);
+  }, []);
   if (!mounted) return null;
-  return createPortal(<SheetPanel {...props} onExited={() => setMounted(false)} />, document.body);
+  return createPortal(<SheetPanel {...props} onExited={onExited} />, document.body);
+}
+
+/**
+ * What the panel does when `open` changes. Re-opening during the exit animation reverses it
+ * (interruptible, from the on-screen position) instead of letting the exit unmount an open sheet.
+ */
+export function sheetTransition(open: boolean, closing: boolean): 'enter' | 'exit' | 'none' {
+  if (open) return closing ? 'enter' : 'none';
+  return closing ? 'none' : 'exit';
 }
 
 const FOCUSABLE =
@@ -117,24 +134,34 @@ function SheetPanel({
     }
   };
 
-  // Enter: from off-screen (or invisible) to rest, critically damped (a tap carries no momentum).
-  useLayoutEffect(() => {
+  // Enter from wherever the panel is now: off-screen on mount, or part-way out when the parent
+  // re-opens it during the exit. Critically damped (a tap carries no momentum).
+  const animateIn = () => {
+    closing.current = false;
+    cancel.current();
     if (useY) {
-      renderY(height());
-      cancel.current = springTo(height(), 0, 0, { damping: 1, response: 0.35 }, renderY);
+      cancel.current = springTo(y.current, 0, 0, { damping: 1, response: 0.35 }, renderY);
     } else {
-      renderP(0);
       cancel.current = desktop && !reduced
-        ? springTo(0, 1, 0, { damping: 1, response: 0.3 }, (v) => renderP(Math.min(1, v)))
-        : tween(0, 1, 200, renderP, () => {});
+        ? springTo(p.current, 1, 0, { damping: 1, response: 0.3 }, (v) => renderP(Math.min(1, v)))
+        : tween(p.current, 1, 200, renderP, () => {});
     }
+  };
+
+  useLayoutEffect(() => {
+    if (useY) renderY(height());
+    else renderP(0);
+    animateIn();
     return () => cancel.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Exit when the parent closes it (unless a drag already started the exit).
+  // Follow the parent: exit when it closes (unless a drag already started the exit), and reverse
+  // the exit when it re-opens before the exit has finished.
   useEffect(() => {
-    if (!open && !closing.current) animateOut();
+    const next = sheetTransition(open, closing.current);
+    if (next === 'exit') animateOut();
+    else if (next === 'enter') animateIn();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
