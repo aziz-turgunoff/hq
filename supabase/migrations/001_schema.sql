@@ -174,13 +174,17 @@ end;
 $$;
 
 -- done_at is set when status becomes 'done' and cleared when it leaves 'done'.
+-- On update the trigger owns done_at entirely (a client-supplied value is ignored), which is
+-- why tasks_guard can exempt the column.
 create or replace function public.hq_set_done_at() returns trigger
 language plpgsql set search_path = public as $$
 begin
   if new.status = 'done' then
     if tg_op = 'INSERT' then
       new.done_at := coalesce(new.done_at, now());
-    elsif old.status is distinct from 'done' then
+    elsif old.status = 'done' then
+      new.done_at := old.done_at;
+    else
       new.done_at := now();
     end if;
   else
