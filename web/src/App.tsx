@@ -1,11 +1,18 @@
-import { useEffect, useState } from 'react';
-import { useAuth } from './lib/auth';
+import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react';
 import { t, useLang, type TKey } from './i18n';
+import { useAuth } from './lib/auth';
+import { navigate, useRoute, type Tab } from './lib/router';
+import { configError } from './lib/supabase';
+import { Avatar, Icon, Logo, useToast, type IconName } from './ui';
 import Login from './screens/Login';
+import Today from './screens/Today';
+import Board from './screens/Board';
+import Money from './screens/Money';
+import People from './screens/People';
 import Settings from './screens/Settings';
-import Placeholder from './screens/Placeholder';
+import { ConfigError, Launch, NotInvited, ProfileError } from './screens/States';
 
-type Tab = 'today' | 'board' | 'money' | 'people' | 'settings';
+const Gallery = lazy(() => import('./screens/Gallery'));
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(navigator.onLine);
@@ -22,56 +29,146 @@ function useOnline(): boolean {
   return online;
 }
 
-export default function App() {
-  useLang(); // re-render on language change
-  const { session, me, isOwner, isCofounder, loading, signOut } = useAuth();
-  const online = useOnline();
-  const [tab, setTab] = useState<Tab>('today');
-  const banner = !online && <div className="offline">{t('offline.banner')}</div>;
+function OfflinePill() {
+  return (
+    <div className="offline-pill" role="status">
+      <Icon name="offline" size={14} weight={2.2} />
+      {t('offline.banner')}
+    </div>
+  );
+}
 
-  if (loading) return <div className="center muted">{t('common.loading')}</div>;
-  if (!session) {
-    return (
-      <>
-        {banner}
-        <Login />
-      </>
-    );
-  }
-  if (!me) {
-    // Signed in but no people row: nothing is visible (RLS).
-    return (
-      <main className="login">
-        <p className="error">{t('login.notInvited')}</p>
-        <button className="btn ghost" onClick={() => void signOut()}>
-          {t('settings.signOut')}
-        </button>
-      </main>
-    );
-  }
+interface TabDef {
+  id: Tab;
+  label: TKey;
+  icon: IconName;
+}
 
-  const tabs: { id: Tab; label: TKey }[] = [
-    { id: 'today', label: 'nav.today' },
-    { id: 'board', label: 'nav.board' },
-    ...(isOwner || isCofounder ? [{ id: 'money' as const, label: 'nav.money' as const }] : []),
-    ...(isOwner ? [{ id: 'people' as const, label: 'nav.people' as const }] : []),
-    { id: 'settings', label: 'nav.settings' },
+const SCREENS: Record<Tab, ComponentType> = { today: Today, board: Board, money: Money, people: People, settings: Settings };
+
+function Shell() {
+  const { me, isOwner, isCofounder, meStatus, refreshMe } = useAuth();
+  const route = useRoute();
+  const toast = useToast();
+
+  // A failed profile refresh keeps the current profile and offers a retry (never "Not invited").
+  useEffect(() => {
+    if (meStatus !== 'error') return;
+    toast.show({
+      message: t('state.refreshFailed'),
+      tone: 'error',
+      icon: 'alert',
+      duration: 8000,
+      action: { label: t('common.retry'), onAction: () => void refreshMe() },
+    });
+  }, [meStatus, toast, refreshMe]);
+
+  // Visibility as in Task 6: Money for owner/cofounder, People for the owner only.
+  const tabs: TabDef[] = [
+    { id: 'today', label: 'nav.today', icon: 'today' },
+    { id: 'board', label: 'nav.board', icon: 'board' },
+    ...(isOwner || isCofounder ? [{ id: 'money' as const, label: 'nav.money' as const, icon: 'money' as const }] : []),
+    ...(isOwner ? [{ id: 'people' as const, label: 'nav.people' as const, icon: 'people' as const }] : []),
+    { id: 'settings', label: 'nav.settings', icon: 'settings' },
   ];
-  const active = tabs.some((x) => x.id === tab) ? tab : 'today';
+  const active: Tab | 'gallery' =
+    route.name === 'gallery' ? 'gallery' : tabs.some((x) => x.id === route.name) ? (route.name as Tab) : 'today';
+  const Screen = active === 'gallery' ? null : SCREENS[active];
+
+  const go = (id: Tab) => {
+    if (id === active) window.scrollTo({ top: 0, behavior: 'smooth' }); // tap the current tab: back to top
+    else navigate(id);
+  };
 
   return (
-    <div className="shell">
-      {banner}
-      <div className="content">
-        {active === 'settings' ? <Settings /> : <Placeholder titleKey={`nav.${active}` as TKey} />}
-      </div>
-      <nav className="bottom-nav">
+    <div className="app">
+      <aside className="sidebar" aria-label={t('app.name')}>
+        <div className="sidebar-brand">
+          <Logo size={28} />
+          {t('app.name')}
+        </div>
+        <nav className="sidebar-nav">
+          {tabs
+            .filter((x) => x.id !== 'settings')
+            .map((x) => (
+              <button
+                key={x.id}
+                type="button"
+                className="side-item"
+                aria-current={active === x.id ? 'page' : undefined}
+                onClick={() => go(x.id)}
+              >
+                <Icon name={x.icon} size={20} />
+                {t(x.label)}
+              </button>
+            ))}
+        </nav>
+        <div className="sidebar-spacer" />
+        <nav className="sidebar-nav">
+          <button
+            type="button"
+            className="side-item"
+            aria-current={active === 'settings' ? 'page' : undefined}
+            onClick={() => go('settings')}
+          >
+            <Icon name="settings" size={20} />
+            {t('nav.settings')}
+          </button>
+        </nav>
+        {me && (
+          <button type="button" className="side-account" onClick={() => go('settings')}>
+            <Avatar name={me.name} size={32} />
+            <span className="side-account-text">
+              <span className="side-account-name">{me.name}</span>
+              <span className="side-account-handle">@{me.telegram_username}</span>
+            </span>
+          </button>
+        )}
+      </aside>
+
+      <main className="main">
+        {Screen ? (
+          <Screen />
+        ) : (
+          <Suspense fallback={null}>
+            <Gallery />
+          </Suspense>
+        )}
+      </main>
+
+      <nav className="tabbar" aria-label={t('app.name')}>
         {tabs.map((x) => (
-          <button key={x.id} className={active === x.id ? 'on' : ''} onClick={() => setTab(x.id)}>
-            {t(x.label)}
+          <button
+            key={x.id}
+            type="button"
+            className="tab"
+            aria-current={active === x.id ? 'page' : undefined}
+            onClick={() => go(x.id)}
+          >
+            <Icon name={x.icon} size={25} weight={active === x.id ? 2 : 1.7} />
+            <span className="tab-label">{t(x.label)}</span>
           </button>
         ))}
       </nav>
     </div>
+  );
+}
+
+export default function App() {
+  useLang(); // re-render on language change
+  const { session, me, loading, meStatus } = useAuth();
+  const online = useOnline();
+
+  if (configError) return <ConfigError />;
+  if (loading) return <Launch />;
+  let screen;
+  if (!session) screen = <Login />;
+  else if (!me) screen = meStatus === 'error' ? <ProfileError /> : <NotInvited />; // ready + no row
+  else screen = <Shell />;
+  return (
+    <>
+      {!online && <OfflinePill />}
+      {screen}
+    </>
   );
 }

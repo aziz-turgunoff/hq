@@ -1,66 +1,108 @@
-import { useEffect, useState } from 'react';
-import { useAuth } from '../lib/auth';
-import { supabase } from '../lib/supabase';
-import { t, useLang } from '../i18n';
+import { useState } from 'react';
 import type { Language } from '../../../shared/types';
+import { t, useLang } from '../i18n';
+import { useAuth } from '../lib/auth';
+import { promptInstall, useInstall } from '../lib/install';
+import { getTelegram } from '../lib/telegram';
+import { Avatar, ListGroup, ListRow, Logo, PageShell, SegmentedControl, Sheet, useToast } from '../ui';
 
-interface InstallPrompt extends Event {
-  prompt: () => Promise<void>;
+
+function buildDate(lang: Language): string {
+  return new Intl.DateTimeFormat(lang === 'ru' ? 'ru-RU' : 'en-GB', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'Asia/Tashkent',
+  }).format(new Date(__BUILD_TIME__));
+}
+
+export function AboutSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { lang } = useLang();
+  return (
+    <Sheet open={open} onClose={onClose} title={t('settings.about')} closeLabel={t('common.close')}>
+      <div className="about">
+        <Logo size={72} />
+        <p className="about-name">{t('app.name')}</p>
+        <p className="about-text">{t('settings.aboutText')}</p>
+      </div>
+      <ListGroup>
+        <ListRow title={t('settings.version')} detail={__APP_VERSION__} />
+        <ListRow title={t('settings.build')} detail={__APP_BUILD__} />
+        <ListRow title={t('settings.built')} detail={buildDate(lang)} />
+      </ListGroup>
+    </Sheet>
+  );
 }
 
 export default function Settings() {
-  const { me, signOut, refreshMe } = useAuth();
+  const { me, signOut } = useAuth();
   const { lang, setLang } = useLang();
-  const [installEvent, setInstallEvent] = useState<InstallPrompt | null>(null);
-  const [installed, setInstalled] = useState(window.matchMedia('(display-mode: standalone)').matches);
-
-  useEffect(() => {
-    const onPrompt = (e: Event) => {
-      e.preventDefault();
-      setInstallEvent(e as InstallPrompt);
-    };
-    const onInstalled = () => setInstalled(true);
-    window.addEventListener('beforeinstallprompt', onPrompt);
-    window.addEventListener('appinstalled', onInstalled);
-    return () => {
-      window.removeEventListener('beforeinstallprompt', onPrompt);
-      window.removeEventListener('appinstalled', onInstalled);
-    };
-  }, []);
+  const { canInstall, installed } = useInstall();
+  const toast = useToast();
+  const [about, setAbout] = useState(false);
 
   async function pick(l: Language) {
-    setLang(l);
-    if (me) {
-      await supabase.from('people').update({ language: l }).eq('id', me.id);
-      await refreshMe();
+    const ok = await setLang(l);
+    if (!ok) {
+      toast.show({
+        message: t('settings.langSaveFailed'),
+        tone: 'error',
+        icon: 'alert',
+        action: { label: t('common.retry'), onAction: () => void pick(l) },
+      });
     }
   }
 
   return (
-    <section className="screen">
-      <h2>{t('nav.settings')}</h2>
-      <div className="card">
-        <div className="label">{t('settings.language')}</div>
-        <div className="seg">
-          {(['ru', 'en'] as const).map((l) => (
-            <button key={l} className={lang === l ? 'on' : ''} onClick={() => void pick(l)}>
-              {t(`lang.${l}`)}
-            </button>
-          ))}
-        </div>
-      </div>
-      {installed ? (
-        <p className="muted">{t('settings.installed')}</p>
-      ) : (
-        installEvent && (
-          <button className="btn" onClick={() => void installEvent.prompt()}>
-            {t('settings.install')}
-          </button>
-        )
+    <PageShell title={t('nav.settings')}>
+      {me && (
+        <ListGroup>
+          <ListRow
+            leading={<Avatar name={me.name} size={44} />}
+            title={<span className="t-headline">{me.name}</span>}
+            subtitle={`@${me.telegram_username}`}
+          />
+        </ListGroup>
       )}
-      <button className="btn ghost" onClick={() => void signOut()}>
-        {t('settings.signOut')}
-      </button>
-    </section>
+
+      <ListGroup footer={t('settings.languageHint')}>
+        <ListRow
+          icon="globe"
+          iconColor="#007aff"
+          title={t('settings.language')}
+          trailing={
+            <span className="settings-lang">
+              <SegmentedControl<Language>
+                label={t('settings.language')}
+                value={lang}
+                onChange={(l) => void pick(l)}
+                options={[
+                  { value: 'ru', label: 'RU' },
+                  { value: 'en', label: 'EN' },
+                ]}
+                size="sm"
+                block
+              />
+            </span>
+          }
+        />
+      </ListGroup>
+
+      {canInstall && !installed && !getTelegram() && (
+        <ListGroup footer={t('settings.installHint')}>
+          <ListRow icon="install" iconColor="#34c759" title={t('settings.install')} chevron onClick={() => void promptInstall()} />
+        </ListGroup>
+      )}
+
+      <ListGroup>
+        <ListRow icon="info" iconColor="#8e8e93" title={t('settings.about')} detail={__APP_VERSION__} chevron onClick={() => setAbout(true)} />
+      </ListGroup>
+
+      <ListGroup>
+        <ListRow title={t('settings.signOut')} destructive center onClick={() => void signOut()} />
+      </ListGroup>
+
+      <AboutSheet open={about} onClose={() => setAbout(false)} />
+    </PageShell>
   );
 }

@@ -25,11 +25,21 @@ function initialLang(): Language {
 let current: Language = initialLang();
 const listeners = new Set<() => void>();
 
+/** Bumped on every user pick, so a profile load that started earlier cannot revert it. */
+let epoch = 0;
+/** True from a user pick until its write to people.language succeeds. */
+let unsynced = false;
+
+/** Writes a picked language to the signed-in person's row; resolves false on failure. */
+export type LangPersister = (lang: Language) => Promise<boolean>;
+let persister: LangPersister | null = null;
+
 export function getLang(): Language {
   return current;
 }
 
-export function setLang(lang: Language): void {
+function apply(lang: Language): void {
+  if (typeof document !== 'undefined') document.documentElement.lang = lang;
   if (lang === current) return;
   current = lang;
   try {
@@ -40,14 +50,59 @@ export function setLang(lang: Language): void {
   listeners.forEach((l) => l());
 }
 
+/** Local switch only (no write). Prefer `pickLang` for a user choice. */
+export function setLang(lang: Language): void {
+  apply(lang);
+}
+
+/**
+ * Registered by AuthProvider while someone is signed in (keeps i18n free of an import cycle).
+ * Pass null on sign-out.
+ */
+export function setLangPersister(fn: LangPersister | null): void {
+  persister = fn;
+  if (!fn) unsynced = false;
+}
+
+/** A user's choice: applies at once, then persists through the registered persister. */
+export async function pickLang(lang: Language): Promise<boolean> {
+  epoch += 1;
+  apply(lang);
+  if (!persister) return true;
+  unsynced = true;
+  const mine = epoch;
+  let ok = false;
+  try {
+    ok = await persister(lang);
+  } catch {
+    ok = false;
+  }
+  if (ok && mine === epoch) unsynced = false;
+  return ok;
+}
+
+export function langEpoch(): number {
+  return epoch;
+}
+
+/**
+ * Applies the language stored on the person's row unless the user picked one after the load
+ * started (`epochAtStart`) or a pick has not been saved yet. Returns whether it was applied.
+ */
+export function adoptLang(serverLang: Language, epochAtStart: number): boolean {
+  if (epochAtStart !== epoch || unsynced) return false;
+  apply(serverLang);
+  return true;
+}
+
 export function t(key: TKey, vars?: Record<string, string | number>): string {
   const text = dictionaries[current][key];
   if (!vars) return text;
   return text.replace(/\{(\w+)\}/g, (m, name: string) => (name in vars ? String(vars[name]) : m));
 }
 
-/** Re-renders on language change. Persisting to people.language is done by the caller (Settings). */
-export function useLang(): { lang: Language; setLang: (l: Language) => void } {
+/** Re-renders on language change. `setLang` here is a user pick: it persists when signed in. */
+export function useLang(): { lang: Language; setLang: (l: Language) => Promise<boolean> } {
   const lang = useSyncExternalStore(
     (cb) => {
       listeners.add(cb);
@@ -55,5 +110,5 @@ export function useLang(): { lang: Language; setLang: (l: Language) => void } {
     },
     getLang,
   );
-  return { lang, setLang };
+  return { lang, setLang: pickLang };
 }
