@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardProject } from './data';
-import { canEditProject, groupByStage, matchesFilter, sharedCofounder, topCofounder, visibleStages } from './board';
+import { canEditProject, changedFields, groupByStage, matchesFilter, sharedCofounder, topCofounder, visibleStages } from './board';
 
 const OWNER = 'owner';
 const ISLOM = 'islom';
@@ -75,5 +75,22 @@ describe('board grouping', () => {
     expect(visibleStages(g)).toEqual(['idea', 'building', 'pilot', 'paying', 'scaling', 'paused', 'done']);
     const g2 = groupByStage([proj('a')]);
     expect(visibleStages(g2)[0]).toBe('review');
+  });
+});
+
+describe('project edits', () => {
+  const initial = { name: 'Alpha', stage: 'review' as const, description: '', next_step: 'Call them' };
+
+  it('name_only_edit_sends_only_name', () => {
+    expect(changedFields(initial, { ...initial, name: 'Alpha CRM ' })).toEqual({ name: 'Alpha CRM' });
+  });
+
+  it('unchanged_or_whitespace_only_sends_nothing', () => {
+    expect(changedFields(initial, { ...initial, name: ' Alpha ', next_step: 'Call them  ' })).toEqual({});
+  });
+
+  it('cleared_text_becomes_null_and_stage_is_included_only_when_moved', () => {
+    expect(changedFields(initial, { ...initial, next_step: '  ', stage: 'pilot' })).toEqual({ next_step: null, stage: 'pilot' });
+    expect(changedFields(initial, { ...initial, description: 'New' })).toEqual({ description: 'New' });
   });
 });

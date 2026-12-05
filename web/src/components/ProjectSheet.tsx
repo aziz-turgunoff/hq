@@ -1,17 +1,13 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { STAGES, type Stage } from '../../../shared/types';
 import { t } from '../i18n';
-import type { BoardProject } from '../lib/data';
+import { changedFields, type ChangedFields, type ProjectFormValues } from '../lib/board';
+import { DataError, type BoardProject } from '../lib/data';
 import { stageColor, stageLabel } from '../lib/stages';
 import { Button, ListGroup, ListRow, Select, Sheet, Tag, TextArea, TextField } from '../ui';
 
-/** What the sheet hands back on save; the board decides the position. */
-export interface ProjectDraft {
-  name: string;
-  stage: Stage;
-  description: string;
-  next_step: string;
-}
+/** The form's values; the board decides the position. */
+export type ProjectDraft = ProjectFormValues;
 
 export interface ProjectSheetProps {
   open: boolean;
@@ -21,8 +17,11 @@ export interface ProjectSheetProps {
   defaultStage?: Stage;
   canEdit: boolean;
   onClose: () => void;
-  /** Rejects on failure; the sheet keeps the form and shows the error. */
-  onSave: (draft: ProjectDraft) => Promise<void>;
+  /**
+   * `changes` holds only what was edited since the sheet opened (for an update); `draft` is the
+   * whole form (for a create). Rejects on failure; the sheet keeps the form and shows the error.
+   */
+  onSave: (draft: ProjectDraft, changes: ChangedFields) => Promise<void>;
   /** Asks for confirmation (the board owns the dialog and the undo). */
   onDelete?: () => void;
   /**
@@ -44,6 +43,8 @@ function draftOf(p: BoardProject | null, stage: Stage): ProjectDraft {
 /** Project details: name, stage ("Move to…" without dragging), description and next step. */
 export function ProjectSheet({ open, project, defaultStage = 'idea', canEdit, onClose, onSave, onDelete, children }: ProjectSheetProps) {
   const [draft, setDraft] = useState<ProjectDraft>(() => draftOf(project, defaultStage));
+  // The values the form opened with: a save sends only what differs from these.
+  const [initial, setInitial] = useState<ProjectDraft>(() => draftOf(project, defaultStage));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nameError, setNameError] = useState(false);
@@ -51,7 +52,9 @@ export function ProjectSheet({ open, project, defaultStage = 'idea', canEdit, on
   // A fresh form every time the sheet opens (or opens on another project).
   useEffect(() => {
     if (!open) return;
-    setDraft(draftOf(project, defaultStage));
+    const d = draftOf(project, defaultStage);
+    setDraft(d);
+    setInitial(d);
     setSaving(false);
     setError(null);
     setNameError(false);
@@ -74,9 +77,9 @@ export function ProjectSheet({ open, project, defaultStage = 'idea', canEdit, on
     setSaving(true);
     setError(null);
     try {
-      await onSave(draft);
-    } catch {
-      setError(t('project.saveFailed'));
+      await onSave(draft, changedFields(initial, draft));
+    } catch (err) {
+      setError(err instanceof DataError && err.code === 'not_found' ? t('project.gone') : t('project.saveFailed'));
     } finally {
       setSaving(false);
     }

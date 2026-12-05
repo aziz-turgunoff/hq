@@ -50,3 +50,34 @@ export function groupByStage(projects: BoardProject[]): StageGroups {
 export function visibleStages(g: Record<Stage, readonly unknown[]>): Stage[] {
   return STAGES.filter((s) => s !== 'review' || g.review.length > 0);
 }
+
+/** The form's view of a project: optional text is '' when empty. */
+export interface ProjectFormValues {
+  name: string;
+  stage: Stage;
+  description: string;
+  next_step: string;
+}
+
+export interface ChangedFields {
+  name?: string;
+  stage?: Stage;
+  description?: string | null;
+  next_step?: string | null;
+}
+
+const norm = (s: string) => s.trim();
+const normOpt = (s: string) => s.trim() || null;
+
+/**
+ * Only what the person changed since the form opened, normalised the way it is stored. An
+ * edit then never writes back a stage, position or text another device changed meanwhile.
+ */
+export function changedFields(initial: ProjectFormValues, draft: ProjectFormValues): ChangedFields {
+  const out: ChangedFields = {};
+  if (norm(draft.name) !== norm(initial.name)) out.name = norm(draft.name);
+  if (draft.stage !== initial.stage) out.stage = draft.stage;
+  if (normOpt(draft.description) !== normOpt(initial.description)) out.description = normOpt(draft.description);
+  if (normOpt(draft.next_step) !== normOpt(initial.next_step)) out.next_step = normOpt(draft.next_step);
+  return out;
+}

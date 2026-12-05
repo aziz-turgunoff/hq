@@ -63,6 +63,7 @@ export const ru: Record<keyof typeof en, string> = {
   'project.save': 'Сохранить',
   'project.create': 'Добавить проект',
   'project.saveFailed': 'Не удалось сохранить. Изменения остались в форме.',
+  'project.gone': 'Этот проект удалён или вы больше не можете его менять. Ничего не сохранено.',
   'project.delete': 'Удалить проект',
   'project.confirmTitle': 'Удалить «{name}»?',
   'project.confirmText': 'Его задачи и денежные записи удалятся вместе с ним. Отменить можно в течение 5 секунд.',

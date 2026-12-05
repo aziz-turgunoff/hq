@@ -24,6 +24,7 @@ import { STAGES, type Stage } from '../../../shared/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ProjectCard, SortableProjectCard } from '../components/ProjectCard';
 import { ProjectSheet, type ProjectDraft } from '../components/ProjectSheet';
+import type { ChangedFields } from '../lib/board';
 import { t } from '../i18n';
 import { useAuth } from '../lib/auth';
 import {
@@ -37,14 +38,17 @@ import {
   type StageGroups,
 } from '../lib/board';
 import {
+  createProject,
   deleteProject,
   listPeopleBasic,
   listProjects,
   moveProject,
   subscribeProjects,
-  upsertProject,
+  updateProject,
   type BoardProject,
+  type ProjectPatch,
 } from '../lib/data';
+import { cancelPendingDelete, commitPendingDelete, schedulePendingDelete, usePendingDeletes } from '../lib/pendingDeletes';
 import { between, placeAt } from '../lib/position';
 import { stageColor, stageLabel } from '../lib/stages';
 import { haptic } from '../lib/telegram';
@@ -186,7 +190,8 @@ export default function Board() {
   const [loadError, setLoadError] = useState(false);
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const [filter, setFilter] = useState<BoardFilter>('all');
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  // App-wide, so a delete waiting for its Undo stays hidden when the board remounts.
+  const { hidden, settled } = usePendingDeletes();
   const [sheet, setSheet] = useState<{ open: boolean; id: string | null; stage: Stage }>({ open: false, id: null, stage: 'idea' });
   const [confirm, setConfirm] = useState<BoardProject | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -260,6 +265,12 @@ export default function Board() {
       unsubscribe();
     };
   }, [load]);
+
+  // A delete was sent (or failed): refetch so the board matches the database.
+  const firstSettled = useRef(settled);
+  useEffect(() => {
+    if (settled !== firstSettled.current) void load(true);
+  }, [settled, load]);
 
   useEffect(() => {
     listPeopleBasic()
@@ -432,62 +443,64 @@ export default function Board() {
   const openProject = useCallback((p: BoardProject) => setSheet({ open: true, id: p.id, stage: p.stage }), []);
   const closeSheet = () => setSheet((s) => ({ ...s, open: false }));
 
-  async function save(draft: ProjectDraft) {
-    const current = sheet.id ? byId.get(sheet.id) : undefined;
-    let position = current?.position ?? 0;
-    if (!current || current.stage !== draft.stage) {
-      const col = full[draft.stage].filter((x) => x.id !== current?.id);
-      position = between(col.length ? col[col.length - 1].position : null, null); // end of the stage
+  /** Create vs update is decided by the sheet, never by whether the row is still loaded. */
+  async function save(draft: ProjectDraft, changes: ChangedFields) {
+    const id = sheet.id;
+    if (id === null) {
+      const col = full[draft.stage];
+      const saved = await mutate(() =>
+        createProject({
+          name: draft.name,
+          stage: draft.stage,
+          description: draft.description,
+          next_step: draft.next_step,
+          position: between(col.length ? col[col.length - 1].position : null, null), // end of the stage
+        }),
+      );
+      setProjects((ps) => (ps ? [...ps, saved] : [saved]));
+      closeSheet();
+      return;
     }
-    const saved = await mutate(() =>
-      upsertProject({
-        id: current?.id,
-        name: draft.name,
-        stage: draft.stage,
-        description: draft.description,
-        next_step: draft.next_step,
-        position,
-      }),
-    );
-    setProjects((ps) => (ps ? (current ? ps.map((x) => (x.id === saved.id ? saved : x)) : [...ps, saved]) : [saved]));
+    const patch: ProjectPatch = { ...changes };
+    if (Object.keys(patch).length === 0) {
+      closeSheet(); // nothing edited: nothing to write
+      return;
+    }
+    if (changes.stage) {
+      const col = full[changes.stage].filter((x) => x.id !== id);
+      patch.position = between(col.length ? col[col.length - 1].position : null, null); // end of the new stage
+    }
+    // Throws 'not_found' if it was deleted elsewhere; the sheet says so, nothing is recreated.
+    const saved = await mutate(() => updateProject(id, patch));
+    setProjects((ps) => ps?.map((x) => (x.id === saved.id ? saved : x)) ?? ps);
     closeSheet();
   }
 
-  const unhide = (id: string) =>
-    setHidden((h) => {
-      const n = new Set(h);
-      n.delete(id);
-      return n;
-    });
-
-  /** The DELETE is sent when the Undo toast closes without Undo; Undo just shows the card again. */
+  /**
+   * Hides the project at once and offers Undo. The DELETE is sent when the toast closes without
+   * Undo, or straight away if the page is hidden or closed (lib/pendingDeletes.ts). The state is
+   * app-wide, so switching tabs during the 5 s neither shows a ghost card nor loses the delete.
+   */
   function confirmDelete() {
     const p = confirm;
     setConfirm(null);
     if (!p) return;
     closeSheet();
-    setHidden((h) => new Set(h).add(p.id));
     haptic('success');
+    schedulePendingDelete(p.id, {
+      commit: () => deleteProject(p.id),
+      onError: () => toast.show({ message: t('board.deleteFailed'), tone: 'error', icon: 'alert' }),
+      onFlush: () => toast.dismiss(),
+    });
     toast.show({
       message: t('board.deleted', { name: p.name }),
       icon: 'trash',
       duration: 5000,
-      action: { label: t('common.undo'), onAction: () => unhide(p.id) },
+      action: { label: t('common.undo'), onAction: () => void cancelPendingDelete(p.id) },
       onClose: (reason) => {
-        if (reason !== 'action') void commitDelete(p);
+        if (reason !== 'action') void commitPendingDelete(p.id);
       },
     });
-  }
-
-  async function commitDelete(p: BoardProject) {
-    try {
-      await mutate(() => deleteProject(p.id));
-      setProjects((ps) => ps?.filter((x) => x.id !== p.id) ?? ps);
-    } catch {
-      toast.show({ message: t('board.deleteFailed'), tone: 'error', icon: 'alert' });
-    } finally {
-      unhide(p.id);
-    }
   }
 
   // ---- render ----

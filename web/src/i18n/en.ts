@@ -61,6 +61,7 @@ export const en = {
   'project.save': 'Save',
   'project.create': 'Add project',
   'project.saveFailed': 'Could not save. Your changes are still here.',
+  'project.gone': 'This project was deleted or you can no longer change it. Nothing was saved.',
   'project.delete': 'Delete project',
   'project.confirmTitle': 'Delete “{name}”?',
   'project.confirmText': 'Its tasks and money entries are deleted with it. You can undo for 5 seconds.',
