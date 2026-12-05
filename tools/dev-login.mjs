@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Development sign-in for a person without the Telegram widget.
-// Usage: node tools/dev-login.mjs <telegram_username>
+// Usage: node tools/dev-login.mjs <telegram_username> [--base <app url>]
+//   --base  where the one-time link points (default: the live app). For a local check use the
+//           preview origin, e.g. --base http://localhost:4173/hq/ (verifyOtp and RLS reads work
+//           there; tg-login does not, because its CORS allows only the live origin).
 // Needs SUPABASE_ACCESS_TOKEN. Fetches the service-role key in memory only (never printed or stored),
 // ensures the auth user the same way tg-login does, and prints a one-time URL the app consumes
 // (?dev_token=...) and then strips from the address bar. Treat the printed URL like a password.
@@ -16,8 +19,25 @@ function fail(msg) {
   process.exit(1);
 }
 
-const username = (process.argv[2] ?? '').replace(/^@+/, '').toLowerCase();
-if (!username) fail('Usage: node tools/dev-login.mjs <telegram_username>');
+const args = process.argv.slice(2);
+const baseAt = args.indexOf('--base');
+let appUrl = APP_URL;
+if (baseAt >= 0) {
+  const raw = args[baseAt + 1] ?? '';
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    fail('--base needs an absolute http(s) URL, e.g. http://localhost:4173/hq/');
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') fail('--base must be http or https.');
+  u.search = '';
+  u.hash = '';
+  appUrl = u.toString();
+  args.splice(baseAt, 2);
+}
+const username = (args[0] ?? '').replace(/^@+/, '').toLowerCase();
+if (!username) fail('Usage: node tools/dev-login.mjs <telegram_username> [--base <app url>]');
 const accessToken = process.env.SUPABASE_ACCESS_TOKEN;
 if (!accessToken) fail('SUPABASE_ACCESS_TOKEN is not set.');
 
@@ -74,4 +94,4 @@ if (!person.auth_user_id) {
 }
 
 console.error(`auth user ok (synthetic=${synthetic}, app_metadata telegram: ${isTelegramUser(link.user, telegramId)})`);
-console.log(`${APP_URL}?dev_token=${link.properties.hashed_token}`);
+console.log(`${appUrl}?dev_token=${link.properties.hashed_token}`);
