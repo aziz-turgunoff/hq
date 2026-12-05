@@ -1,0 +1,145 @@
+// Row types and enums mirrored from supabase/migrations/001_schema.sql.
+// Keep in sync with the SQL check constraints. Timestamps and dates are ISO strings as
+// returned by PostgREST; numeric and bigint columns arrive as numbers.
+
+export type Uuid = string;
+/** timestamptz, ISO 8601 */
+export type Timestamp = string;
+/** date, YYYY-MM-DD */
+export type DateString = string;
+
+export const LANGUAGES = ['ru', 'en'] as const;
+export type Language = (typeof LANGUAGES)[number];
+
+export const STAGES = ['review', 'idea', 'building', 'pilot', 'paying', 'scaling', 'paused', 'done'] as const;
+export type Stage = (typeof STAGES)[number];
+
+export const MEMBER_ROLES = ['cofounder', 'member'] as const;
+export type MemberRole = (typeof MEMBER_ROLES)[number];
+
+export const AREAS = ['tech', 'marketing', 'sales', 'design', 'ops', 'other'] as const;
+export type Area = (typeof AREAS)[number];
+
+export const TASK_STATUSES = ['todo', 'doing', 'blocked', 'done'] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const VISIBILITIES = ['board', 'task'] as const;
+export type Visibility = (typeof VISIBILITIES)[number];
+
+export const MONEY_KINDS = ['spend', 'income'] as const;
+export type MoneyKind = (typeof MONEY_KINDS)[number];
+
+export const CURRENCIES = ['UZS', 'USD'] as const;
+export type Currency = (typeof CURRENCIES)[number];
+
+export const ACTIVITY_ACTIONS = ['insert', 'update', 'delete'] as const;
+export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
+
+export interface Person {
+  id: Uuid;
+  auth_user_id: Uuid | null;
+  name: string;
+  /** lowercase, without "@" */
+  telegram_username: string;
+  telegram_user_id: number | null;
+  language: Language;
+  is_owner: boolean;
+  can_create_projects: boolean;
+  active: boolean;
+  created_at: Timestamp;
+}
+
+export interface Project {
+  id: Uuid;
+  name: string;
+  stage: Stage;
+  description: string | null;
+  next_step: string | null;
+  position: number;
+  brain_entity_id: string | null;
+  created_by: Uuid | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ProjectMember {
+  project_id: Uuid;
+  person_id: Uuid;
+  role: MemberRole;
+}
+
+export interface Task {
+  id: Uuid;
+  /** null = personal task (owner only) */
+  project_id: Uuid | null;
+  title: string;
+  notes: string | null;
+  area: Area;
+  status: TaskStatus;
+  assignee_id: Uuid | null;
+  visibility: Visibility;
+  due_date: DateString | null;
+  money_flag: boolean;
+  waiting_flag: boolean;
+  position: number;
+  created_by: Uuid | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  /** set by trigger when status becomes 'done', cleared when it leaves 'done' */
+  done_at: Timestamp | null;
+}
+
+export interface TaskComment {
+  id: Uuid;
+  task_id: Uuid;
+  author_id: Uuid | null;
+  body: string;
+  created_at: Timestamp;
+}
+
+export interface MoneyEntry {
+  id: Uuid;
+  /** null = personal money (owner only) */
+  project_id: Uuid | null;
+  kind: MoneyKind;
+  /** > 0, numeric(18,2) */
+  amount: number;
+  currency: Currency;
+  category: string | null;
+  entry_date: DateString;
+  /** CBU UZS per USD for entry_date; null until fetched */
+  usd_rate: number | null;
+  /** for income: received by */
+  paid_by: Uuid | null;
+  note: string | null;
+  created_by: Uuid | null;
+  created_at: Timestamp;
+}
+
+export interface Goal {
+  /** first day of the month, YYYY-MM-01 */
+  month: DateString;
+  text: string;
+  amount: number | null;
+  currency: Currency | null;
+}
+
+export interface UsdRate {
+  rate_date: DateString;
+  rate: number;
+  fetched_at: Timestamp;
+}
+
+export interface ActivityLogEntry {
+  id: number;
+  /** people.id, an agent name from x-hq-actor (service role only), or 'system' */
+  actor: string;
+  table_name: string | null;
+  row_id: Uuid | null;
+  action: ActivityAction;
+  /** delete: full row; update: changed columns only; insert: null */
+  before: Record<string, unknown> | null;
+  /** insert: full row; update: changed columns only; delete: null */
+  after: Record<string, unknown> | null;
+  at: Timestamp;
+}
