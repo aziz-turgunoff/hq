@@ -1,0 +1,10 @@
+# Supabase CLI config for HQ360 (project svqldsxelocvsslgifpn). Only Edge Function settings are used.
+project_id = "svqldsxelocvsslgifpn"
+
+# Telegram login is called before the person has a session, so the gateway must not demand a JWT.
+# The function verifies the Telegram signature itself. Deploy also passes --no-verify-jwt.
+[functions.tg-login]
+verify_jwt = false
+
+[functions.usd-rate]
+verify_jwt = true
