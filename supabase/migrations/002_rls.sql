@@ -107,6 +107,10 @@ create policy people_delete on public.people for delete to authenticated
   using (public.hq_is_owner());
 
 -- projects
+-- Constraint for clients: a non-owner creator cannot use INSERT ... RETURNING (supabase-js
+-- .insert().select()). Postgres checks the SELECT policy on the new row before the AFTER
+-- trigger adds the creator as cofounder, so the RETURNING check fails. The front end inserts
+-- with a client-generated uuid and no RETURNING, then selects the row (controller ruling).
 drop policy if exists projects_select on public.projects;
 drop policy if exists projects_insert on public.projects;
 drop policy if exists projects_update on public.projects;
@@ -167,9 +171,15 @@ drop policy if exists task_comments_insert on public.task_comments;
 drop policy if exists task_comments_delete on public.task_comments;
 create policy task_comments_select on public.task_comments for select to authenticated
   using (exists (select 1 from public.tasks t where t.id = task_id));
+-- Insert: friends only on their own tasks (spec §4); owner and cofounders on any task of their
+-- projects. Updated in place to match 003_authorship.sql, which applied this change live.
 create policy task_comments_insert on public.task_comments for insert to authenticated
   with check (author_id = public.hq_me()
-              and exists (select 1 from public.tasks t where t.id = task_id));
+              and exists (select 1 from public.tasks t
+                          where t.id = task_id
+                            and (public.hq_is_owner()
+                                 or public.hq_is_cofounder(t.project_id)
+                                 or t.assignee_id = public.hq_me())));
 create policy task_comments_delete on public.task_comments for delete to authenticated
   using (author_id = public.hq_me());
 
