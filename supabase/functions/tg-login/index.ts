@@ -1,14 +1,18 @@
 // POST /functions/v1/tg-login  (verify_jwt = false)
-// Body: the Telegram Login Widget user object. Verifies the signature with the bot token,
+// Body: either the Telegram Login Widget user object (browser), or { init_data } with the raw
+// Telegram Mini App initData string (inside Telegram). Verifies the signature with the bot token,
 // matches an invited person, ensures their Supabase auth user, binds the Telegram id, and
 // returns a one-time magic-link token hash that the app exchanges for a session (spec §6).
+// Both bodies share the same matching, guard, bind path and error codes. initData is never logged.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import {
   authEmail,
   isTelegramUser,
   matchPerson,
   verifyTelegramAuth,
+  verifyTelegramWebApp,
   type PersonRow,
+  type TelegramIdentity,
 } from '../_shared/telegram-auth.ts';
 import { corsHeaders, json } from '../_shared/http.ts';
 
@@ -30,6 +34,24 @@ function toFields(body: unknown): Record<string, string> | null {
   return out;
 }
 
+/** The verified Telegram identity for either body shape, or null. */
+async function verifyBody(body: unknown, botToken: string, nowSec: number): Promise<TelegramIdentity | null> {
+  if (body && typeof body === 'object' && !Array.isArray(body) && 'init_data' in body) {
+    // Mini App: only { init_data: string } is accepted, nothing mixed in.
+    const keys = Object.keys(body);
+    const initData = (body as { init_data: unknown }).init_data;
+    if (keys.length !== 1 || typeof initData !== 'string') return null;
+    const user = verifyTelegramWebApp(initData, botToken, nowSec);
+    return user ? { id: user.id, username: user.username } : null;
+  }
+  const fields = toFields(body);
+  if (!fields) return null;
+  if (!(await verifyTelegramAuth(fields, botToken, nowSec))) return null;
+  const id = Number(fields.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  return { id, username: fields.username };
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, CORS);
@@ -40,20 +62,16 @@ Deno.serve(async (req) => {
   // Fail closed: without the bot token no login can be verified, so none is accepted.
   if (!botToken || !url || !serviceKey) return json({ error: 'not_configured' }, 500, CORS);
 
-  let fields: Record<string, string> | null;
+  let body: unknown;
   try {
-    fields = toFields(await req.json());
+    body = await req.json();
   } catch {
-    fields = null;
+    body = null;
   }
-  if (!fields) return json({ error: 'bad_login' }, 401, CORS);
-
-  const ok = await verifyTelegramAuth(fields, botToken, Math.floor(Date.now() / 1000));
-  const telegramId = Number(fields.id);
-  if (!ok || !Number.isSafeInteger(telegramId) || telegramId <= 0) {
-    return json({ error: 'bad_login' }, 401, CORS);
-  }
-  const username = (fields.username ?? '').replace(/^@+/, '').toLowerCase();
+  const tg = await verifyBody(body, botToken, Math.floor(Date.now() / 1000));
+  if (!tg) return json({ error: 'bad_login' }, 401, CORS);
+  const telegramId = tg.id;
+  const username = (tg.username ?? '').replace(/^@+/, '').toLowerCase();
 
   try {
     const admin = createClient(url, serviceKey, {
