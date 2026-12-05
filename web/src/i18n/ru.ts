@@ -1,0 +1,25 @@
+import type { en } from './en';
+
+export const ru: Record<keyof typeof en, string> = {
+  'app.name': 'HQ360',
+  'nav.today': 'Сегодня',
+  'nav.board': 'Доска',
+  'nav.money': 'Деньги',
+  'nav.people': 'Люди',
+  'nav.settings': 'Настройки',
+  'login.title': 'Вход в HQ360',
+  'login.subtitle': 'Войдите через Telegram. Доступ только по приглашению.',
+  'login.hello': 'Добро пожаловать, {name}',
+  'login.notInvited': 'Нет приглашения. Попросите Азизбека добавить ваш Telegram-ник.',
+  'login.failed': 'Не удалось войти. Попробуйте ещё раз.',
+  'login.signingIn': 'Входим...',
+  'offline.banner': 'Нет сети. Изменения не сохранятся, пока вы не подключитесь.',
+  'common.loading': 'Загрузка...',
+  'common.comingSoon': 'Скоро',
+  'settings.language': 'Язык',
+  'settings.signOut': 'Выйти',
+  'settings.install': 'Установить приложение',
+  'settings.installed': 'Приложение установлено',
+  'lang.ru': 'Русский',
+  'lang.en': 'English',
+};
