@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { SIGNED_OUT_KEY } from '../lib/auth';
-import { getTelegram, haptic } from '../lib/telegram';
+import { haptic, inTelegram, telegramInitData } from '../lib/telegram';
 import { signInWithTelegram, type TelegramLoginResult } from '../lib/tgLogin';
 import { Button, Logo, Spinner } from '../ui';
 
@@ -25,10 +25,13 @@ function signedOutThisSession(): boolean {
 
 /**
  * Browser: Telegram's Login Widget. Inside the Telegram Mini App (where the widget cannot work):
- * signs in automatically with the signed initData, shows a spinner, and an error state with Retry.
+ * signs in automatically with the signed initData read from the launch URL (it does not need
+ * telegram-web-app.js), shows a spinner, and an error state with Retry. The widget never renders
+ * inside Telegram.
  */
 export default function Login() {
-  const tg = getTelegram();
+  const tg = inTelegram();
+  const initData = () => ({ init_data: telegramInitData() ?? '' });
   const box = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<Status>(() => (tg && !signedOutThisSession() ? 'working' : 'idle'));
 
@@ -45,7 +48,7 @@ export default function Login() {
 
   // Mini App: sign in with initData straight away (unless the user just signed out).
   useEffect(() => {
-    if (tg && status === 'working') void run({ init_data: tg.initData });
+    if (tg && status === 'working') void run(initData());
     // once, on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -101,7 +104,7 @@ export default function Login() {
                 icon={status === 'idle' ? 'telegram' : 'refresh'}
                 size="lg"
                 block
-                onClick={() => void run({ init_data: tg.initData })}
+                onClick={() => void run(initData())}
               >
                 {status === 'idle' ? t('login.continueTelegram') : t('common.retry')}
               </Button>

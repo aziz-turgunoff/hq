@@ -3,7 +3,7 @@ import type { Language } from '../../../shared/types';
 import { t, useLang } from '../i18n';
 import { useAuth } from '../lib/auth';
 import { promptInstall, useInstall } from '../lib/install';
-import { getTelegram } from '../lib/telegram';
+import { inTelegram } from '../lib/telegram';
 import { Avatar, ListGroup, ListRow, Logo, PageShell, SegmentedControl, Sheet, useToast } from '../ui';
 
 
@@ -88,7 +88,7 @@ export default function Settings() {
         />
       </ListGroup>
 
-      {canInstall && !installed && !getTelegram() && (
+      {canInstall && !installed && !inTelegram() && (
         <ListGroup footer={t('settings.installHint')}>
           <ListRow icon="install" iconColor="#34c759" title={t('settings.install')} chevron onClick={() => void promptInstall()} />
         </ListGroup>

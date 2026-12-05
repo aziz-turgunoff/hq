@@ -2,7 +2,7 @@ import './lib/install'; // first: captures beforeinstallprompt before any screen
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthProvider } from './lib/auth';
-import { initTelegram } from './lib/telegram';
+import { captureTelegramLaunch, initTelegram } from './lib/telegram';
 import { ToastProvider } from './ui';
 import App from './App';
 import './styles/index.css';
@@ -22,9 +22,12 @@ function render() {
   );
 }
 
-// Inside Telegram the WebApp script must read its launch params from the URL hash before the
-// router rewrites it; outside Telegram this resolves at once and loads nothing.
-void initTelegram().finally(render);
+// Inside Telegram: read the signed initData from the launch URL now, so sign-in never waits on
+// (or depends on) telegram-web-app.js, which then loads in the background for theme and haptics.
+// Outside Telegram both calls do nothing.
+captureTelegramLaunch();
+render();
+void initTelegram();
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {

@@ -51,19 +51,34 @@ declare global {
 const SCRIPT_URL = 'https://telegram.org/js/telegram-web-app.js';
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
+/** Our own copy of the launch initData, so a reload or a tab change keeps working without the SDK. */
+const SAVED_KEY = 'hq360.tgInitData';
+
 /**
- * True when the page was opened as a Mini App: Telegram passes `tgWebAppData` in the URL hash on
- * launch, and telegram-web-app.js keeps the launch params in sessionStorage across reloads.
+ * The raw, signed initData of a Mini App launch, or null outside Telegram. Telegram puts it in the
+ * `tgWebAppData` hash param on launch (URL-encoded once); telegram-web-app.js keeps the launch
+ * params in sessionStorage across reloads; `saved` is our own copy for when neither is there.
+ * Reading it here means sign-in does not depend on telegram-web-app.js loading.
  */
-export function isTelegramLaunch(hash: string, storedInitParams: string | null): boolean {
-  if (/[#&]tgWebAppData=/.test(hash)) return true;
-  if (!storedInitParams) return false;
-  try {
-    const p = JSON.parse(storedInitParams) as Record<string, unknown>;
-    return typeof p.tgWebAppData === 'string' && p.tgWebAppData.length > 0;
-  } catch {
-    return false;
+export function launchInitData(hash: string, storedInitParams: string | null, saved: string | null): string | null {
+  if (/^#?(?:[^/].*&)?tgWebAppData=/.test(hash)) {
+    const fromHash = new URLSearchParams(hash.replace(/^#/, '')).get('tgWebAppData');
+    if (fromHash) return fromHash;
   }
+  if (storedInitParams) {
+    try {
+      const p = JSON.parse(storedInitParams) as Record<string, unknown>;
+      if (typeof p.tgWebAppData === 'string' && p.tgWebAppData.length > 0) return p.tgWebAppData;
+    } catch {
+      /* ignore */
+    }
+  }
+  return saved || null;
+}
+
+/** True when the page was opened as a Mini App (see `launchInitData`). */
+export function isTelegramLaunch(hash: string, storedInitParams: string | null, saved: string | null = null): boolean {
+  return launchInitData(hash, storedInitParams, saved) !== null;
 }
 
 /** Telegram theme colours mapped onto HQ360 colour tokens. Invalid or missing colours are skipped. */
@@ -87,17 +102,45 @@ export function telegramThemeVars(p: ThemeParams): Record<string, string> {
 }
 
 let webApp: TelegramWebApp | null = null;
+let launchData: string | null = null;
 
-/** The Mini App handle once `initTelegram` succeeded, else null (normal browser). */
+/** The Mini App handle once telegram-web-app.js loaded, else null (normal browser, or SDK failed). */
 export function getTelegram(): TelegramWebApp | null {
   return webApp;
 }
 
-function storedParams(): string | null {
+/** True when the page runs as a Telegram Mini App, whether or not telegram-web-app.js loaded. */
+export function inTelegram(): boolean {
+  return launchData !== null;
+}
+
+/** The signed initData to send to tg-login inside Telegram, else null. */
+export function telegramInitData(): string | null {
+  return webApp?.initData || launchData;
+}
+
+function session(op: (s: Storage) => string | null | void): string | null {
   try {
-    return sessionStorage.getItem('__telegram__initParams');
+    return op(sessionStorage) ?? null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Reads the launch initData synchronously, before the first render (main.tsx), and keeps a copy
+ * in sessionStorage. Safe outside Telegram: it finds nothing and stores nothing.
+ */
+export function captureTelegramLaunch(): void {
+  launchData = launchInitData(
+    window.location.hash,
+    session((s) => s.getItem('__telegram__initParams')),
+    session((s) => s.getItem(SAVED_KEY)),
+  );
+  if (launchData) {
+    const data = launchData;
+    session((s) => s.setItem(SAVED_KEY, data));
+    document.documentElement.dataset.telegram = '';
   }
 }
 
@@ -137,21 +180,20 @@ function applyTheme(wa: TelegramWebApp): void {
 }
 
 /**
- * Inside Telegram: loads telegram-web-app.js, calls ready()/expand(), applies the Telegram theme
- * and returns the WebApp with non-empty initData. Outside Telegram: resolves null at once and
- * loads nothing. Must run before the router rewrites the URL hash (main.tsx awaits it).
+ * Inside Telegram (after `captureTelegramLaunch`): loads telegram-web-app.js in the background,
+ * calls ready()/expand() and applies the Telegram theme. Sign-in does not wait for it: the
+ * initData was already read from the launch URL. Outside Telegram it loads nothing.
  */
 export async function initTelegram(): Promise<TelegramWebApp | null> {
-  if (!isTelegramLaunch(window.location.hash, storedParams())) return null;
+  if (!launchData) return null;
   try {
     await loadScript(SCRIPT_URL, 8000);
   } catch {
-    return null;
+    return null; // sign-in still works with the captured initData; only theme and haptics are lost
   }
   const wa = window.Telegram?.WebApp;
-  if (!wa || !wa.initData) return null;
+  if (!wa) return null;
   webApp = wa;
-  document.documentElement.dataset.telegram = '';
   try {
     wa.ready();
     wa.expand();
