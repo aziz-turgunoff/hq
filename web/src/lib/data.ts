@@ -506,31 +506,48 @@ export async function saveGoal(month: string, fields: GoalFields, existing: Goal
 const MONEY_CAP = 2000;
 
 const rateCache = new Map<string, number>();
+/** Dates usd-rate had no rate for (503 or failure) -> when, in ms. Backfill skips them a while. */
+const rateMisses = new Map<string, number>();
+/** How long backfill leaves a date without a rate alone (Money remounts on every tab switch). */
+const RATE_MISS_TTL_MS = 10 * 60_000;
 
-/** Test helper: forget cached rates. */
+/** Test helper: forget cached rates and remembered misses. */
 export function clearRateCache(): void {
   rateCache.clear();
+  rateMisses.clear();
 }
 
 /**
  * The CBU USD rate for `date` from the usd-rate Edge Function (GET, the caller's JWT; the
  * function refuses anon). null when it answers 503 (no rate), on any other failure, or for a
- * future date (refused by the function, so not asked). Only real rates are cached.
+ * future date (refused by the function, so not asked). Only real rates are cached; a miss is
+ * remembered so backfill leaves the date alone for RATE_MISS_TTL_MS.
  */
 export async function fetchUsdRate(date: string, now: Date = new Date()): Promise<number | null> {
   if (!validDate(date) || date > tashkentDay(now)) return null;
   const hit = rateCache.get(date);
   if (hit !== undefined) return hit;
+  let rate: number | null = null;
   try {
     const { data, error } = await supabase.functions.invoke(`usd-rate?date=${date}`, { method: 'GET', timeout: 10000 });
-    if (error || !data) return null;
-    const rate = Number((data as { rate?: unknown }).rate);
-    if ((data as { rate_date?: unknown }).rate_date !== date || !Number.isFinite(rate) || rate <= 0) return null;
-    rateCache.set(date, rate);
-    return rate;
+    const r = Number((data as { rate?: unknown } | null)?.rate);
+    if (!error && data && (data as { rate_date?: unknown }).rate_date === date && Number.isFinite(r) && r > 0) rate = r;
   } catch {
+    rate = null;
+  }
+  if (rate === null) {
+    rateMisses.set(date, now.getTime());
     return null;
   }
+  rateMisses.delete(date);
+  rateCache.set(date, rate);
+  return rate;
+}
+
+/** usd-rate had no rate for `date` less than RATE_MISS_TTL_MS before `now` (session memory). */
+function missedRecently(date: string, now: Date): boolean {
+  const at = rateMisses.get(date);
+  return at !== undefined && now.getTime() - at < RATE_MISS_TTL_MS;
 }
 
 export interface MoneyQuery {
@@ -632,7 +649,9 @@ export async function backfillRates(now: Date = new Date()): Promise<{ filled: n
   let filled = 0;
   let skipped = 0;
   for (const { date, ids } of backfillPlan((data ?? []) as Pick<MoneyEntry, 'id' | 'entry_date' | 'usd_rate'>[], today)) {
-    const rate = await fetchUsdRate(date, now);
+    // A date usd-rate just had no rate for is not asked again on every Money open; a save
+    // (createMoney/updateMoney) still asks, and the miss expires after RATE_MISS_TTL_MS.
+    const rate = missedRecently(date, now) ? null : await fetchUsdRate(date, now);
     if (rate === null) {
       skipped += ids.length;
       continue;

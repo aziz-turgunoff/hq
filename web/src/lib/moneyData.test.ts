@@ -239,6 +239,28 @@ describe('backfillRates', () => {
     expect(arg(patch, 'is')).toEqual(['usd_rate', null]); // never overwrites a rate set meanwhile
   });
 
+  it('does not re-ask a date that had no rate in the last 10 minutes; asks again after', async () => {
+    rates['2026-12-03'] = { status: 503 };
+    const missing = { data: [{ ...ROW, id: 'c', entry_date: '2026-12-03', usd_rate: null }], error: null };
+    replies.money_entries = [missing, missing, missing];
+    expect(await backfillRates(NOW)).toEqual({ filled: 0, skipped: 1 });
+    // Money remounts (tab switch) 5 minutes later: no second call to usd-rate
+    expect(await backfillRates(new Date(NOW.getTime() + 5 * 60_000))).toEqual({ filled: 0, skipped: 1 });
+    expect(invokes).toHaveLength(1);
+    // 11 minutes later it asks again
+    expect(await backfillRates(new Date(NOW.getTime() + 11 * 60_000))).toEqual({ filled: 0, skipped: 1 });
+    expect(invokes).toHaveLength(2);
+  });
+
+  it('a save still asks for a date backfill recently missed', async () => {
+    rates['2026-12-03'] = { status: 503 };
+    replies.money_entries = [{ data: [{ ...ROW, id: 'c', entry_date: '2026-12-03', usd_rate: null }], error: null }];
+    await backfillRates(NOW);
+    rates['2026-12-03'] = 12030;
+    expect(await fetchUsdRate('2026-12-03', new Date(NOW.getTime() + 60_000))).toBe(12030);
+    expect(invokes).toHaveLength(2);
+  });
+
   it('does nothing when no entry lacks a rate', async () => {
     replies.money_entries = [{ data: [], error: null }];
     expect(await backfillRates(NOW)).toEqual({ filled: 0, skipped: 0 });

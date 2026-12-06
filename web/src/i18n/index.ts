@@ -96,7 +96,12 @@ export function adoptLang(serverLang: Language, epochAtStart: number): boolean {
 }
 
 export function t(key: TKey, vars?: Record<string, string | number>): string {
-  const text = dictionaries[current][key];
+  return translate(current, key, vars);
+}
+
+/** `t` in a given language (for pure helpers that take `lang` as an argument). */
+export function translate(lang: Language, key: TKey, vars?: Record<string, string | number>): string {
+  const text = dictionaries[lang][key];
   if (!vars) return text;
   return text.replace(/\{(\w+)\}/g, (m, name: string) => (name in vars ? String(vars[name]) : m));
 }

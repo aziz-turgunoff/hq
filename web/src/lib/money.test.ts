@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MoneyEntry } from '../../../shared/types';
+import { en } from '../i18n/en';
+import { ru } from '../i18n/ru';
 import {
   backfillPlan,
   byMonth,
@@ -7,6 +9,7 @@ import {
   changedMoneyFields,
   filterEntries,
   formatMoney,
+  somUnit,
   isShared,
   monthsOf,
   moneyFromRow,
@@ -229,6 +232,13 @@ describe('formatMoney', () => {
     expect(formatMoney(99.3, 'USD', 'en')).toBe('$99.30');
     expect(formatMoney(1_200_000, 'UZS', 'en')).toBe('1,200,000 so‘m');
     expect(formatMoney(1_200_000, 'UZS', 'ru').replace(/\s/g, ' ')).toBe('1 200 000 сум');
+  });
+
+  it('takes the so‘m unit from i18n (money.som), one source for formatMoney and the summary card', () => {
+    expect(somUnit('en')).toBe(en['money.som']);
+    expect(somUnit('ru')).toBe(ru['money.som']);
+    expect(formatMoney(5, 'UZS', 'en').endsWith(` ${en['money.som']}`)).toBe(true);
+    expect(formatMoney(5, 'UZS', 'ru').endsWith(` ${ru['money.som']}`)).toBe(true);
   });
 
   it('signs and compact forms', () => {

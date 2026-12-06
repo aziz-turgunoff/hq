@@ -3,7 +3,7 @@
 import { toCurrency } from '../../../shared/money';
 import type { Currency, MoneyEntry } from '../../../shared/types';
 import { getLang, t } from '../i18n';
-import { formatMoney, type PersonShare, type Summary } from '../lib/money';
+import { formatMoney, somUnit, type PersonShare, type Summary } from '../lib/money';
 import { firstName, shortDay } from '../lib/taskLabels';
 import { Card, Icon, ListRow, SegmentedControl } from '../ui';
 
@@ -41,7 +41,7 @@ export function SummaryCard({
 }) {
   const lang = getLang();
   // So'm totals are long: the unit sits under the number as a caption instead of wrapping.
-  const unit = currency === 'UZS' ? (lang === 'ru' ? 'сум' : 'so‘m') : null;
+  const unit = currency === 'UZS' ? somUnit(lang) : null;
   const stat = (label: string, value: number, cls: string, sign?: '-' | '+') => {
     const full = formatMoney(value, currency, lang, { sign });
     const num = unit && full.endsWith(` ${unit}`) ? full.slice(0, -unit.length - 1) : full;

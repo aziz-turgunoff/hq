@@ -164,6 +164,27 @@ describe('parseAmount', () => {
     expect(parseAmount('1 500 000')).toBe(1500000);
     expect(parseAmount('2,5')).toBe(2.5);
   });
+  it('comma_with_three_digits_is_a_thousands_separator', () => {
+    expect(parseAmount('1,200')).toBe(1200);
+    expect(parseAmount('1,200,000')).toBe(1200000);
+    expect(parseAmount('150,000')).toBe(150000);
+    expect(parseAmount('1,200,000.50')).toBe(1200000.5);
+  });
+  it('comma_with_one_or_two_digits_at_the_end_is_a_decimal_point', () => {
+    expect(parseAmount('2,5')).toBe(2.5);
+    expect(parseAmount('99,30')).toBe(99.3);
+    expect(parseAmount('1 200,50')).toBe(1200.5);
+  });
+  it('spaces_and_nbsp_group_thousands', () => {
+    expect(parseAmount('1 200 000')).toBe(1200000);
+    expect(parseAmount('1 200 000')).toBe(1200000);
+    expect(parseAmount('1 200 000')).toBe(1200000); // ru-RU Intl output
+  });
+  it('ambiguous_commas_are_rejected_not_guessed', () => {
+    for (const s of ['1,2345', '1,200,00', '1200,000', ',5', '1,', '1,200.505', '1.2.3']) {
+      expect(Number.isNaN(parseAmount(s)), s).toBe(true);
+    }
+  });
   it('empty_is_null_and_junk_is_NaN', () => {
     expect(parseAmount('  ')).toBeNull();
     expect(Number.isNaN(parseAmount('abc'))).toBe(true);

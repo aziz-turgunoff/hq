@@ -77,9 +77,18 @@ export function monthStart(now: Date): string {
   return `${tashkentDay(now).slice(0, 7)}-01`;
 }
 
-/** Amount typed by a person: "1 500 000", "2,5". Empty is null; junk or a negative is NaN. */
+/**
+ * Amount typed by a person. Spaces (also NBSP and the narrow NBSP ru-RU prints) group
+ * thousands: "1 500 000". A comma followed by groups of exactly 3 digits groups thousands, as
+ * the app itself prints en amounts: "1,200" is 1200, "1,200,000.50" is 1200000.5. A comma is a
+ * decimal point only with 1-2 digits after it at the end: "2,5", "99,30", "1 200,50".
+ * Anything else with a comma ("1,2345", "1200,000") is NaN rather than a guess.
+ * Empty is null; junk or a negative is NaN.
+ */
 export function parseAmount(raw: string): number | null {
-  const s = raw.replace(/[\s ]/g, '').replace(',', '.');
+  const s = raw.replace(/\s/g, '');
   if (!s) return null;
+  if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(s)) return Number(s.replace(/,/g, ''));
+  if (/^\d+,\d{1,2}$/.test(s)) return Number(s.replace(',', '.'));
   return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
 }

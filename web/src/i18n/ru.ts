@@ -226,6 +226,7 @@ export const ru: Record<keyof typeof en, string> = {
   'money.rateValue': '{rate} сум за $1 на {date}',
   'money.ratePending': 'Пока неизвестен, подставится позже',
   'money.show': 'Итоги в',
+  'money.som': 'сум',
   'money.spent': 'Расход',
   'money.earned': 'Доход',
   'money.net': 'Итого',

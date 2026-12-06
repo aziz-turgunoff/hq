@@ -3,6 +3,7 @@
 // are used unchanged; this file prepares their input and shapes their output for screens.
 import { byPerson, totals } from '../../../shared/money';
 import type { Currency, DateString, Language, MemberRole, MoneyEntry, MoneyKind, Uuid } from '../../../shared/types';
+import { translate } from '../i18n';
 import { parseAmount } from './today';
 
 /** Rows the money UI can work with (amount/usd_rate already numbers, see moneyFromRow). */
@@ -226,7 +227,10 @@ export function payerOptions(a: {
 
 // ------------------------------------------------------------------ formatting
 
-const SOM: Record<Language, string> = { en: 'so‘m', ru: 'сум' };
+/** The so‘m unit in `lang` (i18n key money.som): formatMoney appends it, SummaryCard splits it off. */
+export function somUnit(lang: Language): string {
+  return translate(lang, 'money.som');
+}
 
 /** "$99.30", "1,200,000 so‘m" / "1 200 000 сум"; compact "4.2M so‘m"; sign '-' uses a real minus. */
 export function formatMoney(n: number, currency: Currency, lang: Language, opts: { compact?: boolean; sign?: '-' | '+' } = {}): string {
@@ -242,7 +246,7 @@ export function formatMoney(n: number, currency: Currency, lang: Language, opts:
     }).format(abs);
   } else {
     const digits = new Intl.NumberFormat(locale, opts.compact ? { notation: 'compact', maximumFractionDigits: 1 } : { maximumFractionDigits: 0 }).format(abs);
-    s = `${digits} ${SOM[lang]}`;
+    s = `${digits} ${somUnit(lang)}`;
   }
   const sign = opts.sign ?? (n < 0 ? '-' : undefined);
   return sign === '-' ? `−${s}` : sign === '+' ? `+${s}` : s;

@@ -224,6 +224,7 @@ export const en = {
   'money.rateValue': '{rate} so‘m per $1 on {date}',
   'money.ratePending': 'Not known yet, filled in later',
   'money.show': 'Show totals in',
+  'money.som': 'so‘m',
   'money.spent': 'Spent',
   'money.earned': 'Earned',
   'money.net': 'Net',
