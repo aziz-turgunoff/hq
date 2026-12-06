@@ -410,7 +410,7 @@ export default function Board() {
 
   // ---- open, create ----
   // A card opens the project page (spec §5.1), where the project is edited and deleted.
-  const openProject = useCallback((p: BoardProject) => navigate(`project/${p.id}`), []);
+  const openProject = useCallback((p: BoardProject) => navigate(`project/${p.id}`, false, 'board'), []);
 
   async function create(draft: ProjectDraft) {
     const col = full[draft.stage];
@@ -451,14 +451,14 @@ export default function Board() {
               title={t('board.personal')}
               detail={personalOpen === null ? undefined : personalOpen > 0 ? t('board.personalCount', { n: personalOpen }) : t('board.personalEmpty')}
               chevron
-              onClick={() => navigate(`project/${PERSONAL}`)}
+              onClick={() => navigate(`project/${PERSONAL}`, false, 'board')}
             />
           </ListGroup>
         )}
         {taskOnly.length > 0 && (
           <ListGroup header={t('board.myTasks')}>
             {taskOnly.map((p) => (
-              <ListRow key={p.id} icon="check" iconColor="var(--stage-building)" title={p.name} chevron onClick={() => navigate(`project/${p.id}`)} />
+              <ListRow key={p.id} icon="check" iconColor="var(--stage-building)" title={p.name} chevron onClick={() => navigate(`project/${p.id}`, false, 'board')} />
             ))}
           </ListGroup>
         )}

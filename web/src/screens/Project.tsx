@@ -33,7 +33,7 @@ import {
 } from '../lib/data';
 import { cancelPendingDelete, commitPendingDelete, schedulePendingDelete, usePendingDeletes } from '../lib/pendingDeletes';
 import { between } from '../lib/position';
-import { PERSONAL, navigate } from '../lib/router';
+import { PERSONAL, goBack, isUuid } from '../lib/router';
 import { stageColor, stageLabel } from '../lib/stages';
 import {
   canCreateTask,
@@ -115,6 +115,11 @@ export default function Project({ id }: { id: string }) {
           hasData.current = true;
           setTasks(ts);
           setState('ready');
+          return;
+        }
+        if (!isUuid(id)) {
+          // A malformed id in a link: PostgREST would answer 22P02, which is "no such project".
+          setState('notFound');
           return;
         }
         const [p, ts] = await Promise.all([getProject(id), listTasks({ projectId: id })]);
@@ -374,12 +379,13 @@ export default function Project({ id }: { id: string }) {
         if (reason !== 'action') void commitPendingDelete(p.id);
       },
     });
-    navigate('board');
+    // Pop back to the Board (or replace this entry): system back must not reopen the deleted page.
+    goBack('board');
   }
 
   // ---- render ----
   const back = (
-    <Button variant="plain" icon="chevronLeft" className="nav-back" onClick={() => navigate('board')}>
+    <Button variant="plain" icon="chevronLeft" className="nav-back" onClick={() => goBack('board')}>
       {t('project.back')}
     </Button>
   );
@@ -416,7 +422,7 @@ export default function Project({ id }: { id: string }) {
         icon="board"
         title={t('projectPage.notFound')}
         action={
-          <Button variant="secondary" onClick={() => navigate('board')}>
+          <Button variant="secondary" onClick={() => goBack('board')}>
             {t('project.back')}
           </Button>
         }

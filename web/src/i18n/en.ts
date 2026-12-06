@@ -99,6 +99,7 @@ export const en = {
   'members.remove': 'Remove {name}',
   'members.removed': 'Removed {name} from the project',
   'members.failed': 'Could not change members. Nothing was saved.',
+  'members.partial': 'Could not change the role, and the old one could not be put back. {name} is no longer on this project. Add them again.',
   'members.noOneLeft': 'Everyone in HQ is already on this project.',
   'members.cofounderHint': 'A co-founder sees the whole project, money included. A member sees its tasks.',
   'members.memberHint': 'A member sees the project’s tasks, never its money. Azizbek sets co-founders.',

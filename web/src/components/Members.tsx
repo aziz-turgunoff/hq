@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MemberRole, Uuid } from '../../../shared/types';
 import { t } from '../i18n';
-import { setMember, type BoardProject, type PersonBasic } from '../lib/data';
+import { DataError, setMember, type BoardProject, type PersonBasic } from '../lib/data';
 import { canRemoveMember, memberRoleChoices, type Viewer } from '../lib/tasks';
 import { haptic } from '../lib/telegram';
 import { Avatar, Button, IconButton, ListGroup, ListRow, SegmentedControl, Select, Sheet, useToast } from '../ui';
@@ -23,6 +23,11 @@ export interface MembersProps {
 
 const ROLE_KEY = { cofounder: 'members.cofounder', member: 'members.member' } as const;
 
+/** What a failed member write says: 'partial' means the person lost their place (setMember). */
+function memberError(e: unknown, name: string): string {
+  return e instanceof DataError && e.code === 'partial' ? t('members.partial', { name }) : t('members.failed');
+}
+
 export function Members({ project, viewer, people, names, onChanged, mutate }: MembersProps) {
   const toast = useToast();
   const choices = memberRoleChoices(viewer, project.members);
@@ -30,14 +35,14 @@ export function Members({ project, viewer, people, names, onChanged, mutate }: M
   const [person, setPerson] = useState('');
   const [role, setRole] = useState<MemberRole>('member');
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!adding) return;
     setPerson('');
     setRole(choices.includes('member') ? 'member' : choices[0]);
     setSaving(false);
-    setError(false);
+    setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adding]);
 
@@ -55,15 +60,16 @@ export function Members({ project, viewer, people, names, onChanged, mutate }: M
   async function add() {
     if (!person || saving) return;
     setSaving(true);
-    setError(false);
+    setError(null);
     try {
       await mutate(() => setMember(project.id, person, role));
       haptic('success');
       setAdding(false);
       onChanged();
-    } catch {
-      setError(true);
+    } catch (e) {
+      setError(memberError(e, names.get(person) ?? ''));
       haptic('error');
+      onChanged(); // after a partial failure the member list changed
     } finally {
       setSaving(false);
     }
@@ -84,13 +90,16 @@ export function Members({ project, viewer, people, names, onChanged, mutate }: M
             onAction: () =>
               void mutate(() => setMember(project.id, personId, was))
                 .then(onChanged)
-                .catch(() => toast.show({ message: t('members.failed'), tone: 'error', icon: 'alert' })),
+                .catch((e) => {
+                  toast.show({ message: memberError(e, name), tone: 'error', icon: 'alert' });
+                  onChanged();
+                }),
           },
         });
       })
-      .catch(() => {
+      .catch((e) => {
         haptic('error');
-        toast.show({ message: t('members.failed'), tone: 'error', icon: 'alert' });
+        toast.show({ message: memberError(e, name), tone: 'error', icon: 'alert' });
       });
   }
 
@@ -134,7 +143,7 @@ export function Members({ project, viewer, people, names, onChanged, mutate }: M
           <p className="project-note">{t('members.noOneLeft')}</p>
         ) : (
           <>
-            <Select label={t('members.person')} value={person} onChange={(e) => setPerson(e.target.value)} data-autofocus error={error ? t('members.failed') : undefined}>
+            <Select label={t('members.person')} value={person} onChange={(e) => setPerson(e.target.value)} data-autofocus error={error ?? undefined}>
               <option value="" disabled>
                 {t('members.pick')}
               </option>

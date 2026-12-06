@@ -62,7 +62,10 @@ export const REALTIME_TASKS = false;
 export class DataError extends Error {
   constructor(
     message: string,
-    /** PostgREST/Postgres code, or 'not_found' when RLS or a missing row left 0 rows. */
+    /**
+     * PostgREST/Postgres code, 'not_found' when RLS or a missing row left 0 rows, or 'partial'
+     * when a two-step write stopped half way (setMember: old role removed, not restored).
+     */
     readonly code?: string,
   ) {
     super(message);
@@ -98,6 +101,9 @@ export interface PersonBasic {
 
 const PROJECT_SELECT = '*, members:project_members(person_id, role)';
 
+/** Postgres invalid_text_representation: a malformed uuid in a filter. Reads treat it as no row. */
+const MALFORMED_ID = '22P02';
+
 function fail(error: { message: string; code?: string } | null, what: string, code?: string): never {
   throw new DataError(error ? `${what}: ${error.message}` : what, error?.code ?? code);
 }
@@ -119,6 +125,7 @@ export async function listProjects(): Promise<BoardProject[]> {
 
 export async function getProject(id: Uuid): Promise<BoardProject | null> {
   const { data, error } = await supabase.from('projects').select(PROJECT_SELECT).eq('id', id).maybeSingle();
+  if (error?.code === MALFORMED_ID) return null;
   if (error) fail(error, 'get project');
   return (data as BoardProject | null) ?? null;
 }
@@ -211,7 +218,8 @@ export async function listPeopleBasic(): Promise<PersonBasic[]> {
 /**
  * Gives `personId` the role on the project, or removes them (role null). There is no UPDATE
  * grant on project_members, so a role change deletes the old row and inserts the new one; if
- * the insert is refused, the old row is put back and the error is thrown.
+ * the insert is refused, the old row is put back and the error is thrown. If putting it back
+ * fails too, throws DataError 'partial': the person is no longer on the project.
  */
 export async function setMember(projectId: Uuid, personId: Uuid, role: MemberRole | null): Promise<void> {
   if (role === null) {
@@ -230,7 +238,11 @@ export async function setMember(projectId: Uuid, personId: Uuid, role: MemberRol
   if (was) await deleteMember(projectId, personId);
   const { error } = await supabase.from('project_members').insert({ project_id: projectId, person_id: personId, role });
   if (error) {
-    if (was) await supabase.from('project_members').insert({ project_id: projectId, person_id: personId, role: was });
+    if (was) {
+      const { error: restoreErr } = await supabase.from('project_members').insert({ project_id: projectId, person_id: personId, role: was });
+      // The old row is gone and could not be put back: say so, the person lost their membership.
+      if (restoreErr) fail(null, `set member: ${error.message}; restoring the old role failed: ${restoreErr.message}`, 'partial');
+    }
     fail(error, 'set member');
   }
 }
@@ -287,6 +299,7 @@ export async function listTasks(q: TaskQuery): Promise<Task[]> {
 
 export async function getTask(id: Uuid): Promise<Task | null> {
   const { data, error } = await supabase.from('tasks').select('*').eq('id', id).maybeSingle();
+  if (error?.code === MALFORMED_ID) return null;
   if (error) fail(error, 'get task');
   return (data as Task | null) ?? null;
 }

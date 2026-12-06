@@ -53,6 +53,8 @@ const {
   setMember,
   subscribeTasks,
   listMyTaskProjects,
+  getProject,
+  getTask,
 } = await import('./data');
 
 beforeEach(() => {
@@ -308,5 +310,31 @@ describe('members', () => {
       ['select', ['person_id']],
     ]);
     expect(err.code).toBe('not_found');
+  });
+  it('set_member_failed_restore_throws_partial_so_the_loss_is_not_silent', async () => {
+    replies.project_members = [
+      { data: { role: 'member' }, error: null },
+      { data: [{ person_id: 'friend' }], error: null },
+      { data: null, error: { message: 'denied', code: '42501' } },
+      { data: null, error: { message: 'network', code: '' } },
+    ];
+    const err = await setMember('p1', 'friend', 'cofounder').catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(err.code).toBe('partial');
+    expect(calls).toHaveLength(4);
+  });
+
+  it('malformed_id_22P02_reads_as_not_found', async () => {
+    const bad = { data: null, error: { message: 'invalid input syntax for type uuid: "nope"', code: '22P02' } };
+    replies.projects = [bad];
+    replies.tasks = [bad];
+    expect(await getProject('nope')).toBeNull();
+    expect(await getTask('nope')).toBeNull();
+  });
+
+  it('other_read_errors_still_throw', async () => {
+    replies.projects = [{ data: null, error: { message: 'boom', code: '500' } }];
+    const err = await getProject('00000000-0000-4000-a000-000000000001').catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
   });
 });

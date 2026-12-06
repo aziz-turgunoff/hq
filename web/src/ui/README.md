@@ -70,7 +70,9 @@ such as Board drag (Task 7); `useMediaQuery`, `useIsDesktop`, `useReducedMotion`
 
 ## App plumbing
 
-- `lib/router.ts`: hash routes `#/today|board|money|people|settings|gallery|project/<id>`, `navigate()`, `useRoute()`, `tabOf()`.
+- `lib/router.ts`: hash routes `#/today|board|money|people|settings|gallery|project/<id>`, `navigate(path, replace?, from?)`,
+  `goBack(to)` (a pushed page's back control: pops when opened from `to`, else replaces, so Android back never
+  returns to it), `useRoute()`, `tabOf()`, `isUuid()`.
 - `lib/auth.tsx`: `useAuth()` → `session`, `me`, `isOwner`, `isCofounder`, `loading`, `meStatus`
   (`idle | loading | ready | error`), `signOut`, `refreshMe`.
 - `i18n`: `t()`, `useLang()`; its `setLang` is a user pick that persists to `people.language`.

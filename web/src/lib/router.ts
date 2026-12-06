@@ -42,16 +42,42 @@ function read(): Route {
   return current;
 }
 
-export function navigate(path: string, replace = false): void {
+/**
+ * Goes to `#/<path>`. `replace` swaps the current history entry instead of adding one. `from`
+ * marks the new entry with the route it was opened from, so its back control can pop back to
+ * it (`goBack`) instead of stacking another entry that system back would walk through.
+ */
+export function navigate(path: string, replace = false, from?: string): void {
   const hash = `#/${path.replace(/^\/+/, '')}`;
   if (hash === window.location.hash) return;
   if (replace) {
     window.history.replaceState(null, '', hash);
     window.dispatchEvent(new HashChangeEvent('hashchange'));
+  } else if (from) {
+    window.history.pushState({ hqFrom: from }, '', hash);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
   } else {
     window.location.hash = hash;
   }
   window.scrollTo(0, 0);
+}
+
+/**
+ * The back control of a pushed page. When this entry was opened from `to` (see `navigate`'s
+ * `from`), pop it, so Android/system back does not land on this page again. Otherwise (deep
+ * link, or opened from elsewhere) replace this entry with `to`, so system back skips it too.
+ */
+export function goBack(to: string): void {
+  const state = window.history.state as { hqFrom?: string } | null;
+  if (state?.hqFrom === to) window.history.back();
+  else navigate(to, true);
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** True for a well-formed uuid (route params are checked before they reach PostgREST). */
+export function isUuid(s: string): boolean {
+  return UUID_RE.test(s);
 }
 
 export function useRoute(): Route {
