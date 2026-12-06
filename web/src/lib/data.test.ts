@@ -13,7 +13,7 @@ function chain(table: string) {
   calls.push(call);
   const reply = () => replies[table]?.shift() ?? { data: [], error: null };
   const q: Record<string, unknown> = {};
-  for (const op of ['select', 'insert', 'update', 'delete', 'eq', 'order', 'maybeSingle']) {
+  for (const op of ['select', 'insert', 'update', 'delete', 'eq', 'is', 'order', 'maybeSingle']) {
     q[op] = (...args: unknown[]) => {
       call.ops.push([op, args]);
       return q;
@@ -26,6 +26,7 @@ function chain(table: string) {
 vi.mock('./supabase', () => ({
   supabase: {
     from: (t: string) => chain(t),
+    rpc: (fn: string) => chain(`rpc:${fn}`),
     channel: (topic: string) => {
       channels.push(topic);
       const ch = { topic, on: () => ch, subscribe: () => ch };
@@ -37,7 +38,22 @@ vi.mock('./supabase', () => ({
   },
 }));
 
-const { createProject, updateProject, subscribeProjects, DataError } = await import('./data');
+const {
+  createProject,
+  updateProject,
+  subscribeProjects,
+  DataError,
+  listTasks,
+  createTask,
+  updateTask,
+  moveTask,
+  deleteTask,
+  listComments,
+  addComment,
+  setMember,
+  subscribeTasks,
+  listMyTaskProjects,
+} = await import('./data');
 
 beforeEach(() => {
   calls.length = 0;
@@ -93,5 +109,204 @@ describe('data layer', () => {
     expect(removed).toEqual([channels[0]]);
     b();
     expect(removed).toEqual([channels[0], channels[1]]);
+  });
+});
+
+const TASK_INPUT = {
+  project_id: 'p1',
+  title: ' Call Sardor ',
+  notes: '  ',
+  area: 'sales' as const,
+  status: 'todo' as const,
+  assignee_id: 'friend',
+  visibility: 'task' as const,
+  due_date: null,
+  money_flag: false,
+  waiting_flag: true,
+  position: 3000,
+};
+
+describe('tasks', () => {
+  it('list_by_project_filters_project_id_in_position_order', async () => {
+    await listTasks({ projectId: 'p1' });
+    expect(calls[0].table).toBe('tasks');
+    expect(calls[0].ops).toEqual([
+      ['select', ['*']],
+      ['eq', ['project_id', 'p1']],
+      ['order', ['position']],
+    ]);
+  });
+
+  it('list_personal_asks_for_project_id_null', async () => {
+    await listTasks({ personal: true });
+    expect(calls[0].ops).toContainEqual(['is', ['project_id', null]]);
+  });
+
+  it('list_by_assignee', async () => {
+    await listTasks({ assignee: 'friend' });
+    expect(calls[0].ops).toContainEqual(['eq', ['assignee_id', 'friend']]);
+  });
+
+  it('create_task_inserts_client_uuid_without_returning_then_reads_by_id', async () => {
+    const row = { id: 'x' };
+    replies.tasks = [{ data: null, error: null }, { data: row, error: null }];
+    const saved = await createTask(TASK_INPUT);
+    expect(saved).toBe(row);
+    const [insert, read] = calls;
+    expect(ops(insert)).toEqual(['insert']);
+    const body = insert.ops[0][1][0] as Record<string, unknown>;
+    expect(body.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(body).toMatchObject({ title: 'Call Sardor', notes: null, project_id: 'p1', assignee_id: 'friend', waiting_flag: true });
+    expect(body).not.toHaveProperty('created_by'); // the database sets authorship
+    expect(ops(read)).toEqual(['select', 'eq', 'maybeSingle']);
+    expect(read.ops[1][1]).toEqual(['id', body.id]);
+  });
+
+  it('create_task_that_is_not_visible_after_insert_is_an_error', async () => {
+    replies.tasks = [{ data: null, error: null }, { data: null, error: null }];
+    const err = await createTask(TASK_INPUT).catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(err.code).toBe('not_found');
+  });
+
+  it('update_task_sends_only_the_patch_trimmed', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1' }, error: null }];
+    await updateTask('t1', { status: 'doing', notes: ' n ' });
+    expect(calls[0].ops[0]).toEqual(['update', [{ status: 'doing', notes: 'n' }]]);
+    expect(calls[0].ops[1]).toEqual(['eq', ['id', 't1']]);
+  });
+
+  it('update_task_filtered_by_rls_throws_not_found_and_never_inserts', async () => {
+    replies.tasks = [{ data: [], error: null }];
+    const err = await updateTask('t1', { title: 'X' }).catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(err.code).toBe('not_found');
+    expect(calls.flatMap(ops)).not.toContain('insert');
+  });
+
+  it('update_task_with_empty_patch_sends_nothing', async () => {
+    replies.tasks = [{ data: { id: 't1' }, error: null }];
+    await updateTask('t1', {});
+    expect(calls.flatMap(ops)).not.toContain('update');
+  });
+
+  it('move_task_writes_status_and_position_only', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }];
+    await moveTask('t1', 'blocked', 1500);
+    expect(calls[0].ops[0]).toEqual(['update', [{ status: 'blocked', position: 1500 }]]);
+  });
+
+  it('move_task_to_another_project_adds_project_id', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }];
+    await moveTask('t1', 'todo', 1000, 'p2');
+    expect(calls[0].ops[0]).toEqual(['update', [{ status: 'todo', position: 1000, project_id: 'p2' }]]);
+  });
+
+  it('move_task_of_zero_rows_throws', async () => {
+    replies.tasks = [{ data: [], error: null }];
+    expect((await moveTask('t1', 'done', 1).catch((e) => e)).code).toBe('not_found');
+  });
+
+  it('delete_task_of_zero_rows_throws', async () => {
+    replies.tasks = [{ data: [], error: null }];
+    expect((await deleteTask('t1').catch((e) => e)).code).toBe('not_found');
+  });
+
+  it('realtime_tasks_off_by_default', () => {
+    subscribeTasks(() => {})();
+    expect(channels).toEqual([]);
+  });
+
+  it('realtime_tasks_unique_topics_when_enabled', () => {
+    const a = subscribeTasks(() => {}, { enabled: true });
+    const b = subscribeTasks(() => {}, { enabled: true });
+    expect(channels[0]).not.toBe(channels[1]);
+    a();
+    b();
+    expect(removed).toEqual(channels);
+  });
+
+  it('my_task_projects_calls_the_rpc', async () => {
+    replies['rpc:hq_my_task_projects'] = [{ data: [{ id: 'p1', name: 'CRM' }], error: null }];
+    expect(await listMyTaskProjects()).toEqual([{ id: 'p1', name: 'CRM' }]);
+  });
+});
+
+describe('comments', () => {
+  it('list_comments_oldest_first', async () => {
+    await listComments('t1');
+    expect(calls[0].table).toBe('task_comments');
+    expect(calls[0].ops).toEqual([
+      ['select', ['*']],
+      ['eq', ['task_id', 't1']],
+      ['order', ['created_at']],
+    ]);
+  });
+
+  it('add_comment_inserts_client_uuid_with_author_without_returning_then_reads', async () => {
+    replies.task_comments = [{ data: null, error: null }, { data: { id: 'c' }, error: null }];
+    await addComment('t1', ' Hello ', 'me');
+    const body = calls[0].ops[0][1][0] as Record<string, unknown>;
+    expect(ops(calls[0])).toEqual(['insert']);
+    expect(body).toMatchObject({ task_id: 't1', body: 'Hello', author_id: 'me' });
+    expect(body.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(calls[1].ops[1][1]).toEqual(['id', body.id]);
+  });
+
+  it('empty_comment_is_rejected_without_a_request', async () => {
+    const err = await addComment('t1', '   ', 'me').catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('members', () => {
+  it('set_member_new_inserts_without_returning', async () => {
+    replies.project_members = [{ data: null, error: null }, { data: null, error: null }];
+    await setMember('p1', 'friend', 'member');
+    const [read, insert] = calls;
+    expect(ops(read)).toEqual(['select', 'eq', 'eq', 'maybeSingle']);
+    expect(insert.ops).toEqual([['insert', [{ project_id: 'p1', person_id: 'friend', role: 'member' }]]]);
+  });
+
+  it('set_member_same_role_writes_nothing', async () => {
+    replies.project_members = [{ data: { role: 'member' }, error: null }];
+    await setMember('p1', 'friend', 'member');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('set_member_role_change_deletes_then_inserts_no_update_grant', async () => {
+    replies.project_members = [
+      { data: { role: 'member' }, error: null },
+      { data: [{ person_id: 'friend' }], error: null },
+      { data: null, error: null },
+    ];
+    await setMember('p1', 'friend', 'cofounder');
+    expect(calls.map(ops)).toEqual([['select', 'eq', 'eq', 'maybeSingle'], ['delete', 'eq', 'eq', 'select'], ['insert']]);
+    expect(calls[2].ops[0][1][0]).toEqual({ project_id: 'p1', person_id: 'friend', role: 'cofounder' });
+  });
+
+  it('set_member_role_change_whose_insert_fails_restores_the_old_role', async () => {
+    replies.project_members = [
+      { data: { role: 'member' }, error: null },
+      { data: [{ person_id: 'friend' }], error: null },
+      { data: null, error: { message: 'denied', code: '42501' } },
+      { data: null, error: null },
+    ];
+    const err = await setMember('p1', 'friend', 'cofounder').catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(calls[3].ops[0][1][0]).toEqual({ project_id: 'p1', person_id: 'friend', role: 'member' });
+  });
+
+  it('remove_member_deletes_and_zero_rows_is_an_error', async () => {
+    replies.project_members = [{ data: [], error: null }];
+    const err = await setMember('p1', 'islom', null).catch((e) => e);
+    expect(calls[0].ops).toEqual([
+      ['delete', []],
+      ['eq', ['project_id', 'p1']],
+      ['eq', ['person_id', 'islom']],
+      ['select', ['person_id']],
+    ]);
+    expect(err.code).toBe('not_found');
   });
 });

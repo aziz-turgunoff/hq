@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react';
 import { t, useLang, type TKey } from './i18n';
 import { useAuth } from './lib/auth';
-import { navigate, useRoute, type Tab } from './lib/router';
+import { navigate, tabOf, useRoute, type Tab } from './lib/router';
 import { configError } from './lib/supabase';
 import { Avatar, Icon, Logo, useToast, type IconName } from './ui';
 import Login from './screens/Login';
 import Today from './screens/Today';
 import Board from './screens/Board';
+import Project from './screens/Project';
 import Money from './screens/Money';
 import People from './screens/People';
 import Settings from './screens/Settings';
@@ -71,12 +72,14 @@ function Shell() {
     ...(isOwner ? [{ id: 'people' as const, label: 'nav.people' as const, icon: 'people' as const }] : []),
     { id: 'settings', label: 'nav.settings', icon: 'settings' },
   ];
-  const active: Tab | 'gallery' =
-    route.name === 'gallery' ? 'gallery' : tabs.some((x) => x.id === route.name) ? (route.name as Tab) : 'today';
+  const routeTab = tabOf(route);
+  const active: Tab | 'gallery' = routeTab === 'gallery' ? 'gallery' : tabs.some((x) => x.id === routeTab) ? routeTab : 'today';
+  // A project page is pushed over the Board tab.
+  const projectId = route.name === 'project' ? route.params[0] : null;
   const Screen = active === 'gallery' ? null : SCREENS[active];
 
   const go = (id: Tab) => {
-    if (id === active) window.scrollTo({ top: 0, behavior: 'smooth' }); // tap the current tab: back to top
+    if (id === active && !projectId) window.scrollTo({ top: 0, behavior: 'smooth' }); // tap the current tab: back to top
     else navigate(id);
   };
 
@@ -127,7 +130,9 @@ function Shell() {
       </aside>
 
       <main className="main">
-        {Screen ? (
+        {projectId ? (
+          <Project key={projectId} id={projectId} />
+        ) : Screen ? (
           <Screen />
         ) : (
           <Suspense fallback={null}>

@@ -55,14 +55,22 @@ such as Board drag (Task 7); `useMediaQuery`, `useIsDesktop`, `useReducedMotion`
 - `screens/Today.tsx`: `TodaySkeleton`, `todayLabel()` (date in Asia/Tashkent).
 - `screens/Board.tsx` (Task 7): the stage board. Phones stack stages as sections (an empty stage
   collapses to its header via `is-empty`) and drag between them by long-press; laptops scroll
-  columns sideways. `lib/stages.ts`: `stageLabel`, `stageColor`. `components/`: `ProjectCard`,
-  `ProjectSheet` (has a `children` slot for Task 8's sections), `ConfirmDialog`.
+  columns sideways. A card opens the project page; the board's sheet only creates. Owner: a
+  "Personal" bucket row; friends: a "Tasks assigned to you" list for projects they cannot see.
+  `lib/stages.ts`: `stageLabel`, `stageColor`. `lib/dnd.ts`: the shared drag sensors (6 px mouse,
+  250 ms long-press touch), collision and auto-scroll. `components/`: `ProjectCard`,
+  `ProjectSheet`, `ConfirmDialog`.
+- `screens/Project.tsx` (Task 8): `#/project/<id>` (or `#/project/personal`), pushed over Board.
+  Details, `Members`, `TaskList` (status columns with the Board's drag), and a marked
+  `data-slot="task-10-money"` section for Task 10 (owner / co-founder only). `TaskSheet` (with
+  `Comments`) mirrors RLS and tasks_guard via `lib/tasks.ts`; `lib/taskLabels.ts` has status and
+  area names, status colours and short dates.
 - `lib/data.ts`: the shared, typed data layer (see its header). `lib/position.ts`: `between()`.
 - `screens/Money.tsx`: `MoneySkeleton`; `screens/People.tsx`: `PeopleSkeleton`.
 
 ## App plumbing
 
-- `lib/router.ts`: hash routes `#/today|board|money|people|settings|gallery`, `navigate()`, `useRoute()`.
+- `lib/router.ts`: hash routes `#/today|board|money|people|settings|gallery|project/<id>`, `navigate()`, `useRoute()`, `tabOf()`.
 - `lib/auth.tsx`: `useAuth()` → `session`, `me`, `isOwner`, `isCofounder`, `loading`, `meStatus`
   (`idle | loading | ready | error`), `signOut`, `refreshMe`.
 - `i18n`: `t()`, `useLang()`; its `setLang` is a user pick that persists to `people.language`.

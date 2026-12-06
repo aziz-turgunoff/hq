@@ -24,11 +24,27 @@
 //                                      returns an unsubscribe function
 // People
 //   listPeopleBasic()                  id and name of everyone in HQ (people_basic view)
+// Members (no UPDATE grant on project_members: a role change is delete + insert)
+//   setMember(projectId, personId, role | null)   add, change role, or remove (null)
+// Tasks (Task 8)
+//   listTasks({ projectId } | { personal } | { assignee })   visible tasks, position order
+//   getTask(id)                        one task, or null
+//   createTask(input)                  client uuid, no RETURNING (cofounders insert under RLS)
+//   updateTask(id, patch)              changed columns only; resolves to the saved row
+//   moveTask(id, status, position, projectId?)   drag between statuses / to another project
+//   deleteTask(id)                     real delete (comments cascade); Undo via pendingDeletes
+//   listMyTaskProjects()               id + name of projects holding my tasks (task-only friends)
+//   subscribeTasks(onChange)           off until REALTIME_TASKS, unique topic per call
+// Comments
+//   listComments(taskId)               oldest first
+//   addComment(taskId, body, authorId) client uuid, no RETURNING; author must be the caller
 //
-// Pending deletes with Undo live in lib/pendingDeletes.ts (app-wide, not per screen).
+// Pending deletes with Undo live in lib/pendingDeletes.ts (app-wide, not per screen). Task
+// deletes use the same store: ids are uuids, so projects and tasks never collide.
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import type { MemberRole, Project, Stage, Uuid } from '../../../shared/types';
+import type { MemberRole, Project, Stage, Task, TaskComment, TaskStatus, Uuid } from '../../../shared/types';
+import type { TaskPatch } from './tasks';
 import { supabase } from './supabase';
 
 /**
@@ -39,6 +55,9 @@ import { supabase } from './supabase';
  * Until then screens refetch on focus / visibility and after their own writes.
  */
 export const REALTIME_PROJECTS = false;
+
+/** Same as REALTIME_PROJECTS, for `tasks` and `task_comments` (also not in the publication). */
+export const REALTIME_TASKS = false;
 
 export class DataError extends Error {
   constructor(
@@ -185,4 +204,178 @@ export async function listPeopleBasic(): Promise<PersonBasic[]> {
   const { data, error } = await supabase.from('people_basic').select('id, name');
   if (error) fail(error, 'list people');
   return (data ?? []) as PersonBasic[];
+}
+
+// ---------------------------------------------------------------- members
+
+/**
+ * Gives `personId` the role on the project, or removes them (role null). There is no UPDATE
+ * grant on project_members, so a role change deletes the old row and inserts the new one; if
+ * the insert is refused, the old row is put back and the error is thrown.
+ */
+export async function setMember(projectId: Uuid, personId: Uuid, role: MemberRole | null): Promise<void> {
+  if (role === null) {
+    await deleteMember(projectId, personId);
+    return;
+  }
+  const { data: current, error: readErr } = await supabase
+    .from('project_members')
+    .select('role')
+    .eq('project_id', projectId)
+    .eq('person_id', personId)
+    .maybeSingle();
+  if (readErr) fail(readErr, 'read member');
+  const was = (current as { role: MemberRole } | null)?.role ?? null;
+  if (was === role) return;
+  if (was) await deleteMember(projectId, personId);
+  const { error } = await supabase.from('project_members').insert({ project_id: projectId, person_id: personId, role });
+  if (error) {
+    if (was) await supabase.from('project_members').insert({ project_id: projectId, person_id: personId, role: was });
+    fail(error, 'set member');
+  }
+}
+
+async function deleteMember(projectId: Uuid, personId: Uuid): Promise<void> {
+  const { data, error } = await supabase
+    .from('project_members')
+    .delete()
+    .eq('project_id', projectId)
+    .eq('person_id', personId)
+    .select('person_id');
+  if (error) fail(error, 'remove member');
+  if (!data?.length) fail(null, 'remove member: not allowed or not found', 'not_found');
+}
+
+// ---------------------------------------------------------------- tasks
+
+/** Columns a person sets on a new task (id, authorship and timestamps come from elsewhere). */
+export type TaskInput = Pick<
+  Task,
+  | 'project_id'
+  | 'title'
+  | 'notes'
+  | 'area'
+  | 'status'
+  | 'assignee_id'
+  | 'visibility'
+  | 'due_date'
+  | 'money_flag'
+  | 'waiting_flag'
+  | 'position'
+>;
+
+export type TaskQuery = { projectId: Uuid } | { personal: true } | { assignee: Uuid };
+
+/** Trims text; empty notes become null, an empty date null. Only the keys present. */
+function cleanTask<T extends TaskPatch>(p: T): T {
+  const out = { ...p };
+  if (out.title !== undefined) out.title = out.title.trim();
+  if (out.notes !== undefined) out.notes = out.notes?.trim() || null;
+  if (out.due_date !== undefined) out.due_date = out.due_date || null;
+  return out;
+}
+
+export async function listTasks(q: TaskQuery): Promise<Task[]> {
+  let query = supabase.from('tasks').select('*');
+  if ('projectId' in q) query = query.eq('project_id', q.projectId);
+  else if ('personal' in q) query = query.is('project_id', null);
+  else query = query.eq('assignee_id', q.assignee);
+  const { data, error } = await query.order('position');
+  if (error) fail(error, 'list tasks');
+  return (data ?? []) as Task[];
+}
+
+export async function getTask(id: Uuid): Promise<Task | null> {
+  const { data, error } = await supabase.from('tasks').select('*').eq('id', id).maybeSingle();
+  if (error) fail(error, 'get task');
+  return (data as Task | null) ?? null;
+}
+
+/** New task: client uuid, INSERT without RETURNING (R7), then read back by id. */
+export async function createTask(input: TaskInput): Promise<Task> {
+  const id = crypto.randomUUID();
+  const { error } = await supabase.from('tasks').insert({ id, ...cleanTask(input) });
+  if (error) fail(error, 'create task');
+  const saved = await getTask(id);
+  if (!saved) fail(null, 'task created but not visible', 'not_found');
+  return saved;
+}
+
+/**
+ * Writes only the given columns. Throws 'not_found' when RLS filtered the update out (gone, or
+ * not allowed). A friend's patch must hold only status, notes and position (restrictPatch), or
+ * tasks_guard rejects it with 42501.
+ */
+export async function updateTask(id: Uuid, patch: TaskPatch): Promise<Task> {
+  const body = cleanTask(patch);
+  if (Object.keys(body).length > 0) {
+    const { data, error } = await supabase.from('tasks').update(body).eq('id', id).select('id');
+    if (error) fail(error, 'update task');
+    if (!data?.length) fail(null, 'update task: not allowed or not found', 'not_found');
+  }
+  const saved = await getTask(id);
+  if (!saved) fail(null, 'task updated but not visible', 'not_found');
+  return saved;
+}
+
+/** Status column and order (and, from the sheet, project). Nothing else is written. */
+export async function moveTask(id: Uuid, status: TaskStatus, position: number, projectId?: Uuid | null): Promise<void> {
+  const body: Record<string, unknown> = { status, position };
+  if (projectId !== undefined) body.project_id = projectId;
+  const { data, error } = await supabase.from('tasks').update(body).eq('id', id).select('id');
+  if (error) fail(error, 'move task');
+  if (!data?.length) fail(null, 'move task: not allowed or not found', 'not_found');
+}
+
+export async function deleteTask(id: Uuid): Promise<void> {
+  const { data, error } = await supabase.from('tasks').delete().eq('id', id).select('id');
+  if (error) fail(error, 'delete task');
+  if (!data?.length) fail(null, 'delete task: not allowed or not found', 'not_found');
+}
+
+/** Projects of tasks assigned to me (hq_my_task_projects): names for task-only friends. */
+export async function listMyTaskProjects(): Promise<{ id: Uuid; name: string }[]> {
+  const { data, error } = await supabase.rpc('hq_my_task_projects');
+  if (error) fail(error, 'list my task projects');
+  return (data ?? []) as { id: Uuid; name: string }[];
+}
+
+/** Realtime refresh for tasks and comments; same contract as subscribeProjects. */
+export function subscribeTasks(onChange: () => void, opts: { enabled?: boolean } = {}): () => void {
+  if (!(opts.enabled ?? REALTIME_TASKS)) return () => {};
+  let channel: RealtimeChannel | null = supabase
+    .channel(`tasks-${crypto.randomUUID()}`)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => onChange())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'task_comments' }, () => onChange())
+    .subscribe((status) => {
+      if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && channel) {
+        void supabase.removeChannel(channel);
+        channel = null;
+      }
+    });
+  return () => {
+    if (channel) void supabase.removeChannel(channel);
+    channel = null;
+  };
+}
+
+// ---------------------------------------------------------------- comments
+
+export async function listComments(taskId: Uuid): Promise<TaskComment[]> {
+  const { data, error } = await supabase.from('task_comments').select('*').eq('task_id', taskId).order('created_at');
+  if (error) fail(error, 'list comments');
+  return (data ?? []) as TaskComment[];
+}
+
+/** `authorId` must be the caller's people.id (the insert policy checks author_id = hq_me()). */
+export async function addComment(taskId: Uuid, body: string, authorId: Uuid): Promise<TaskComment> {
+  const text = body.trim();
+  if (!text) fail(null, 'empty comment', 'empty');
+  const id = crypto.randomUUID();
+  const { error } = await supabase.from('task_comments').insert({ id, task_id: taskId, author_id: authorId, body: text });
+  if (error) fail(error, 'add comment');
+  const { data, error: readErr } = await supabase.from('task_comments').select('*').eq('id', id).maybeSingle();
+  if (readErr) fail(readErr, 'read comment');
+  if (!data) fail(null, 'comment added but not visible', 'not_found');
+  return data as TaskComment;
 }

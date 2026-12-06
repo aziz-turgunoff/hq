@@ -1,0 +1,251 @@
+import { describe, expect, it } from 'vitest';
+import type { Task } from '../../../shared/types';
+import {
+  FRIEND_FIELDS,
+  canCreateTask,
+  canRemoveMember,
+  dueState,
+  endPosition,
+  groupByStatus,
+  memberRoleChoices,
+  notePreview,
+  placeTask,
+  restrictPatch,
+  showVisibility,
+  taskAccess,
+  taskChanges,
+  waitingOn,
+  type TaskFormValues,
+} from './tasks';
+
+const OWNER = { id: 'owner', is_owner: true };
+const ISLOM = { id: 'islom', is_owner: false };
+const FRIEND = { id: 'friend', is_owner: false };
+const STRANGER = { id: 'stranger', is_owner: false };
+const members = [
+  { person_id: 'islom', role: 'cofounder' as const },
+  { person_id: 'member1', role: 'member' as const },
+];
+
+const task = (over: Partial<Task> = {}): Task => ({
+  id: 't1',
+  project_id: 'p1',
+  title: 'Title',
+  notes: null,
+  area: 'other',
+  status: 'todo',
+  assignee_id: 'friend',
+  visibility: 'task',
+  due_date: null,
+  money_flag: false,
+  waiting_flag: false,
+  position: 1000,
+  created_by: 'owner',
+  created_at: '2026-12-01T00:00:00Z',
+  updated_at: '2026-12-01T00:00:00Z',
+  done_at: null,
+  ...over,
+});
+
+describe('taskAccess mirrors RLS and tasks_guard', () => {
+  it('owner_edits_every_field_deletes_and_comments', () => {
+    const a = taskAccess(task(), OWNER, members);
+    expect(a.editAll).toBe(true);
+    expect(a.fields.has('title')).toBe(true);
+    expect(a.fields.has('project_id')).toBe(true);
+    expect(a.canDelete).toBe(true);
+    expect(a.canComment).toBe(true);
+  });
+
+  it('cofounder_of_the_project_edits_everything', () => {
+    const a = taskAccess(task(), ISLOM, members);
+    expect(a.editAll).toBe(true);
+    expect(a.canDelete).toBe(true);
+    expect(a.canComment).toBe(true);
+  });
+
+  it('friend_assignee_edits_only_status_notes_position_and_cannot_delete', () => {
+    const a = taskAccess(task(), FRIEND, []);
+    expect(a.editAll).toBe(false);
+    expect([...a.fields].sort()).toEqual(['notes', 'position', 'status']);
+    expect(a.fields.has('title')).toBe(false);
+    expect(a.canDelete).toBe(false);
+    expect(a.canComment).toBe(true);
+  });
+
+  it('friend_fields_match_tasks_guard_free_columns', () => {
+    expect([...FRIEND_FIELDS].sort()).toEqual(['notes', 'position', 'status']);
+  });
+
+  it('plain_member_who_is_not_assignee_only_reads', () => {
+    const a = taskAccess(task(), { id: 'member1', is_owner: false }, members);
+    expect(a.fields.size).toBe(0);
+    expect(a.canDelete).toBe(false);
+    expect(a.canComment).toBe(false);
+  });
+
+  it('a_plain_member_cannot_act_as_cofounder', () => {
+    const a = taskAccess(task({ assignee_id: null }), STRANGER, [{ person_id: 'stranger', role: 'member' }]);
+    expect(a.editAll).toBe(false);
+  });
+
+  it('personal_task_is_owner_only', () => {
+    const p = task({ project_id: null, assignee_id: 'owner' });
+    expect(taskAccess(p, OWNER, []).editAll).toBe(true);
+    expect(taskAccess(p, ISLOM, members).fields.size).toBe(0);
+  });
+
+  it('nobody_signed_in_gets_nothing', () => {
+    expect(taskAccess(task(), null, members).fields.size).toBe(0);
+  });
+
+  it('create_rights_owner_anywhere_cofounder_in_project_no_personal_for_others', () => {
+    expect(canCreateTask('p1', OWNER, [])).toBe(true);
+    expect(canCreateTask(null, OWNER, [])).toBe(true);
+    expect(canCreateTask('p1', ISLOM, members)).toBe(true);
+    expect(canCreateTask(null, ISLOM, members)).toBe(false);
+    expect(canCreateTask('p1', FRIEND, members)).toBe(false);
+  });
+});
+
+describe('restrictPatch', () => {
+  it('drops_fields_a_friend_may_not_write', () => {
+    const a = taskAccess(task(), FRIEND, []);
+    expect(restrictPatch({ title: 'x', status: 'doing', notes: 'n', area: 'tech' }, a)).toEqual({ status: 'doing', notes: 'n' });
+  });
+  it('keeps_everything_for_the_owner', () => {
+    const a = taskAccess(task(), OWNER, []);
+    expect(restrictPatch({ title: 'x', project_id: 'p2' }, a)).toEqual({ title: 'x', project_id: 'p2' });
+  });
+});
+
+describe('taskChanges sends only what changed, normalised', () => {
+  const base: TaskFormValues = {
+    title: 'Call Sardor',
+    notes: '',
+    project_id: 'p1',
+    assignee_id: null,
+    visibility: 'task',
+    due_date: '',
+    area: 'other',
+    status: 'todo',
+    money_flag: false,
+    waiting_flag: false,
+  };
+  it('nothing_changed_gives_empty_patch', () => {
+    expect(taskChanges(base, { ...base, title: ' Call Sardor ' })).toEqual({});
+  });
+  it('blank_text_and_date_become_null', () => {
+    const init = { ...base, notes: 'old', due_date: '2026-12-10' };
+    expect(taskChanges(init, { ...init, notes: '  ', due_date: '' })).toEqual({ notes: null, due_date: null });
+  });
+  it('each_field_reported_once', () => {
+    const d = { ...base, title: 'New ', status: 'doing' as const, money_flag: true, project_id: 'p2', assignee_id: 'friend', area: 'sales' as const };
+    expect(taskChanges(base, d)).toEqual({ title: 'New', status: 'doing', money_flag: true, project_id: 'p2', assignee_id: 'friend', area: 'sales' });
+  });
+});
+
+describe('status columns and positions', () => {
+  it('groups_by_status_in_position_order', () => {
+    const g = groupByStatus([
+      task({ id: 'a', status: 'doing', position: 3 }),
+      task({ id: 'b', status: 'todo', position: 2 }),
+      task({ id: 'c', status: 'doing', position: 1 }),
+    ]);
+    expect(g.todo.map((t) => t.id)).toEqual(['b']);
+    expect(g.doing.map((t) => t.id)).toEqual(['c', 'a']);
+    expect(g.blocked).toEqual([]);
+    expect(g.done).toEqual([]);
+  });
+
+  it('end_position_follows_the_last_task', () => {
+    expect(endPosition([])).toBe(1000);
+    expect(endPosition([{ position: 5 }, { position: 12 }])).toBe(1012);
+  });
+
+  it('place_between_neighbours', () => {
+    const col = [
+      { id: 'a', position: 1000 },
+      { id: 'b', position: 2000 },
+    ];
+    expect(placeTask(col, 1, true)).toEqual({ position: 1500, renumber: [] });
+  });
+
+  it('ties_renumber_when_allowed', () => {
+    const col = [
+      { id: 'a', position: 0 },
+      { id: 'b', position: 0 },
+    ];
+    const p = placeTask(col, 1, true);
+    expect(p.renumber.length).toBeGreaterThan(0);
+  });
+
+  it('ties_never_renumber_others_for_a_friend', () => {
+    const col = [
+      { id: 'a', position: 0 },
+      { id: 'b', position: 0 },
+    ];
+    const p = placeTask(col, 1, false);
+    expect(p.renumber).toEqual([]);
+    expect(p.position).toBe(0);
+  });
+});
+
+describe('visibility toggle', () => {
+  it('shown_for_a_friend_assignee', () => {
+    expect(showVisibility('p1', 'friend', members, 'owner')).toBe(true);
+  });
+  it('hidden_for_owner_cofounder_no_assignee_or_personal', () => {
+    expect(showVisibility('p1', 'owner', members, 'owner')).toBe(false);
+    expect(showVisibility('p1', 'islom', members, 'owner')).toBe(false);
+    expect(showVisibility('p1', null, members, 'owner')).toBe(false);
+    expect(showVisibility(null, 'friend', members, 'owner')).toBe(false);
+  });
+  it('a_plain_member_is_a_friend_for_this_rule', () => {
+    expect(showVisibility('p1', 'member1', members, 'owner')).toBe(true);
+  });
+});
+
+describe('members', () => {
+  it('owner_sets_cofounder_or_member', () => {
+    expect(memberRoleChoices(OWNER, members)).toEqual(['cofounder', 'member']);
+  });
+  it('cofounder_sets_plain_members_only', () => {
+    expect(memberRoleChoices(ISLOM, members)).toEqual(['member']);
+  });
+  it('others_set_nothing', () => {
+    expect(memberRoleChoices(FRIEND, members)).toEqual([]);
+    expect(memberRoleChoices({ id: 'member1', is_owner: false }, members)).toEqual([]);
+  });
+  it('remove_rights', () => {
+    expect(canRemoveMember(OWNER, 'cofounder', members)).toBe(true);
+    expect(canRemoveMember(ISLOM, 'member', members)).toBe(true);
+    expect(canRemoveMember(ISLOM, 'cofounder', members)).toBe(false);
+    expect(canRemoveMember(FRIEND, 'member', members)).toBe(false);
+  });
+});
+
+describe('imported notes', () => {
+  const notes = 'Waiting on: Clinic owner (Aziz)\n\n[v1] Since 2026-11-25 (id clinic-reply)';
+  it('waiting_on_reads_the_name', () => {
+    expect(waitingOn(notes)).toBe('Clinic owner (Aziz)');
+    expect(waitingOn('Something else')).toBeNull();
+    expect(waitingOn(null)).toBeNull();
+  });
+  it('preview_skips_waiting_and_v1_lines', () => {
+    expect(notePreview(notes)).toBeNull();
+    expect(notePreview('In staging since 1 Dec.\n\n[v1] Waiting on you since x')).toBe('In staging since 1 Dec.');
+    expect(notePreview('  ')).toBeNull();
+  });
+});
+
+describe('dueState in Asia/Tashkent', () => {
+  const now = new Date('2026-12-06T20:00:00Z'); // 7 Dec 01:00 in Tashkent
+  it('overdue_soon_later', () => {
+    expect(dueState('2026-12-06', now)).toBe('overdue');
+    expect(dueState('2026-12-07', now)).toBe('soon');
+    expect(dueState('2026-12-10', now)).toBe('soon');
+    expect(dueState('2026-12-11', now)).toBe('later');
+    expect(dueState(null, now)).toBeNull();
+  });
+});

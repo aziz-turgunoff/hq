@@ -1,30 +1,19 @@
 import {
   DndContext,
   DragOverlay,
-  PointerSensor,
-  TouchSensor,
-  closestCorners,
   defaultDropAnimationSideEffects,
-  pointerWithin,
   useDroppable,
-  useSensor,
-  useSensors,
-  type Active,
-  type CollisionDetection,
   type DragEndEvent,
   type DragMoveEvent,
   type DragOverEvent,
   type DragStartEvent,
   type DropAnimation,
-  type Over,
 } from '@dnd-kit/core';
 import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { STAGES, type Stage } from '../../../shared/types';
-import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ProjectCard, SortableProjectCard } from '../components/ProjectCard';
 import { ProjectSheet, type ProjectDraft } from '../components/ProjectSheet';
-import type { ChangedFields } from '../lib/board';
 import { t } from '../i18n';
 import { useAuth } from '../lib/auth';
 import {
@@ -39,57 +28,28 @@ import {
 } from '../lib/board';
 import {
   createProject,
-  deleteProject,
+  listMyTaskProjects,
   listPeopleBasic,
   listProjects,
+  listTasks,
   moveProject,
   subscribeProjects,
-  updateProject,
   type BoardProject,
-  type ProjectPatch,
 } from '../lib/data';
-import { cancelPendingDelete, commitPendingDelete, schedulePendingDelete, usePendingDeletes } from '../lib/pendingDeletes';
+import { AUTO_SCROLL, columnCollision, isBelow, useDragSensors } from '../lib/dnd';
+import { usePendingDeletes } from '../lib/pendingDeletes';
 import { between, placeAt } from '../lib/position';
+import { PERSONAL, navigate } from '../lib/router';
 import { stageColor, stageLabel } from '../lib/stages';
 import { haptic } from '../lib/telegram';
-import { Button, Chip, EmptyState, IconButton, PageShell, Skeleton, useIsDesktop, useReducedMotion, useToast } from '../ui';
+import { Button, Chip, EmptyState, IconButton, ListGroup, ListRow, PageShell, Skeleton, useIsDesktop, useReducedMotion, useToast } from '../ui';
 
 export { stageColor, stageLabel };
 
 type Items = Record<Stage, string[]>;
 const COL = 'col:';
 const colId = (s: Stage) => `${COL}${s}`;
-
-/**
- * Mouse and pen only: a short drag (6 px) picks a card up. Touch goes to the TouchSensor
- * (long-press), so a finger can still scroll the page; a plain PointerSensor would also claim
- * touch pointers and fight the scroll.
- */
-class MousePointerSensor extends PointerSensor {
-  static activators = [
-    {
-      eventName: 'onPointerDown' as const,
-      handler: ({ nativeEvent: e }: ReactPointerEvent) => e.isPrimary && e.button === 0 && e.pointerType !== 'touch',
-    },
-  ];
-}
-
-/** Cards win over the column they sit in; outside every droppable, the closest one. */
-const collision: CollisionDetection = (args) => {
-  const within = pointerWithin(args);
-  if (within.length) {
-    const card = within.find((c) => !String(c.id).startsWith(COL) && c.id !== args.active.id);
-    if (card) return [card];
-    const col = within.find((c) => String(c.id).startsWith(COL));
-    return col ? [col] : within.slice(0, 1);
-  }
-  return closestCorners(args);
-};
-
-function isBelow(active: Active, over: Over): boolean {
-  const r = active.rect.current.translated;
-  return !!r && r.top + r.height / 2 > over.rect.top + over.rect.height / 2;
-}
+const collision = columnCollision(COL);
 
 function firstName(name: string | undefined): string {
   return (name ?? '').trim().split(/\s+/)[0] ?? '';
@@ -192,8 +152,12 @@ export default function Board() {
   const [filter, setFilter] = useState<BoardFilter>('all');
   // App-wide, so a delete waiting for its Undo stays hidden when the board remounts.
   const { hidden, settled } = usePendingDeletes();
-  const [sheet, setSheet] = useState<{ open: boolean; id: string | null; stage: Stage }>({ open: false, id: null, stage: 'idea' });
-  const [confirm, setConfirm] = useState<BoardProject | null>(null);
+  // The board's sheet only creates; a card opens the project page, where it is edited.
+  const [sheetOpen, setSheetOpen] = useState(false);
+  /** Owner: open personal tasks (no project), for the Personal bucket. null until loaded. */
+  const [personalOpen, setPersonalOpen] = useState<number | null>(null);
+  /** Non-owners: projects that hold tasks assigned to me (task-only friends see just the name). */
+  const [taskProjects, setTaskProjects] = useState<{ id: string; name: string }[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [dragItems, setDragItems] = useState<Items | null>(null);
   const [hint, setHint] = useState<DropHint | null>(null);
@@ -278,6 +242,22 @@ export default function Board() {
       .catch(() => {}); // names only label the shared marker; the board works without them
   }, []);
 
+  // Buckets outside the stage columns. Both are extras: the board works without them.
+  useEffect(() => {
+    if (!me) return;
+    if (me.is_owner) {
+      listTasks({ personal: true })
+        .then((ts) => setPersonalOpen(ts.filter((x) => x.status !== 'done' && !hidden.has(x.id)).length))
+        .catch(() => setPersonalOpen(null));
+    } else {
+      listMyTaskProjects()
+        .then(setTaskProjects)
+        .catch(() => setTaskProjects([]));
+    }
+    // refetch after deletes settle, like the board
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me?.id, me?.is_owner, settled]);
+
   // ---- derived board ----
   const ownerId = isOwner && me ? me.id : null;
   const live = useMemo(() => (projects ?? []).filter((p) => !hidden.has(p.id)), [projects, hidden]);
@@ -302,10 +282,7 @@ export default function Board() {
   const canCreate = !!me && (me.is_owner || me.can_create_projects);
 
   // ---- drag and drop ----
-  const sensors = useSensors(
-    useSensor(MousePointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 5 } }),
-  );
+  const sensors = useDragSensors();
   const justDropped = useRef(0);
   const suppressClick = useCallback(() => performance.now() - justDropped.current < 300, []);
   const crossMoved = useRef(false);
@@ -431,76 +408,23 @@ export default function Board() {
     });
   }
 
-  // ---- sheet, save, delete ----
-  // The sheet and the dialog keep showing their last content during their exit animation.
-  const sheetProject = sheet.id ? (byId.get(sheet.id) ?? null) : null;
-  const lastSheetProject = useRef<BoardProject | null>(null);
-  if (sheetProject) lastSheetProject.current = sheetProject;
-  const shownInSheet = sheet.id ? (sheetProject ?? lastSheetProject.current) : null;
-  const lastConfirm = useRef<BoardProject | null>(null);
-  if (confirm) lastConfirm.current = confirm;
+  // ---- open, create ----
+  // A card opens the project page (spec §5.1), where the project is edited and deleted.
+  const openProject = useCallback((p: BoardProject) => navigate(`project/${p.id}`), []);
 
-  const openProject = useCallback((p: BoardProject) => setSheet({ open: true, id: p.id, stage: p.stage }), []);
-  const closeSheet = () => setSheet((s) => ({ ...s, open: false }));
-
-  /** Create vs update is decided by the sheet, never by whether the row is still loaded. */
-  async function save(draft: ProjectDraft, changes: ChangedFields) {
-    const id = sheet.id;
-    if (id === null) {
-      const col = full[draft.stage];
-      const saved = await mutate(() =>
-        createProject({
-          name: draft.name,
-          stage: draft.stage,
-          description: draft.description,
-          next_step: draft.next_step,
-          position: between(col.length ? col[col.length - 1].position : null, null), // end of the stage
-        }),
-      );
-      setProjects((ps) => (ps ? [...ps, saved] : [saved]));
-      closeSheet();
-      return;
-    }
-    const patch: ProjectPatch = { ...changes };
-    if (Object.keys(patch).length === 0) {
-      closeSheet(); // nothing edited: nothing to write
-      return;
-    }
-    if (changes.stage) {
-      const col = full[changes.stage].filter((x) => x.id !== id);
-      patch.position = between(col.length ? col[col.length - 1].position : null, null); // end of the new stage
-    }
-    // Throws 'not_found' if it was deleted elsewhere; the sheet says so, nothing is recreated.
-    const saved = await mutate(() => updateProject(id, patch));
-    setProjects((ps) => ps?.map((x) => (x.id === saved.id ? saved : x)) ?? ps);
-    closeSheet();
-  }
-
-  /**
-   * Hides the project at once and offers Undo. The DELETE is sent when the toast closes without
-   * Undo, or straight away if the page is hidden or closed (lib/pendingDeletes.ts). The state is
-   * app-wide, so switching tabs during the 5 s neither shows a ghost card nor loses the delete.
-   */
-  function confirmDelete() {
-    const p = confirm;
-    setConfirm(null);
-    if (!p) return;
-    closeSheet();
-    haptic('success');
-    schedulePendingDelete(p.id, {
-      commit: () => deleteProject(p.id),
-      onError: () => toast.show({ message: t('board.deleteFailed'), tone: 'error', icon: 'alert' }),
-      onFlush: () => toast.dismiss(),
-    });
-    toast.show({
-      message: t('board.deleted', { name: p.name }),
-      icon: 'trash',
-      duration: 5000,
-      action: { label: t('common.undo'), onAction: () => void cancelPendingDelete(p.id) },
-      onClose: (reason) => {
-        if (reason !== 'action') void commitPendingDelete(p.id);
-      },
-    });
+  async function create(draft: ProjectDraft) {
+    const col = full[draft.stage];
+    const saved = await mutate(() =>
+      createProject({
+        name: draft.name,
+        stage: draft.stage,
+        description: draft.description,
+        next_step: draft.next_step,
+        position: between(col.length ? col[col.length - 1].position : null, null), // end of the stage
+      }),
+    );
+    setProjects((ps) => (ps ? [...ps, saved] : [saved]));
+    setSheetOpen(false);
   }
 
   // ---- render ----
@@ -509,9 +433,37 @@ export default function Board() {
     title: t('nav.board'),
     subtitle: projects && total > 0 ? t('board.count', { n: total }) : t('board.emptyHint'),
     actions: canCreate ? (
-      <IconButton icon="plus" label={t('board.new')} variant="tinted" onClick={() => setSheet({ open: true, id: null, stage: 'idea' })} />
+      <IconButton icon="plus" label={t('board.new')} variant="tinted" onClick={() => setSheetOpen(true)} />
     ) : undefined,
   };
+
+  // Projects whose tasks I hold but whose board I cannot see ("only this task").
+  const onBoard = new Set(live.map((p) => p.id));
+  const taskOnly = taskProjects.filter((p) => !onBoard.has(p.id) && !hidden.has(p.id));
+  const buckets =
+    (me?.is_owner || taskOnly.length > 0) && projects !== null ? (
+      <div className="board-buckets">
+        {me?.is_owner && (
+          <ListGroup>
+            <ListRow
+              icon="person"
+              iconColor="var(--stage-idea)"
+              title={t('board.personal')}
+              detail={personalOpen === null ? undefined : personalOpen > 0 ? t('board.personalCount', { n: personalOpen }) : t('board.personalEmpty')}
+              chevron
+              onClick={() => navigate(`project/${PERSONAL}`)}
+            />
+          </ListGroup>
+        )}
+        {taskOnly.length > 0 && (
+          <ListGroup header={t('board.myTasks')}>
+            {taskOnly.map((p) => (
+              <ListRow key={p.id} icon="check" iconColor="var(--stage-building)" title={p.name} chevron onClick={() => navigate(`project/${p.id}`)} />
+            ))}
+          </ListGroup>
+        )}
+      </div>
+    ) : null;
 
   let body: JSX.Element;
   if (projects === null && loadError) {
@@ -545,6 +497,7 @@ export default function Board() {
             </Chip>
           </div>
         )}
+        {buckets}
         {total > 0 && filter !== 'all' && stages.every((s) => shown[s].length === 0) && (
           <p className="board-filter-empty">{t('board.filterEmpty')}</p>
         )}
@@ -556,7 +509,7 @@ export default function Board() {
           onDragMove={onDragMove}
           onDragEnd={onDragEnd}
           onDragCancel={endDrag}
-          autoScroll={{ threshold: { x: 0.15, y: 0.12 }, acceleration: 14 }}
+          autoScroll={AUTO_SCROLL}
           accessibility={{ screenReaderInstructions: { draggable: t('board.dragHelp') } }}
         >
           <div className={activeId ? 'board is-dragging' : 'board'}>
@@ -597,21 +550,12 @@ export default function Board() {
     <PageShell {...header} wide>
       {body}
       <ProjectSheet
-        open={sheet.open}
-        project={shownInSheet}
-        defaultStage={sheet.stage}
-        canEdit={shownInSheet ? canEditProject(shownInSheet, me) : canCreate}
-        onClose={closeSheet}
-        onSave={save}
-        onDelete={() => shownInSheet && setConfirm(shownInSheet)}
-      />
-      <ConfirmDialog
-        open={confirm !== null}
-        title={t('project.confirmTitle', { name: (confirm ?? lastConfirm.current)?.name ?? '' })}
-        message={t('project.confirmText')}
-        confirmLabel={t('project.confirmDelete')}
-        onConfirm={confirmDelete}
-        onCancel={() => setConfirm(null)}
+        open={sheetOpen}
+        project={null}
+        defaultStage="idea"
+        canEdit={canCreate}
+        onClose={() => setSheetOpen(false)}
+        onSave={create}
       />
     </PageShell>
   );
