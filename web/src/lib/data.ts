@@ -46,12 +46,34 @@
 // Comments
 //   listComments(taskId)               oldest first
 //   addComment(taskId, body, authorId) client uuid, no RETURNING; author must be the caller
+// Money (Task 10; owner, or co-founder of the entry's project, under RLS; friends have no path)
+//   fetchUsdRate(date)                 CBU rate via the usd-rate Edge Function (GET, user JWT);
+//                                      null on 503 / any failure / a future date; cached per session
+//   listMoney({ projectId?, personal?, limit? })   newest first; amount/usd_rate as numbers
+//   getMoney(id)                       one entry, or null
+//   createMoney(fields)                rate for entry_date (or null), client uuid, no RETURNING
+//   updateMoney(id, patch)             changed columns only; a new entry_date brings its rate
+//   upsertMoney(fields, existing)      create, or update only what changed (a missing rate is
+//                                      retried); nothing is sent when nothing changed
+//   deleteMoney(id)                    real delete; Undo via pendingDeletes
+//   backfillRates()                    Money open: fills null rates of past-dated entries; today,
+//                                      future dates and dates usd-rate cannot answer are skipped.
+//                                      0 rows on a date is fine here (another device filled it).
+// People (owner only under RLS; Task 10)
+//   listPeople()                       every person, by name
+//   createPerson / updatePerson / upsertPerson(fields, existing)
+//                                      username stored lowercase without "@"; 23505 = taken
+//   setPersonActive(id, active)        remove / give back access (no delete)
+//   openTaskCounts()                   open tasks per assignee
 //
 // Pending deletes with Undo live in lib/pendingDeletes.ts (app-wide, not per screen). Task
 // deletes use the same store: ids are uuids, so projects and tasks never collide.
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import type { Currency, Goal, MemberRole, Project, Stage, Task, TaskComment, TaskStatus, Uuid } from '../../../shared/types';
+import { tashkentDay } from '../../../shared/rank';
+import type { Currency, Goal, MemberRole, MoneyEntry, Person, Project, Stage, Task, TaskComment, TaskStatus, Uuid } from '../../../shared/types';
+import { backfillPlan, changedMoneyFields, moneyFromRow, validDate, type MoneyFields } from './money';
+import { changedPersonFields, normalizeUsername, usernameError, type PersonFields, type PersonPatch } from './people';
 import type { TaskPatch } from './tasks';
 import { supabase } from './supabase';
 
@@ -476,4 +498,220 @@ export async function saveGoal(month: string, fields: GoalFields, existing: Goal
     if (e instanceof DataError && e.code === '23505') return updateGoal(month, fields);
     throw e;
   }
+}
+
+// ---------------------------------------------------------------- money (Task 10)
+
+/** Entries fetched per list: far above what HQ holds, and a bound on the response. */
+const MONEY_CAP = 2000;
+
+const rateCache = new Map<string, number>();
+
+/** Test helper: forget cached rates. */
+export function clearRateCache(): void {
+  rateCache.clear();
+}
+
+/**
+ * The CBU USD rate for `date` from the usd-rate Edge Function (GET, the caller's JWT; the
+ * function refuses anon). null when it answers 503 (no rate), on any other failure, or for a
+ * future date (refused by the function, so not asked). Only real rates are cached.
+ */
+export async function fetchUsdRate(date: string, now: Date = new Date()): Promise<number | null> {
+  if (!validDate(date) || date > tashkentDay(now)) return null;
+  const hit = rateCache.get(date);
+  if (hit !== undefined) return hit;
+  try {
+    const { data, error } = await supabase.functions.invoke(`usd-rate?date=${date}`, { method: 'GET', timeout: 10000 });
+    if (error || !data) return null;
+    const rate = Number((data as { rate?: unknown }).rate);
+    if ((data as { rate_date?: unknown }).rate_date !== date || !Number.isFinite(rate) || rate <= 0) return null;
+    rateCache.set(date, rate);
+    return rate;
+  } catch {
+    return null;
+  }
+}
+
+export interface MoneyQuery {
+  projectId?: Uuid;
+  /** true = personal money (no project; owner only under RLS). */
+  personal?: boolean;
+  limit?: number;
+}
+
+export type MoneyPatch = Partial<MoneyFields> & { usd_rate?: number | null };
+
+function cleanMoney<T extends MoneyPatch>(p: T): T {
+  const out = { ...p };
+  if (out.category !== undefined) out.category = out.category?.trim() || null;
+  if (out.note !== undefined) out.note = out.note?.trim() || null;
+  return out;
+}
+
+export async function listMoney(q: MoneyQuery = {}): Promise<MoneyEntry[]> {
+  let query = supabase.from('money_entries').select('*');
+  if (q.projectId !== undefined) query = query.eq('project_id', q.projectId);
+  if (q.personal) query = query.is('project_id', null);
+  const { data, error } = await query
+    .order('entry_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(q.limit ?? MONEY_CAP);
+  if (error) fail(error, 'list money');
+  return ((data ?? []) as Record<string, unknown>[]).map(moneyFromRow);
+}
+
+export async function getMoney(id: Uuid): Promise<MoneyEntry | null> {
+  const { data, error } = await supabase.from('money_entries').select('*').eq('id', id).maybeSingle();
+  if (error?.code === MALFORMED_ID) return null;
+  if (error) fail(error, 'get money');
+  return data ? moneyFromRow(data as Record<string, unknown>) : null;
+}
+
+/** New entry: the rate for its date (or null, filled later), client uuid, no RETURNING (R7). */
+export async function createMoney(fields: MoneyFields, now: Date = new Date()): Promise<MoneyEntry> {
+  const usd_rate = await fetchUsdRate(fields.entry_date, now);
+  const id = crypto.randomUUID();
+  const { error } = await supabase.from('money_entries').insert({ id, ...cleanMoney(fields), usd_rate });
+  if (error) fail(error, 'create money');
+  const saved = await getMoney(id);
+  if (!saved) fail(null, 'money entry created but not visible', 'not_found');
+  return saved;
+}
+
+/** Writes only the given columns; a changed entry_date also writes that date's rate (or null). */
+export async function updateMoney(id: Uuid, patch: MoneyPatch, now: Date = new Date()): Promise<MoneyEntry> {
+  const body = cleanMoney(patch);
+  if (patch.entry_date !== undefined && patch.usd_rate === undefined) body.usd_rate = await fetchUsdRate(patch.entry_date, now);
+  if (Object.keys(body).length > 0) {
+    const { data, error } = await supabase.from('money_entries').update(body).eq('id', id).select('id');
+    if (error) fail(error, 'update money');
+    if (!data?.length) fail(null, 'update money: not allowed or not found', 'not_found');
+  }
+  const saved = await getMoney(id);
+  if (!saved) fail(null, 'money entry updated but not visible', 'not_found');
+  return saved;
+}
+
+/**
+ * Saves the money sheet. No `existing`: creates. With one: sends only the changed columns, and
+ * retries the rate of an entry that still has none (past or today's date). Unchanged: returns
+ * `existing` without a request.
+ */
+export async function upsertMoney(fields: MoneyFields, existing: MoneyEntry | null, now: Date = new Date()): Promise<MoneyEntry> {
+  if (!existing) return createMoney(fields, now);
+  const patch: MoneyPatch = changedMoneyFields(existing, fields);
+  if (patch.entry_date === undefined && existing.usd_rate === null) {
+    const rate = await fetchUsdRate(existing.entry_date, now);
+    if (rate !== null) patch.usd_rate = rate;
+  }
+  if (Object.keys(patch).length === 0) return existing;
+  return updateMoney(existing.id, patch, now);
+}
+
+export async function deleteMoney(id: Uuid): Promise<void> {
+  const { data, error } = await supabase.from('money_entries').delete().eq('id', id).select('id');
+  if (error) fail(error, 'delete money');
+  if (!data?.length) fail(null, 'delete money: not allowed or not found', 'not_found');
+}
+
+/**
+ * Runs when Money opens: entries the caller can see with no rate and a date before today
+ * (Asia/Tashkent) get their date's CBU rate. Dates usd-rate cannot answer are skipped and tried
+ * again next time. The PATCH keeps `usd_rate is null`, so a rate set meanwhile is never replaced.
+ */
+export async function backfillRates(now: Date = new Date()): Promise<{ filled: number; skipped: number }> {
+  const today = tashkentDay(now);
+  const { data, error } = await supabase
+    .from('money_entries')
+    .select('id, entry_date, usd_rate')
+    .is('usd_rate', null)
+    .lt('entry_date', today)
+    .limit(MONEY_CAP);
+  if (error) fail(error, 'list missing rates');
+  let filled = 0;
+  let skipped = 0;
+  for (const { date, ids } of backfillPlan((data ?? []) as Pick<MoneyEntry, 'id' | 'entry_date' | 'usd_rate'>[], today)) {
+    const rate = await fetchUsdRate(date, now);
+    if (rate === null) {
+      skipped += ids.length;
+      continue;
+    }
+    const { data: done, error: upErr } = await supabase.from('money_entries').update({ usd_rate: rate }).in('id', ids).is('usd_rate', null).select('id');
+    if (upErr) fail(upErr, 'fill rates');
+    filled += done?.length ?? 0;
+  }
+  return { filled, skipped };
+}
+
+// ---------------------------------------------------------------- people (owner, Task 10)
+
+export async function listPeople(): Promise<Person[]> {
+  const { data, error } = await supabase.from('people').select('*').order('name');
+  if (error) fail(error, 'list people');
+  return (data ?? []) as Person[];
+}
+
+async function getPerson(id: Uuid): Promise<Person | null> {
+  const { data, error } = await supabase.from('people').select('*').eq('id', id).maybeSingle();
+  if (error) fail(error, 'get person');
+  return (data as Person | null) ?? null;
+}
+
+function cleanPerson<T extends PersonPatch>(p: T): T {
+  const out = { ...p };
+  if (out.name !== undefined) out.name = out.name.trim();
+  if (out.telegram_username !== undefined) {
+    if (usernameError(out.telegram_username)) fail(null, 'invalid telegram username', 'invalid_username');
+    out.telegram_username = normalizeUsername(out.telegram_username);
+  }
+  return out;
+}
+
+/** New person (never owner). Client uuid, no RETURNING. A taken username throws DataError 23505. */
+export async function createPerson(fields: PersonFields): Promise<Person> {
+  const body = cleanPerson(fields);
+  const id = crypto.randomUUID();
+  const { error } = await supabase.from('people').insert({ id, ...body });
+  if (error) fail(error, 'create person');
+  const saved = await getPerson(id);
+  if (!saved) fail(null, 'person created but not visible', 'not_found');
+  return saved;
+}
+
+export async function updatePerson(id: Uuid, patch: PersonPatch): Promise<Person> {
+  const body = cleanPerson(patch);
+  if (Object.keys(body).length > 0) {
+    const { data, error } = await supabase.from('people').update(body).eq('id', id).select('id');
+    if (error) fail(error, 'update person');
+    if (!data?.length) fail(null, 'update person: not allowed or not found', 'not_found');
+  }
+  const saved = await getPerson(id);
+  if (!saved) fail(null, 'person updated but not visible', 'not_found');
+  return saved;
+}
+
+/** Create, or update only what changed (nothing sent when nothing changed). */
+export async function upsertPerson(fields: PersonFields, existing: Person | null): Promise<Person> {
+  if (!existing) return createPerson(fields);
+  const patch = changedPersonFields(existing, fields);
+  return Object.keys(patch).length === 0 ? existing : updatePerson(existing.id, patch);
+}
+
+/** Removes (false) or gives back (true) access. Only `active` is written. */
+export async function setPersonActive(id: Uuid, active: boolean): Promise<void> {
+  const { data, error } = await supabase.from('people').update({ active }).eq('id', id).select('id');
+  if (error) fail(error, 'set person active');
+  if (!data?.length) fail(null, 'set person active: not allowed or not found', 'not_found');
+}
+
+/** Open (not done) tasks per assignee. */
+export async function openTaskCounts(): Promise<Map<Uuid, number>> {
+  const { data, error } = await supabase.from('tasks').select('assignee_id').neq('status', 'done').limit(5000);
+  if (error) fail(error, 'count open tasks');
+  const out = new Map<Uuid, number>();
+  for (const r of (data ?? []) as { assignee_id: Uuid | null }[]) {
+    if (r.assignee_id) out.set(r.assignee_id, (out.get(r.assignee_id) ?? 0) + 1);
+  }
+  return out;
 }
