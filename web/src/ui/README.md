@@ -69,7 +69,15 @@ such as Board drag (Task 7); `useMediaQuery`, `useIsDesktop`, `useReducedMotion`
   `Comments`) mirrors RLS and tasks_guard via `lib/tasks.ts`; `lib/taskLabels.ts` has status and
   area names, status colours and short dates.
 - `lib/data.ts`: the shared, typed data layer (see its header). `lib/position.ts`: `between()`.
-- `screens/Money.tsx`: `MoneySkeleton`; `screens/People.tsx`: `PeopleSkeleton`.
+- `screens/Money.tsx` (Task 10): filters (project, month), `SummaryCard` (spent / earned / net, "who put
+  in what" on shared projects, "not counted: N without a rate"), by project, by month, entries; quick add
+  in `components/MoneySheet.tsx`. One UZS/USD choice for every total: `lib/currency.ts`
+  (`useDisplayCurrency`). Loading, save and delete-with-Undo: `lib/useMoney.ts`; pure rules:
+  `lib/money.ts` (on top of `shared/money.ts`). `components/ProjectMoney.tsx` fills the project page's
+  `task-10-money` slot (owner / co-founder only). Opening Money runs `backfillRates()`.
+- `screens/People.tsx` (Task 10, owner): people with @username and open tasks; `components/PersonSheet.tsx`
+  adds / edits (username rules in `lib/people.ts`) and turns access off/on with Undo.
+- `screens/Settings.tsx`: account, language, appearance (follows the phone), install, about, sign out.
 
 ## App plumbing
 

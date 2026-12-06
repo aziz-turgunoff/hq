@@ -1,12 +1,13 @@
 // Project page (spec §5.1), pushed over the Board at #/project/<id>: name, stage, next step,
 // description, members, tasks by status with drag between statuses, and (owner and co-founder
-// only) a slot for the project's money (Task 10). #/project/personal is the owner's Personal
+// only) the project's money (Task 10, components/ProjectMoney). #/project/personal is the owner's Personal
 // bucket: tasks with no project. A friend who holds only "this task" in a project they cannot
 // see gets the project's name (hq_my_task_projects) and only their own tasks.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Task, TaskStatus } from '../../../shared/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Members } from '../components/Members';
+import { ProjectMoney } from '../components/ProjectMoney';
 import { ProjectSheet, type ProjectDraft } from '../components/ProjectSheet';
 import { TaskList } from '../components/TaskList';
 import { TaskSheet } from '../components/TaskSheet';
@@ -490,14 +491,10 @@ export default function Project({ id }: { id: string }) {
           )}
         </section>
 
-        {showMoney && (
-          // TASK 10 SLOT: the project's money (entries, totals spent / earned, net). Owner and
-          // co-founder only; friends never get here (and have no money_entries policy at all).
-          <section className="project-money" data-slot="task-10-money">
-            <ListGroup header={t('projectPage.money')}>
-              <ListRow icon="money" iconColor="var(--stage-paying)" title={<span className="secondary">{t('projectPage.moneySoon')}</span>} />
-            </ListGroup>
-          </section>
+        {showMoney && me && project && (
+          // Task 10: the project's money. Owner and co-founder only; friends never mount this (and
+          // have no money_entries policy at all).
+          <ProjectMoney project={project} meId={me.id} names={names} />
         )}
       </div>
     );

@@ -948,3 +948,247 @@
   width: 100%;
   margin-bottom: 0;
 }
+
+/* ---------- Money (Task 10) ---------- */
+.money-page,
+.money-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+.money-page .list-group,
+.money-skeleton .list-group {
+  margin: 0;
+}
+.money-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s-3);
+}
+.money-filters .field {
+  margin: 0;
+}
+.money-note {
+  margin: calc(-1 * var(--s-3)) var(--s-1) 0;
+}
+.money-columns,
+.money-side,
+.money-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+  min-width: 0;
+}
+@media (min-width: 900px) {
+  .money-page {
+    max-width: 72rem;
+  }
+  .money-filters {
+    max-width: 30rem;
+  }
+  .money-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 25rem) minmax(0, 1fr);
+    gap: var(--s-6);
+    align-items: start;
+  }
+  .money-side {
+    position: sticky;
+    top: calc(var(--nav-h) + var(--safe-top) + var(--s-4));
+  }
+}
+
+.money-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+.money-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+.money-summary-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--t-footnote);
+  letter-spacing: var(--t-small-track);
+  color: var(--label-2);
+}
+.money-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s-3);
+}
+.money-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.money-stat-label {
+  font: var(--t-caption);
+  color: var(--label-2);
+}
+.money-stat-value {
+  font: var(--t-headline);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.money-stat-unit {
+  display: block;
+  font: var(--t-caption);
+  letter-spacing: 0;
+  color: var(--label-2);
+}
+.money-stat.is-net .money-stat-value {
+  color: var(--success);
+}
+.money-stat.is-net.is-negative .money-stat-value {
+  color: var(--destructive);
+}
+.money-people,
+.money-skipped {
+  display: flex;
+  margin: 0;
+  padding-top: var(--s-3);
+  box-shadow: inset 0 0.5px 0 var(--separator);
+  font: var(--t-footnote);
+}
+.money-people {
+  flex-direction: column;
+  gap: 2px;
+}
+.money-people-label {
+  color: var(--label-2);
+}
+.money-people-line {
+  color: var(--label);
+  overflow-wrap: anywhere;
+}
+.money-skipped {
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--warning);
+}
+.money-skipped svg {
+  flex: none;
+}
+.money-people + .money-skipped {
+  padding-top: 0;
+  box-shadow: none;
+}
+
+.money-kind {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-full);
+}
+.money-kind.is-spend {
+  background: var(--destructive-soft);
+  color: var(--destructive);
+}
+.money-kind.is-income {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  color: var(--success);
+}
+.money-amount {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 55%;
+  text-align: right;
+}
+.money-amount-main {
+  font: var(--t-callout);
+  font-weight: 600;
+  color: var(--label);
+  white-space: nowrap;
+}
+.money-amount-main.is-income,
+.money-amount-sub.is-income {
+  color: var(--success);
+}
+.money-amount-sub {
+  font: var(--t-caption);
+  color: var(--label-2);
+  white-space: nowrap;
+}
+.money-amount-sub.is-missing {
+  color: var(--warning);
+}
+.money-entries .row-subtitle,
+.money-groups .row-subtitle {
+  white-space: normal;
+}
+
+/* Money sheet */
+.money-form {
+  display: flex;
+  flex-direction: column;
+  padding-top: var(--s-1);
+}
+.money-form > .segmented {
+  margin-bottom: var(--s-4);
+}
+.money-form > .list-group {
+  margin-bottom: var(--s-4);
+}
+.money-amount-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-3);
+  align-items: start;
+}
+.money-amount-input {
+  font: var(--t-title3);
+  letter-spacing: -0.01em;
+}
+.money-currency .segmented {
+  min-height: 44px;
+}
+
+/* Project page money section */
+.project-money {
+  margin-bottom: var(--s-7);
+}
+.project-money > .card,
+.project-money > .skeleton {
+  margin-bottom: var(--s-4);
+}
+.project-money .list-group {
+  margin-bottom: 0;
+}
+.project-money-head {
+  justify-content: space-between;
+}
+.project-money-add {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--tint-text);
+  font: var(--t-footnote);
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+
+/* ---------- People (Task 10) ---------- */
+.person-form {
+  padding-top: var(--s-1);
+}
+.person-form > .list-group {
+  margin-bottom: var(--s-5);
+}
+.person-tasks .row-title {
+  white-space: normal;
+}

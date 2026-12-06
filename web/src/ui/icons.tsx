@@ -28,7 +28,10 @@ export type IconName =
   | 'search'
   | 'calendar'
   | 'flag'
-  | 'clock';
+  | 'clock'
+  | 'arrowUp'
+  | 'arrowDown'
+  | 'appearance';
 
 const paths: Record<IconName, JSX.Element> = {
   today: (
@@ -151,6 +154,14 @@ const paths: Record<IconName, JSX.Element> = {
     <>
       <circle cx="12" cy="12" r="9" />
       <path d="M12 7.25V12l3.25 2" />
+    </>
+  ),
+  arrowUp: <path d="M7 17L17 7M8.75 7H17v8.25" />,
+  arrowDown: <path d="M17 7L7 17M15.25 17H7V8.75" />,
+  appearance: (
+    <>
+      <circle cx="12" cy="12" r="8.75" />
+      <path d="M12 3.25a8.75 8.75 0 0 1 0 17.5z" fill="currentColor" stroke="none" />
     </>
   ),
 };

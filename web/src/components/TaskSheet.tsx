@@ -54,7 +54,7 @@ function blank(d: TaskSheetProps['defaults'], meId: Uuid): TaskFormValues {
   };
 }
 
-function ToggleRow({ label, checked, onChange, disabled }: { label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+export function ToggleRow({ label, checked, onChange, disabled }: { label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
     <label className={disabled ? 'list-row toggle-row is-disabled' : 'list-row toggle-row'}>
       <span className="row-main">

@@ -88,6 +88,11 @@ export default function Settings() {
         />
       </ListGroup>
 
+      {/* Theme follows the phone (prefers-color-scheme; Telegram's scheme inside the Mini App). */}
+      <ListGroup footer={t('settings.appearanceHint')}>
+        <ListRow icon="appearance" iconColor="#5856d6" title={t('settings.appearance')} detail={t('settings.appearanceAuto')} />
+      </ListGroup>
+
       {canInstall && !installed && !inTelegram() && (
         <ListGroup footer={t('settings.installHint')}>
           <ListRow icon="install" iconColor="#34c759" title={t('settings.install')} chevron onClick={() => void promptInstall()} />
