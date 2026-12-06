@@ -10,13 +10,12 @@ import { getLang, t } from '../i18n';
 import { useAuth } from '../lib/auth';
 import { canEditProject } from '../lib/board';
 import {
-  createGoal,
   getGoal,
   listMyTaskProjects,
   listPeopleBasic,
   listProjects,
   listTasks,
-  updateGoal,
+  saveGoal,
   updateTask,
   type BoardProject,
   type GoalFields,
@@ -137,6 +136,7 @@ export default function Today() {
   const mutate = useCallback(
     async <T,>(fn: () => Promise<T>): Promise<T> => {
       pending.current += 1;
+      loadSeq.current += 1; // a load already in flight is now stale: its response is dropped
       try {
         return await fn();
       } finally {
@@ -302,7 +302,7 @@ export default function Today() {
           </ListGroup>
         )}
 
-        {isOwner && goal && <GoalSection month={goal.month} goal={goal.row} onSaved={(row) => setGoal({ month: goal.month, row })} />}
+        {isOwner && goal && <GoalSection month={goal.month} goal={goal.row} mutate={mutate} onSaved={(row) => setGoal({ month: goal.month, row })} />}
       </div>
     );
   }
@@ -419,7 +419,18 @@ const CURRENCIES: { value: Currency; label: string }[] = [
   { value: 'USD', label: 'USD' },
 ];
 
-function GoalSection({ month, goal, onSaved }: { month: string; goal: Goal | null; onSaved: (g: Goal) => void }) {
+function GoalSection({
+  month,
+  goal,
+  mutate,
+  onSaved,
+}: {
+  month: string;
+  goal: Goal | null;
+  /** Holds loads while the write runs and discards any load already in flight. */
+  mutate: <T,>(fn: () => Promise<T>) => Promise<T>;
+  onSaved: (g: Goal) => void;
+}) {
   const [editing, setEditing] = useState(false);
   const label = monthName(month);
   const [text, setText] = useState('');
@@ -450,20 +461,10 @@ function GoalSection({ month, goal, onSaved }: { month: string; goal: Goal | nul
     setSaving(true);
     setError(false);
     try {
-      let saved: Goal;
-      if (goal) {
-        // Only what changed (data.ts convention).
-        const patch: Partial<GoalFields> = {};
-        if (fields.text !== goal.text) patch.text = fields.text;
-        if (fields.amount !== goal.amount) patch.amount = fields.amount;
-        if (fields.currency !== goal.currency) patch.currency = fields.currency;
-        if (Object.keys(patch).length === 0) {
-          setEditing(false);
-          return;
-        }
-        saved = await updateGoal(month, patch);
-      } else {
-        saved = await createGoal(month, fields);
+      const saved = await mutate(() => saveGoal(month, fields, goal));
+      if (saved === goal) {
+        setEditing(false); // nothing changed, nothing sent
+        return;
       }
       haptic('success');
       onSaved(saved);

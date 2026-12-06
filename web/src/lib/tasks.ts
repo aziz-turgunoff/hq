@@ -204,7 +204,7 @@ export function canRemoveMember(viewer: Viewer | null, role: MemberRole, members
   return role === 'member' && isCofounderOf(members, viewer.id);
 }
 
-const WAITING = /^\s*Waiting on:\s*(.+?)\s*$/im;
+const WAITING = /^[ \t]*Waiting on:[ \t]*(\S.*?)[ \t]*$/im;
 
 /** "Waiting on: <name>" from imported notes, or null. */
 export function waitingOn(notes: string | null): string | null {

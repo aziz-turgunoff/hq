@@ -28,7 +28,6 @@ export const ru: Record<keyof typeof en, string> = {
   'common.undo': 'Отменить',
 
   'today.emptyTitle': 'На сегодня пусто',
-  'today.emptyText': 'Здесь появятся три главные задачи, чего вы ждёте от других и цель месяца.',
   'project.backToday': 'Сегодня',
   'today.top': 'Главные 3',
   'today.seeAll': 'Показать все: {n}',

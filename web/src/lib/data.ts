@@ -41,6 +41,8 @@
 //   getGoal(month)                     this month's goal (month = YYYY-MM-01), or null
 //   createGoal(month, fields)          client key, no RETURNING; resolves to the row
 //   updateGoal(month, patch)           changed columns only; 'not_found' when no row
+//   saveGoal(month, fields, existing)  create or update by what changed; an insert that loses a
+//                                      race (23505) falls back to update
 // Comments
 //   listComments(taskId)               oldest first
 //   addComment(taskId, body, authorId) client uuid, no RETURNING; author must be the caller
@@ -453,4 +455,25 @@ export async function updateGoal(month: string, patch: GoalPatch): Promise<Goal>
   const saved = await getGoal(month);
   if (!saved) fail(null, 'goal updated but not visible', 'not_found');
   return saved;
+}
+
+/**
+ * Saves a goal from the form. With `existing`: updates only the changed columns (nothing is sent
+ * when nothing changed). Without: creates it; if that insert loses a race (23505, e.g. another
+ * tab created the month first) it falls back to an update with all fields.
+ */
+export async function saveGoal(month: string, fields: GoalFields, existing: Goal | null): Promise<Goal> {
+  if (existing) {
+    const patch: GoalPatch = {};
+    if (fields.text !== existing.text) patch.text = fields.text;
+    if (fields.amount !== existing.amount) patch.amount = fields.amount;
+    if (fields.currency !== existing.currency) patch.currency = fields.currency;
+    return Object.keys(patch).length === 0 ? existing : updateGoal(month, patch);
+  }
+  try {
+    return await createGoal(month, fields);
+  } catch (e) {
+    if (e instanceof DataError && e.code === '23505') return updateGoal(month, fields);
+    throw e;
+  }
 }

@@ -26,7 +26,6 @@ export const en = {
   'common.undo': 'Undo',
 
   'today.emptyTitle': 'Your day is clear',
-  'today.emptyText': 'Your top three tasks, what others owe you and this month’s goal will appear here.',
   'project.backToday': 'Today',
   'today.top': 'Top 3',
   'today.seeAll': 'See all {n}',

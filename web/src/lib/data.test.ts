@@ -47,6 +47,7 @@ const {
   getGoal,
   createGoal,
   updateGoal,
+  saveGoal,
   createTask,
   updateTask,
   moveTask,
@@ -416,5 +417,37 @@ describe('goals', () => {
   it('update_goal_that_matches_no_row_is_not_found', async () => {
     replies.goals = [{ data: [], error: null }];
     await expect(updateGoal('2026-12-01', { text: 'x' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  const FIELDS = { text: 'Close', amount: 5, currency: 'UZS' as const };
+  const EXISTING = { month: '2026-12-01', text: 'Old', amount: 5, currency: 'UZS' as const };
+
+  it('save_goal_with_existing_row_patches_only_changes_and_sends_nothing_when_equal', async () => {
+    replies.goals = [{ data: [{ month: 'm' }], error: null }, { data: { ...EXISTING, text: 'Close' }, error: null }];
+    await saveGoal('2026-12-01', FIELDS, EXISTING);
+    expect(calls[0].ops[0]).toEqual(['update', [{ text: 'Close' }]]);
+    calls.length = 0;
+    const same = await saveGoal('2026-12-01', { text: 'Old', amount: 5, currency: 'UZS' }, EXISTING);
+    expect(same).toBe(EXISTING);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('save_goal_insert_that_loses_a_race_falls_back_to_update_with_all_fields', async () => {
+    const row = { month: '2026-12-01', ...FIELDS };
+    replies.goals = [
+      { data: null, error: { message: 'duplicate key', code: '23505' } },
+      { data: [{ month: '2026-12-01' }], error: null },
+      { data: row, error: null },
+    ];
+    expect(await saveGoal('2026-12-01', FIELDS, null)).toBe(row);
+    expect(ops(calls[0])).toEqual(['insert']);
+    expect(calls[1].ops[0]).toEqual(['update', [FIELDS]]);
+    expect(calls[1].ops).toContainEqual(['eq', ['month', '2026-12-01']]);
+  });
+
+  it('save_goal_other_insert_errors_are_not_swallowed', async () => {
+    replies.goals = [{ data: null, error: { message: 'denied', code: '42501' } }];
+    await expect(saveGoal('2026-12-01', FIELDS, null)).rejects.toMatchObject({ code: '42501' });
+    expect(calls).toHaveLength(1);
   });
 });

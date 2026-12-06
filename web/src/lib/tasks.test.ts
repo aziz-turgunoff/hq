@@ -231,6 +231,10 @@ describe('imported notes', () => {
     expect(waitingOn(notes)).toBe('Clinic owner (Aziz)');
     expect(waitingOn('Something else')).toBeNull();
     expect(waitingOn(null)).toBeNull();
+    // a blank name must not swallow the next line
+    expect(waitingOn('Waiting on:\n\n[v1] Since 2026-12-01 (id x)')).toBeNull();
+    expect(waitingOn('Waiting on:   \nBaha')).toBeNull();
+    expect(waitingOn('x\nWaiting on:\tBaha  \ny')).toBe('Baha');
   });
   it('preview_skips_waiting_and_v1_lines', () => {
     expect(notePreview(notes)).toBeNull();
