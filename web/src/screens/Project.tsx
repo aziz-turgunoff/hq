@@ -33,7 +33,7 @@ import {
 } from '../lib/data';
 import { cancelPendingDelete, commitPendingDelete, schedulePendingDelete, usePendingDeletes } from '../lib/pendingDeletes';
 import { between } from '../lib/position';
-import { PERSONAL, goBack, isUuid } from '../lib/router';
+import { PERSONAL, goBack, isUuid, projectOrigin } from '../lib/router';
 import { stageColor, stageLabel } from '../lib/stages';
 import {
   canCreateTask,
@@ -69,6 +69,8 @@ export default function Project({ id }: { id: string }) {
   const { me, isOwner } = useAuth();
   const toast = useToast();
   const personal = id === PERSONAL;
+  // Opened from Today (pushed with from='today'): back returns there instead of to the Board.
+  const [origin] = useState(projectOrigin);
   const { hidden, settled } = usePendingDeletes();
 
   const [project, setProject] = useState<BoardProject | null>(null);
@@ -380,13 +382,13 @@ export default function Project({ id }: { id: string }) {
       },
     });
     // Pop back to the Board (or replace this entry): system back must not reopen the deleted page.
-    goBack('board');
+    goBack(origin);
   }
 
   // ---- render ----
   const back = (
-    <Button variant="plain" icon="chevronLeft" className="nav-back" onClick={() => goBack('board')}>
-      {t('project.back')}
+    <Button variant="plain" icon="chevronLeft" className="nav-back" onClick={() => goBack(origin)}>
+      {origin === 'today' ? t('project.backToday') : t('project.back')}
     </Button>
   );
   const title = personal ? t('board.personal') : (project?.name ?? taskOnlyName ?? (state === 'loading' ? '' : t('project.title')));
@@ -422,8 +424,8 @@ export default function Project({ id }: { id: string }) {
         icon="board"
         title={t('projectPage.notFound')}
         action={
-          <Button variant="secondary" onClick={() => goBack('board')}>
-            {t('project.back')}
+          <Button variant="secondary" onClick={() => goBack(origin)}>
+            {origin === 'today' ? t('project.backToday') : t('project.back')}
           </Button>
         }
       />

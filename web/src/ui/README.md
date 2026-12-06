@@ -52,7 +52,10 @@ such as Board drag (Task 7); `useMediaQuery`, `useIsDesktop`, `useReducedMotion`
 
 ## Screen skeletons and layouts for later tasks
 
-- `screens/Today.tsx`: `TodaySkeleton`, `todayLabel()` (date in Asia/Tashkent).
+- `screens/Today.tsx` (Task 9): top 3 (`rankToday` for the owner, due date for friends) with "See all",
+  owner-only "waiting on others" (R20) and the monthly goal (inline edit, owner only). Rows hold two
+  tap targets (task sheet, project link pushed with `from='today'`). Rules are pure in `lib/today.ts`.
+  Also exports `TodaySkeleton`, `todayLabel()` (date in Asia/Tashkent).
 - `screens/Board.tsx` (Task 7): the stage board. Phones stack stages as sections (an empty stage
   collapses to its header via `is-empty`) and drag between them by long-press; laptops scroll
   columns sideways. A card opens the project page; the board's sheet only creates. Owner: a
@@ -70,7 +73,7 @@ such as Board drag (Task 7); `useMediaQuery`, `useIsDesktop`, `useReducedMotion`
 
 ## App plumbing
 
-- `lib/router.ts`: hash routes `#/today|board|money|people|settings|gallery|project/<id>`, `navigate(path, replace?, from?)`,
+- `lib/router.ts`: hash routes `#/today|board|money|people|settings|gallery|project/<id>`, `navigate(path, replace?, from?)`, `projectOrigin()` ('today' or 'board': where a project page was opened from),
   `goBack(to)` (a pushed page's back control: pops when opened from `to`, else replaces, so Android back never
   returns to it), `useRoute()`, `tabOf()`, `isUuid()`.
 - `lib/auth.tsx`: `useAuth()` → `session`, `me`, `isOwner`, `isCofounder`, `loading`, `meStatus`

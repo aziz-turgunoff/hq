@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react';
 import { t, useLang, type TKey } from './i18n';
 import { useAuth } from './lib/auth';
-import { navigate, tabOf, useRoute, type Tab } from './lib/router';
+import { navigate, projectOrigin, tabOf, useRoute, type Tab } from './lib/router';
 import { configError } from './lib/supabase';
 import { Avatar, Icon, Logo, useToast, type IconName } from './ui';
 import Login from './screens/Login';
@@ -72,7 +72,8 @@ function Shell() {
     ...(isOwner ? [{ id: 'people' as const, label: 'nav.people' as const, icon: 'people' as const }] : []),
     { id: 'settings', label: 'nav.settings', icon: 'settings' },
   ];
-  const routeTab = tabOf(route);
+  // A project page sits under Board, or under Today when it was opened from there.
+  const routeTab = route.name === 'project' && projectOrigin() === 'today' ? 'today' : tabOf(route);
   const active: Tab | 'gallery' = routeTab === 'gallery' ? 'gallery' : tabs.some((x) => x.id === routeTab) ? routeTab : 'today';
   // A project page is pushed over the Board tab.
   const projectId = route.name === 'project' ? route.params[0] : null;

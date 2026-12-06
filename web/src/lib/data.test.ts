@@ -13,7 +13,7 @@ function chain(table: string) {
   calls.push(call);
   const reply = () => replies[table]?.shift() ?? { data: [], error: null };
   const q: Record<string, unknown> = {};
-  for (const op of ['select', 'insert', 'update', 'delete', 'eq', 'is', 'order', 'maybeSingle']) {
+  for (const op of ['select', 'insert', 'update', 'delete', 'eq', 'neq', 'is', 'order', 'limit', 'maybeSingle']) {
     q[op] = (...args: unknown[]) => {
       call.ops.push([op, args]);
       return q;
@@ -44,6 +44,9 @@ const {
   subscribeProjects,
   DataError,
   listTasks,
+  getGoal,
+  createGoal,
+  updateGoal,
   createTask,
   updateTask,
   moveTask,
@@ -147,6 +150,44 @@ describe('tasks', () => {
   it('list_by_assignee', async () => {
     await listTasks({ assignee: 'friend' });
     expect(calls[0].ops).toContainEqual(['eq', ['assignee_id', 'friend']]);
+  });
+
+  it('list_filters_compose_created_by_open_and_limit', async () => {
+    await listTasks({ createdBy: 'me', open: true, limit: 500 });
+    expect(calls[0].ops).toEqual([
+      ['select', ['*']],
+      ['eq', ['created_by', 'me']],
+      ['neq', ['status', 'done']],
+      ['order', ['position']],
+      ['limit', [500]],
+    ]);
+  });
+
+  it('list_assignee_and_open_compose', async () => {
+    await listTasks({ assignee: 'friend', open: true });
+    expect(calls[0].ops).toEqual([
+      ['select', ['*']],
+      ['eq', ['assignee_id', 'friend']],
+      ['neq', ['status', 'done']],
+      ['order', ['position']],
+    ]);
+  });
+
+  it('list_project_and_assignee_compose', async () => {
+    await listTasks({ projectId: 'p1', assignee: 'friend' });
+    expect(calls[0].ops).toContainEqual(['eq', ['project_id', 'p1']]);
+    expect(calls[0].ops).toContainEqual(['eq', ['assignee_id', 'friend']]);
+  });
+
+  it('list_without_filters_reads_everything_visible_and_open_false_adds_nothing', async () => {
+    await listTasks({});
+    await listTasks({ open: false });
+    for (const c of calls) expect(c.ops).toEqual([['select', ['*']], ['order', ['position']]]);
+  });
+
+  it('list_failure_is_a_data_error', async () => {
+    replies.tasks = [{ data: null, error: { message: 'boom', code: '500' } }];
+    await expect(listTasks({ open: true })).rejects.toBeInstanceOf(DataError);
   });
 
   it('create_task_inserts_client_uuid_without_returning_then_reads_by_id', async () => {
@@ -336,5 +377,44 @@ describe('members', () => {
     replies.projects = [{ data: null, error: { message: 'boom', code: '500' } }];
     const err = await getProject('00000000-0000-4000-a000-000000000001').catch((e) => e);
     expect(err).toBeInstanceOf(DataError);
+  });
+});
+
+describe('goals', () => {
+  it('get_goal_reads_the_month_row_or_null', async () => {
+    replies.goals = [{ data: { month: '2026-12-01', text: 'x' }, error: null }, { data: null, error: null }];
+    expect(await getGoal('2026-12-01')).toEqual({ month: '2026-12-01', text: 'x' });
+    expect(await getGoal('2026-11-01')).toBeNull();
+    expect(calls[0].table).toBe('goals');
+    expect(calls[0].ops).toEqual([
+      ['select', ['*']],
+      ['eq', ['month', '2026-12-01']],
+      ['maybeSingle', []],
+    ]);
+  });
+
+  it('create_goal_inserts_without_returning_then_reads_back', async () => {
+    const row = { month: '2026-12-01', text: 'Ship HQ360', amount: 5000000, currency: 'UZS' };
+    replies.goals = [{ data: null, error: null }, { data: row, error: null }];
+    const saved = await createGoal('2026-12-01', { text: '  Ship HQ360 ', amount: 5000000, currency: 'UZS' });
+    expect(saved).toBe(row);
+    expect(calls[0].ops).toEqual([['insert', [{ month: '2026-12-01', text: 'Ship HQ360', amount: 5000000, currency: 'UZS' }]]]);
+    expect(calls[1].ops.map((o) => o[0])).toEqual(['select', 'eq', 'maybeSingle']);
+  });
+
+  it('update_goal_sends_only_the_given_columns', async () => {
+    const row = { month: '2026-12-01', text: 'New' };
+    replies.goals = [{ data: [{ month: '2026-12-01' }], error: null }, { data: row, error: null }];
+    await updateGoal('2026-12-01', { text: ' New ' });
+    expect(calls[0].ops).toEqual([
+      ['update', [{ text: 'New' }]],
+      ['eq', ['month', '2026-12-01']],
+      ['select', ['month']],
+    ]);
+  });
+
+  it('update_goal_that_matches_no_row_is_not_found', async () => {
+    replies.goals = [{ data: [], error: null }];
+    await expect(updateGoal('2026-12-01', { text: 'x' })).rejects.toMatchObject({ code: 'not_found' });
   });
 });

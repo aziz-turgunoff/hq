@@ -27,7 +27,9 @@
 // Members (no UPDATE grant on project_members: a role change is delete + insert)
 //   setMember(projectId, personId, role | null)   add, change role, or remove (null)
 // Tasks (Task 8)
-//   listTasks({ projectId } | { personal } | { assignee })   visible tasks, position order
+//   listTasks({ projectId?, personal?, assignee?, createdBy?, open?, limit? })
+//                                      visible tasks, position order; filters compose (AND);
+//                                      open = status is not done
 //   getTask(id)                        one task, or null
 //   createTask(input)                  client uuid, no RETURNING (cofounders insert under RLS)
 //   updateTask(id, patch)              changed columns only; resolves to the saved row
@@ -35,6 +37,10 @@
 //   deleteTask(id)                     real delete (comments cascade); Undo via pendingDeletes
 //   listMyTaskProjects()               id + name of projects holding my tasks (task-only friends)
 //   subscribeTasks(onChange)           off until REALTIME_TASKS, unique topic per call
+// Goals (Task 9; owner only under RLS)
+//   getGoal(month)                     this month's goal (month = YYYY-MM-01), or null
+//   createGoal(month, fields)          client key, no RETURNING; resolves to the row
+//   updateGoal(month, patch)           changed columns only; 'not_found' when no row
 // Comments
 //   listComments(taskId)               oldest first
 //   addComment(taskId, body, authorId) client uuid, no RETURNING; author must be the caller
@@ -43,7 +49,7 @@
 // deletes use the same store: ids are uuids, so projects and tasks never collide.
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import type { MemberRole, Project, Stage, Task, TaskComment, TaskStatus, Uuid } from '../../../shared/types';
+import type { Currency, Goal, MemberRole, Project, Stage, Task, TaskComment, TaskStatus, Uuid } from '../../../shared/types';
 import type { TaskPatch } from './tasks';
 import { supabase } from './supabase';
 
@@ -276,7 +282,17 @@ export type TaskInput = Pick<
   | 'position'
 >;
 
-export type TaskQuery = { projectId: Uuid } | { personal: true } | { assignee: Uuid };
+/** Every key is optional and narrows the result (AND). No keys: everything the caller can see. */
+export interface TaskQuery {
+  projectId?: Uuid;
+  /** true = tasks without a project (the owner's personal bucket). */
+  personal?: boolean;
+  assignee?: Uuid;
+  createdBy?: Uuid;
+  /** true = status is not done. */
+  open?: boolean;
+  limit?: number;
+}
 
 /** Trims text; empty notes become null, an empty date null. Only the keys present. */
 function cleanTask<T extends TaskPatch>(p: T): T {
@@ -287,12 +303,16 @@ function cleanTask<T extends TaskPatch>(p: T): T {
   return out;
 }
 
-export async function listTasks(q: TaskQuery): Promise<Task[]> {
+export async function listTasks(q: TaskQuery = {}): Promise<Task[]> {
   let query = supabase.from('tasks').select('*');
-  if ('projectId' in q) query = query.eq('project_id', q.projectId);
-  else if ('personal' in q) query = query.is('project_id', null);
-  else query = query.eq('assignee_id', q.assignee);
-  const { data, error } = await query.order('position');
+  if (q.projectId !== undefined) query = query.eq('project_id', q.projectId);
+  if (q.personal) query = query.is('project_id', null);
+  if (q.assignee !== undefined) query = query.eq('assignee_id', q.assignee);
+  if (q.createdBy !== undefined) query = query.eq('created_by', q.createdBy);
+  if (q.open) query = query.neq('status', 'done');
+  query = query.order('position');
+  if (q.limit !== undefined) query = query.limit(q.limit);
+  const { data, error } = await query;
   if (error) fail(error, 'list tasks');
   return (data ?? []) as Task[];
 }
@@ -391,4 +411,46 @@ export async function addComment(taskId: Uuid, body: string, authorId: Uuid): Pr
   if (readErr) fail(readErr, 'read comment');
   if (!data) fail(null, 'comment added but not visible', 'not_found');
   return data as TaskComment;
+}
+
+// ---------------------------------------------------------------- goals
+
+/** Columns a person sets on a goal; `month` is the key. */
+export interface GoalFields {
+  text: string;
+  amount: number | null;
+  currency: Currency | null;
+}
+export type GoalPatch = Partial<GoalFields>;
+
+function cleanGoal<T extends GoalPatch>(p: T): T {
+  const out = { ...p };
+  if (out.text !== undefined) out.text = out.text.trim();
+  return out;
+}
+
+/** The goal for `month` (YYYY-MM-01), or null. RLS: owner only (anyone else reads nothing). */
+export async function getGoal(month: string): Promise<Goal | null> {
+  const { data, error } = await supabase.from('goals').select('*').eq('month', month).maybeSingle();
+  if (error) fail(error, 'get goal');
+  return (data as Goal | null) ?? null;
+}
+
+/** First goal of a month. The key is the month itself, so no id and no RETURNING; read back after. */
+export async function createGoal(month: string, input: GoalFields): Promise<Goal> {
+  const { error } = await supabase.from('goals').insert({ month, ...cleanGoal(input) });
+  if (error) fail(error, 'create goal');
+  const saved = await getGoal(month);
+  if (!saved) fail(null, 'goal created but not visible', 'not_found');
+  return saved;
+}
+
+/** Writes only the given columns. 'not_found' when there is no row for the month (never creates). */
+export async function updateGoal(month: string, patch: GoalPatch): Promise<Goal> {
+  const { data, error } = await supabase.from('goals').update(cleanGoal(patch)).eq('month', month).select('month');
+  if (error) fail(error, 'update goal');
+  if (!data?.length) fail(null, 'update goal: not allowed or not found', 'not_found');
+  const saved = await getGoal(month);
+  if (!saved) fail(null, 'goal updated but not visible', 'not_found');
+  return saved;
 }

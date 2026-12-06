@@ -12,6 +12,139 @@
   gap: var(--s-3);
 }
 
+.today-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+.today-page .list-group {
+  margin: 0;
+}
+/* Rows hold two tap targets (the task and its project), so the row itself is not a button: the
+   title button stretches over the row (::after) and the project link sits above it. */
+.today-list .list-row {
+  position: relative;
+}
+.today-list .row-title,
+.today-list .row-subtitle {
+  white-space: normal;
+  overflow: visible;
+}
+.today-open {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.today-open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.today-open:focus-visible {
+  outline: none;
+}
+.today-open:focus-visible::after {
+  outline: 2px solid var(--tint);
+  outline-offset: -2px;
+  border-radius: inherit;
+}
+.today-list .list-row:has(.today-open:active) {
+  background: var(--fill-2);
+}
+@media (hover: hover) {
+  .today-list .list-row:has(.today-open:hover) {
+    background: var(--fill-2);
+  }
+}
+.today-open.is-overdue {
+  color: var(--destructive);
+}
+.today-rank {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-full);
+  background: var(--tint-soft);
+  color: var(--tint-text);
+  font: var(--t-footnote);
+  font-weight: 600;
+}
+.today-wait-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-sm);
+  background: var(--fill);
+  color: var(--label-2);
+}
+.today-wait-icon.is-overdue {
+  background: var(--destructive-soft);
+  color: var(--destructive);
+}
+.today-meta > * {
+  display: inline;
+}
+/* The dot trails its item, so a wrapped line never starts with one. */
+.today-meta > :not(:last-child)::after {
+  content: '·';
+  margin: 0 var(--s-2);
+  color: var(--label-3);
+}
+.today-project {
+  position: relative;
+  z-index: 1;
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  color: var(--tint-text);
+  cursor: pointer;
+}
+.today-project:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+.today-money {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--success);
+}
+.today-due.is-overdue {
+  color: var(--destructive);
+  font-weight: 600;
+}
+.today-toggle {
+  color: var(--tint-text);
+}
+.today-goal-empty {
+  color: var(--tint-text);
+}
+.today-goal-form form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  width: 100%;
+}
+.today-goal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+
 /* ---------- Board ----------
  * Phones/tablets (< 900 px): stages stack vertically as sections, so the whole pipeline is
  * visible at a glance; an empty stage collapses to its header row.

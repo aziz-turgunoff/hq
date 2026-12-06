@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { goBack, isUuid, navigate, parseHash, tabOf } from './router';
+import { goBack, isUuid, navigate, parseHash, projectOrigin, tabOf } from './router';
 
 /** A minimal window: hash, history entries with state, and the calls made on them. */
 function fakeWindow(hash: string, state: unknown = null) {
@@ -74,5 +74,27 @@ describe('router', () => {
     goBack('board');
     expect(w.history.back).not.toHaveBeenCalled();
     expect(w.history.replaceState).toHaveBeenCalledWith(null, '', '#/board');
+  });
+});
+
+describe('projectOrigin', () => {
+  it('is_today_when_the_project_page_was_pushed_from_today', () => {
+    fakeWindow('#/project/x', { hqFrom: 'today' });
+    expect(projectOrigin()).toBe('today');
+  });
+  it('is_board_for_the_board_a_deep_link_or_anything_else', () => {
+    fakeWindow('#/project/x', { hqFrom: 'board' });
+    expect(projectOrigin()).toBe('board');
+    fakeWindow('#/project/x', null);
+    expect(projectOrigin()).toBe('board');
+    fakeWindow('#/project/x', { hqFrom: 'money' });
+    expect(projectOrigin()).toBe('board');
+  });
+  it('a_push_from_today_then_go_back_pops_to_today', () => {
+    const w = fakeWindow('#/today');
+    navigate('project/abc', false, 'today');
+    expect(projectOrigin()).toBe('today');
+    goBack(projectOrigin());
+    expect(w.history.back).toHaveBeenCalledTimes(1);
   });
 });

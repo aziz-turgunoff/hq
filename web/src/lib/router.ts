@@ -73,6 +73,15 @@ export function goBack(to: string): void {
   else navigate(to, true);
 }
 
+/**
+ * Where the current project page was opened from: 'today' when pushed from Today (`navigate`'s
+ * `from`), otherwise 'board' (the Board, a deep link). Its back control and tab highlight follow it.
+ */
+export function projectOrigin(): 'today' | 'board' {
+  const state = window.history.state as { hqFrom?: string } | null;
+  return state?.hqFrom === 'today' ? 'today' : 'board';
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** True for a well-formed uuid (route params are checked before they reach PostgREST). */
