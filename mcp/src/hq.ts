@@ -1,0 +1,602 @@
+// HQ360 data tools for the MCP connector. Every tool is a plain function over an injected
+// Supabase client, so tests run against a fake. Rules mirror the web app:
+// - 0 rows touched is an error, never success (web/src/lib/data.ts);
+// - Today, the Tashkent day and R20 "waiting on others" come from web/src/lib/today.ts and
+//   tasks.ts, ranking from shared/rank.ts, money maths from shared/money.ts (not forked);
+// - the service role bypasses RLS and the authorship trigger (003_authorship.sql), so created_by
+//   is set explicitly to the owner (people.is_owner).
+// The connector only reads and edits data. It never sends a message of any kind.
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { z } from 'zod';
+import { tashkentDay } from '../../shared/rank';
+import { byPerson, totals, type MoneyRow } from '../../shared/money';
+import {
+  AREAS,
+  CURRENCIES,
+  MONEY_KINDS,
+  STAGES,
+  TASK_STATUSES,
+  VISIBILITIES,
+  type Currency,
+  type MoneyEntry,
+  type Person,
+  type Project,
+  type Stage,
+  type Task,
+} from '../../shared/types';
+import { todayLists } from '../../web/src/lib/today';
+import { dueState, waitingOn } from '../../web/src/lib/tasks';
+
+export const ACTORS = ['claude', 'aziz-si'] as const;
+export type Actor = (typeof ACTORS)[number];
+
+export class HqError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = 'HqError';
+  }
+}
+
+export interface HqConfig {
+  url: string;
+  serviceKey: string;
+  actor: Actor;
+}
+
+/** Reads the env; throws a clear error naming the variable (never its value). */
+export function configFromEnv(env: Record<string, string | undefined> = process.env): HqConfig {
+  const url = env.HQ_SUPABASE_URL?.trim();
+  const serviceKey = env.HQ_SUPABASE_SERVICE_KEY?.trim();
+  const actor = env.HQ_ACTOR?.trim();
+  const missing = [!url && 'HQ_SUPABASE_URL', !serviceKey && 'HQ_SUPABASE_SERVICE_KEY', !actor && 'HQ_ACTOR'].filter(Boolean);
+  if (missing.length) throw new Error(`hq-mcp: missing environment variable(s): ${missing.join(', ')}`);
+  if (!ACTORS.includes(actor as Actor)) throw new Error(`hq-mcp: HQ_ACTOR must be one of ${ACTORS.join(' | ')}`);
+  return { url: url!.replace(/\/+$/, ''), serviceKey: serviceKey!, actor: actor as Actor };
+}
+
+/** Supabase client that sends `x-hq-actor` on every request (the activity log trusts it for service_role, R1). */
+export function createHqClient(cfg: HqConfig, fetchImpl?: typeof fetch): SupabaseClient {
+  return createClient(cfg.url, cfg.serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { 'x-hq-actor': cfg.actor }, ...(fetchImpl ? { fetch: fetchImpl } : {}) },
+  });
+}
+
+export interface HqContext {
+  db: SupabaseClient;
+  now: () => Date;
+  /** CBU UZS-per-USD for a past/today date, or null when it cannot be had (R3). */
+  rate: (date: string) => Promise<number | null>;
+  /** Second Brain search; absent in tests that do not need it. */
+  brainSearch?: (query: string, limit: number) => Promise<string>;
+}
+
+/**
+ * R3: ask the usd-rate Edge Function (verify_jwt) with the service key as bearer. Any failure,
+ * including the gateway refusing a non-JWT sb_secret key, gives null and the entry is saved with
+ * usd_rate null; the web Money screen backfills it.
+ */
+export function makeRateFetcher(cfg: HqConfig, fetchImpl: typeof fetch = fetch): (date: string) => Promise<number | null> {
+  return async (date) => {
+    try {
+      const res = await fetchImpl(`${cfg.url}/functions/v1/usd-rate?date=${date}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${cfg.serviceKey}`, apikey: cfg.serviceKey, 'x-hq-actor': cfg.actor },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { rate_date?: unknown; rate?: unknown };
+      const r = Number(body.rate);
+      return body.rate_date === date && Number.isFinite(r) && r > 0 ? r : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+// ---------------------------------------------------------------- helpers
+
+type PgError = { message: string; code?: string } | null;
+
+function fail(error: PgError, what: string, code?: string): never {
+  throw new HqError(error ? `${what}: ${error.message}` : what, error?.code ?? code);
+}
+
+const UUID = z.string().uuid();
+
+function requireId(id: unknown, what: string): string {
+  if (typeof id !== 'string' || !UUID.safeParse(id).success) throw new HqError(`${what}: an explicit id (uuid) is required`, 'bad_id');
+  return id;
+}
+
+function validDay(s: string): boolean {
+  const d = new Date(`${s}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+const clean = (s: string | null | undefined) => (s === undefined ? undefined : s === null ? null : s.trim() || null);
+
+async function ownerId(ctx: HqContext): Promise<string> {
+  const { data, error } = await ctx.db.from('people').select('id').eq('is_owner', true).limit(1);
+  if (error) fail(error, 'resolve owner');
+  const id = (data as { id: string }[] | null)?.[0]?.id;
+  if (!id) fail(null, 'resolve owner: no person with is_owner', 'not_found');
+  return id;
+}
+
+async function allPeople(ctx: HqContext): Promise<Person[]> {
+  const { data, error } = await ctx.db.from('people').select('*').order('name');
+  if (error) fail(error, 'list people');
+  return (data ?? []) as Person[];
+}
+
+async function oneRow<T>(ctx: HqContext, table: string, id: string, what: string): Promise<T> {
+  const { data, error } = await ctx.db.from(table).select('*').eq('id', id).maybeSingle();
+  if (error) fail(error, what);
+  if (!data) fail(null, `${what}: saved but not readable`, 'not_found');
+  return data as T;
+}
+
+/** A write that touched 0 rows is an error (same rule as the web data layer). */
+async function touched(q: PromiseLike<{ data: unknown; error: PgError }>, what: string): Promise<void> {
+  const { data, error } = await q;
+  if (error) fail(error, what);
+  if (!Array.isArray(data) || data.length === 0) fail(null, `${what}: not found (0 rows)`, 'not_found');
+}
+
+// ---------------------------------------------------------------- reading
+
+function brief(t: Task, names: Map<string, string>, projects: Map<string, string>) {
+  return {
+    id: t.id,
+    title: t.title,
+    status: t.status,
+    due_date: t.due_date,
+    project: t.project_id ? (projects.get(t.project_id) ?? null) : null,
+    project_id: t.project_id,
+    assignee: t.assignee_id ? (names.get(t.assignee_id) ?? null) : null,
+    money_flag: t.money_flag,
+    waiting_flag: t.waiting_flag,
+  };
+}
+
+async function lookups(ctx: HqContext) {
+  const [people, projRes] = await Promise.all([allPeople(ctx), ctx.db.from('projects').select('id, name, stage')]);
+  if (projRes.error) fail(projRes.error, 'list projects');
+  const projects = (projRes.data ?? []) as Pick<Project, 'id' | 'name' | 'stage'>[];
+  return {
+    names: new Map(people.map((p) => [p.id, p.name])),
+    projectNames: new Map(projects.map((p) => [p.id, p.name])),
+    stages: new Map(projects.map((p) => [p.id, p.stage] as const)),
+  };
+}
+
+async function openTasks(ctx: HqContext): Promise<Task[]> {
+  const { data, error } = await ctx.db.from('tasks').select('*').neq('status', 'done');
+  if (error) fail(error, 'list tasks');
+  return (data ?? []) as Task[];
+}
+
+/** The owner's Today: top 3 (spec 5.4) plus the R20 waiting-on-others list. */
+export async function today(ctx: HqContext, input: { limit?: number } = {}) {
+  const now = ctx.now();
+  const limit = input.limit ?? 3;
+  const [me, tasks, lk] = await Promise.all([ownerId(ctx), openTasks(ctx), lookups(ctx)]);
+  const lists = todayLists({ tasks, meId: me, isOwner: true, stageOf: (pid) => (pid ? (lk.stages.get(pid) ?? null) : null), now });
+  return {
+    day: tashkentDay(now),
+    top: lists.mine.slice(0, limit).map((t) => brief(t, lk.names, lk.projectNames)),
+    more_open_for_owner: Math.max(0, lists.mine.length - limit),
+    waiting_on_others: lists.waiting.map((t) => ({
+      ...brief(t, lk.names, lk.projectNames),
+      waiting_on: (t.assignee_id && lk.names.get(t.assignee_id)) || waitingOn(t.notes),
+    })),
+  };
+}
+
+/** Open tasks past their due date (Tashkent day), with assignee name. Data only, nothing is sent. */
+export async function overdue(ctx: HqContext) {
+  const now = ctx.now();
+  const [tasks, lk] = await Promise.all([openTasks(ctx), lookups(ctx)]);
+  return {
+    day: tashkentDay(now),
+    overdue: tasks
+      .filter((t) => dueState(t.due_date, now) === 'overdue')
+      .sort((a, b) => (a.due_date! < b.due_date! ? -1 : a.due_date! > b.due_date! ? 1 : 0))
+      .map((t) => brief(t, lk.names, lk.projectNames)),
+  };
+}
+
+export async function listProjects(ctx: HqContext, input: { stage?: Stage } = {}) {
+  let q = ctx.db.from('projects').select('*, members:project_members(person_id, role)');
+  if (input.stage) q = q.eq('stage', input.stage);
+  const { data, error } = await q.order('position');
+  if (error) fail(error, 'list projects');
+  return data ?? [];
+}
+
+export async function getProject(ctx: HqContext, input: { id: string }) {
+  const id = requireId(input.id, 'get project');
+  const { data, error } = await ctx.db.from('projects').select('*, members:project_members(person_id, role)').eq('id', id).maybeSingle();
+  if (error) fail(error, 'get project');
+  if (!data) fail(null, 'get project: not found', 'not_found');
+  const { data: tasks, error: te } = await ctx.db.from('tasks').select('*').eq('project_id', id).order('position');
+  if (te) fail(te, 'get project tasks');
+  return { project: data, tasks: tasks ?? [] };
+}
+
+export interface ProjectInput {
+  id?: string;
+  name?: string;
+  stage?: Stage;
+  description?: string | null;
+  next_step?: string | null;
+  position?: number;
+}
+
+export async function upsertProject(ctx: HqContext, input: ProjectInput) {
+  const body: Record<string, unknown> = {};
+  if (input.name !== undefined) body.name = input.name.trim();
+  if (input.stage !== undefined) body.stage = input.stage;
+  if (input.description !== undefined) body.description = clean(input.description);
+  if (input.next_step !== undefined) body.next_step = clean(input.next_step);
+  if (input.position !== undefined) body.position = input.position;
+  if (input.id !== undefined) {
+    const id = requireId(input.id, 'update project');
+    if (Object.keys(body).length === 0) fail(null, 'update project: nothing to change', 'empty');
+    await touched(ctx.db.from('projects').update(body).eq('id', id).select('id'), 'update project');
+    return oneRow<Project>(ctx, 'projects', id, 'read project');
+  }
+  if (!body.name) fail(null, 'create project: name is required', 'bad_input');
+  const created_by = await ownerId(ctx);
+  const id = crypto.randomUUID();
+  const { error } = await ctx.db.from('projects').insert({ id, created_by, ...body });
+  if (error) fail(error, 'create project');
+  return oneRow<Project>(ctx, 'projects', id, 'read project');
+}
+
+async function endPosition(ctx: HqContext, table: 'projects' | 'tasks', col: 'stage' | 'status', value: string, what: string): Promise<number> {
+  const { data, error } = await ctx.db.from(table).select('position').eq(col, value).order('position', { ascending: false }).limit(1);
+  if (error) fail(error, what);
+  const last = (data as { position: number }[] | null)?.[0]?.position;
+  return last === undefined ? 1000 : Number(last) + 1000;
+}
+
+export async function moveProject(ctx: HqContext, input: { id: string; stage: Stage; position?: number }) {
+  const id = requireId(input.id, 'move project');
+  const position = input.position ?? (await endPosition(ctx, 'projects', 'stage', input.stage, 'move project'));
+  await touched(ctx.db.from('projects').update({ stage: input.stage, position }).eq('id', id).select('id'), 'move project');
+  return { id, stage: input.stage, position };
+}
+
+/** Permanent. Members, tasks and money of the project cascade. The activity log keeps the deleted project row. */
+export async function deleteProject(ctx: HqContext, input: { id: string }) {
+  const id = requireId(input.id, 'delete project');
+  await touched(ctx.db.from('projects').delete().eq('id', id).select('id'), 'delete project');
+  return { deleted: id };
+}
+
+export interface TaskQueryInput {
+  project_id?: string;
+  personal?: boolean;
+  assignee_id?: string;
+  status?: Task['status'];
+  open?: boolean;
+  limit?: number;
+}
+
+export async function listTasks(ctx: HqContext, input: TaskQueryInput = {}) {
+  let q = ctx.db.from('tasks').select('*');
+  if (input.project_id !== undefined) q = q.eq('project_id', input.project_id);
+  if (input.personal) q = q.is('project_id', null);
+  if (input.assignee_id !== undefined) q = q.eq('assignee_id', input.assignee_id);
+  if (input.status !== undefined) q = q.eq('status', input.status);
+  if (input.open) q = q.neq('status', 'done');
+  const { data, error } = await q.order('position').limit(input.limit ?? 200);
+  if (error) fail(error, 'list tasks');
+  return data ?? [];
+}
+
+export interface TaskInput {
+  id?: string;
+  project_id?: string | null;
+  title?: string;
+  notes?: string | null;
+  area?: Task['area'];
+  status?: Task['status'];
+  assignee_id?: string | null;
+  visibility?: Task['visibility'];
+  due_date?: string | null;
+  money_flag?: boolean;
+  waiting_flag?: boolean;
+  position?: number;
+}
+
+export async function upsertTask(ctx: HqContext, input: TaskInput) {
+  const { id: inId, ...rest } = input;
+  const body: Record<string, unknown> = { ...rest };
+  if (rest.title !== undefined) body.title = rest.title.trim();
+  if (rest.notes !== undefined) body.notes = clean(rest.notes);
+  if (rest.due_date !== undefined) {
+    if (rest.due_date && !validDay(rest.due_date)) fail(null, 'task: due_date must be a real YYYY-MM-DD date', 'bad_input');
+    body.due_date = rest.due_date || null;
+  }
+  if (inId !== undefined) {
+    const id = requireId(inId, 'update task');
+    if (Object.keys(body).length === 0) fail(null, 'update task: nothing to change', 'empty');
+    await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'update task');
+    return oneRow<Task>(ctx, 'tasks', id, 'read task');
+  }
+  if (!body.title) fail(null, 'create task: title is required', 'bad_input');
+  const created_by = await ownerId(ctx);
+  const id = crypto.randomUUID();
+  const { error } = await ctx.db.from('tasks').insert({ id, created_by, ...body });
+  if (error) fail(error, 'create task');
+  return oneRow<Task>(ctx, 'tasks', id, 'read task');
+}
+
+export async function moveTask(ctx: HqContext, input: { id: string; status: Task['status']; position?: number; project_id?: string | null }) {
+  const id = requireId(input.id, 'move task');
+  const position = input.position ?? (await endPosition(ctx, 'tasks', 'status', input.status, 'move task'));
+  const body: Record<string, unknown> = { status: input.status, position };
+  if (input.project_id !== undefined) body.project_id = input.project_id;
+  await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'move task');
+  return { id, status: input.status, position };
+}
+
+/** Permanent. Comments cascade. The activity log keeps the deleted task row. */
+export async function deleteTask(ctx: HqContext, input: { id: string }) {
+  const id = requireId(input.id, 'delete task');
+  await touched(ctx.db.from('tasks').delete().eq('id', id).select('id'), 'delete task');
+  return { deleted: id };
+}
+
+export interface MoneyInput {
+  kind: MoneyEntry['kind'];
+  amount: number;
+  currency: Currency;
+  entry_date?: string;
+  project_id?: string | null;
+  category?: string | null;
+  paid_by?: string | null;
+  note?: string | null;
+}
+
+export async function addMoney(ctx: HqContext, input: MoneyInput) {
+  const day = tashkentDay(ctx.now());
+  const entry_date = input.entry_date ?? day;
+  if (!validDay(entry_date)) fail(null, 'add money: entry_date must be a real YYYY-MM-DD date', 'bad_input');
+  if (!(input.amount > 0)) fail(null, 'add money: amount must be greater than 0', 'bad_input');
+  const amount = Math.round(input.amount * 100) / 100;
+  // R3: a future date has no rate; any failure leaves usd_rate null for the web app to backfill.
+  const usd_rate = entry_date > day ? null : await ctx.rate(entry_date);
+  const created_by = await ownerId(ctx);
+  const id = crypto.randomUUID();
+  const { error } = await ctx.db.from('money_entries').insert({
+    id,
+    created_by,
+    kind: input.kind,
+    amount,
+    currency: input.currency,
+    entry_date,
+    project_id: input.project_id ?? null,
+    category: clean(input.category) ?? null,
+    paid_by: input.paid_by ?? null,
+    note: clean(input.note) ?? null,
+    usd_rate,
+  });
+  if (error) fail(error, 'add money');
+  return oneRow<MoneyEntry>(ctx, 'money_entries', id, 'read money');
+}
+
+/** Permanent. The activity log keeps the deleted row. */
+export async function deleteMoney(ctx: HqContext, input: { id: string }) {
+  const id = requireId(input.id, 'delete money');
+  await touched(ctx.db.from('money_entries').delete().eq('id', id).select('id'), 'delete money');
+  return { deleted: id };
+}
+
+export async function moneySummary(ctx: HqContext, input: { currency?: Currency; month?: string; project_id?: string; personal?: boolean } = {}) {
+  const currency = input.currency ?? 'UZS';
+  let q = ctx.db.from('money_entries').select('kind, amount, currency, usd_rate, paid_by, project_id, entry_date');
+  if (input.project_id !== undefined) q = q.eq('project_id', input.project_id);
+  if (input.personal) q = q.is('project_id', null);
+  if (input.month) {
+    const [y, m] = input.month.split('-').map(Number);
+    const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+    q = q.gte('entry_date', `${input.month}-01`).lt('entry_date', next);
+  }
+  const { data, error } = await q.limit(10000);
+  if (error) fail(error, 'money summary');
+  const rows = (data ?? []) as MoneyRow[];
+  const names = new Map((await allPeople(ctx)).map((p) => [p.id, p.name]));
+  return {
+    currency,
+    month: input.month ?? null,
+    entries: rows.length,
+    ...totals(rows, currency),
+    by_person: Object.entries(byPerson(rows, currency)).map(([pid, v]) => ({ person_id: pid, name: names.get(pid) ?? null, ...v })),
+  };
+}
+
+export async function listPeople(ctx: HqContext) {
+  return (await allPeople(ctx)).map((p) => ({
+    id: p.id,
+    name: p.name,
+    telegram_username: p.telegram_username,
+    language: p.language,
+    is_owner: p.is_owner,
+    active: p.active,
+  }));
+}
+
+export async function brainSearch(ctx: HqContext, input: { query: string; limit?: number }) {
+  if (!ctx.brainSearch) fail(null, 'brain search is not configured', 'unavailable');
+  return ctx.brainSearch(input.query, input.limit ?? 8);
+}
+
+// ---------------------------------------------------------------- tool table
+
+export interface ToolDef {
+  name: string;
+  description: string;
+  schema: z.ZodRawShape;
+  readOnly: boolean;
+  destructive?: boolean;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  run: (ctx: HqContext, input: any) => Promise<unknown>;
+}
+
+const uid = (what: string) => z.string().uuid().describe(`${what} id (uuid)`);
+const stage = z.enum(STAGES);
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+export const TOOLS: ToolDef[] = [
+  {
+    name: 'hq_today',
+    description:
+      "Azizbek's Today: top 3 open tasks assigned to him, ranked per spec 5.4 (money/paying/scaling, waiting, due within 3 days or overdue, the rest), plus the tasks he is waiting on others for. Tashkent day.",
+    schema: { limit: z.number().int().min(1).max(20).optional().describe('ranked tasks to return, default 3') },
+    readOnly: true,
+    run: today,
+  },
+  { name: 'hq_list_projects', description: 'List projects (board order) with members. Optional stage filter.', schema: { stage: stage.optional() }, readOnly: true, run: listProjects },
+  { name: 'hq_get_project', description: 'One project with its members and all its tasks.', schema: { id: uid('project') }, readOnly: true, run: getProject },
+  {
+    name: 'hq_upsert_project',
+    description: 'Create a project (name required) or, when id is given, update only the fields passed. Never deletes.',
+    schema: {
+      id: uid('project').optional().describe('omit to create'),
+      name: z.string().min(1).optional(),
+      stage: stage.optional(),
+      description: z.string().nullable().optional(),
+      next_step: z.string().nullable().optional(),
+      position: z.number().optional(),
+    },
+    readOnly: false,
+    run: upsertProject,
+  },
+  {
+    name: 'hq_move_project',
+    description: 'Move a project to a board stage. Without position it goes to the end of that column.',
+    schema: { id: uid('project'), stage, position: z.number().optional() },
+    readOnly: false,
+    run: moveProject,
+  },
+  {
+    name: 'hq_delete_project',
+    description:
+      'PERMANENTLY delete a project and, by cascade, all its members, tasks and money entries. This cannot be undone from here (the activity log keeps only the deleted project row). Requires an explicit project id. Confirm with Azizbek first.',
+    schema: { id: uid('project') },
+    readOnly: false,
+    destructive: true,
+    run: deleteProject,
+  },
+  {
+    name: 'hq_list_tasks',
+    description: 'List tasks in position order. Filters combine (AND). Default limit 200.',
+    schema: {
+      project_id: uid('project').optional(),
+      personal: z.boolean().optional().describe('only personal tasks (no project)'),
+      assignee_id: uid('assignee').optional(),
+      status: z.enum(TASK_STATUSES).optional(),
+      open: z.boolean().optional().describe('status is not done'),
+      limit: z.number().int().min(1).max(1000).optional(),
+    },
+    readOnly: true,
+    run: listTasks,
+  },
+  {
+    name: 'hq_upsert_task',
+    description: 'Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. Never deletes.',
+    schema: {
+      id: uid('task').optional().describe('omit to create'),
+      project_id: uid('project').nullable().optional().describe('null = personal task'),
+      title: z.string().min(1).optional(),
+      notes: z.string().nullable().optional(),
+      area: z.enum(AREAS).optional(),
+      status: z.enum(TASK_STATUSES).optional(),
+      assignee_id: uid('assignee').nullable().optional(),
+      visibility: z.enum(VISIBILITIES).optional(),
+      due_date: day.nullable().optional().describe('YYYY-MM-DD'),
+      money_flag: z.boolean().optional(),
+      waiting_flag: z.boolean().optional(),
+      position: z.number().optional(),
+    },
+    readOnly: false,
+    run: upsertTask,
+  },
+  {
+    name: 'hq_move_task',
+    description: 'Move a task to a status column (and optionally another project). Without position it goes to the end of that column.',
+    schema: { id: uid('task'), status: z.enum(TASK_STATUSES), position: z.number().optional(), project_id: uid('project').nullable().optional() },
+    readOnly: false,
+    run: moveTask,
+  },
+  {
+    name: 'hq_delete_task',
+    description:
+      'PERMANENTLY delete a task and its comments. This cannot be undone from here (the activity log keeps the deleted task row). Requires an explicit task id. Confirm with Azizbek first.',
+    schema: { id: uid('task') },
+    readOnly: false,
+    destructive: true,
+    run: deleteTask,
+  },
+  {
+    name: 'hq_overdue',
+    description:
+      'Open tasks past their due date (Tashkent day), oldest first, with assignee name and project. Returns data only: this connector never sends a Telegram or any other message. Use it to draft a nudge for Azizbek to send himself.',
+    schema: {},
+    readOnly: true,
+    run: overdue,
+  },
+  {
+    name: 'hq_add_money',
+    description:
+      "Add a money entry. entry_date defaults to today (Tashkent). The USD rate for the date is fetched when possible; if not, the entry is saved with no rate and the web app's Money screen fills it in later.",
+    schema: {
+      kind: z.enum(MONEY_KINDS),
+      amount: z.number().positive(),
+      currency: z.enum(CURRENCIES),
+      entry_date: day.optional().describe('YYYY-MM-DD, default today'),
+      project_id: uid('project').nullable().optional().describe('null = personal money'),
+      category: z.string().nullable().optional(),
+      paid_by: uid('person').nullable().optional().describe('for income: received by'),
+      note: z.string().nullable().optional(),
+    },
+    readOnly: false,
+    run: addMoney,
+  },
+  {
+    name: 'hq_delete_money',
+    description:
+      'PERMANENTLY delete one money entry. This cannot be undone from here (the activity log keeps the deleted row). Requires an explicit entry id. Confirm with Azizbek first.',
+    schema: { id: uid('money entry') },
+    readOnly: false,
+    destructive: true,
+    run: deleteMoney,
+  },
+  {
+    name: 'hq_money_summary',
+    description: 'Totals (spent, earned, net) in one currency plus per-person totals. Entries needing a USD rate they do not have are counted in "skipped".',
+    schema: {
+      currency: z.enum(CURRENCIES).optional().describe('default UZS'),
+      month: z.string().regex(/^\d{4}-\d{2}$/).optional().describe('YYYY-MM'),
+      project_id: uid('project').optional(),
+      personal: z.boolean().optional(),
+    },
+    readOnly: true,
+    run: moneySummary,
+  },
+  { name: 'hq_list_people', description: 'Everyone in HQ with their ids (use as assignee_id / paid_by).', schema: {}, readOnly: true, run: (ctx) => listPeople(ctx) },
+  {
+    name: 'hq_brain_search',
+    description: "Search Azizbek's Second Brain (files, meetings, chats). Read-only; calls the local Second Brain search tool.",
+    schema: { query: z.string().min(1), limit: z.number().int().min(1).max(30).optional().describe('default 8') },
+    readOnly: true,
+    run: brainSearch,
+  },
+];

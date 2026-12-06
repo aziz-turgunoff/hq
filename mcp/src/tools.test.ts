@@ -1,0 +1,368 @@
+import { describe, expect, it } from 'vitest';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { createBrainSearch, safeEnv, type BrainClientLike } from './brain';
+import {
+  TOOLS,
+  addMoney,
+  configFromEnv,
+  createHqClient,
+  deleteMoney,
+  deleteProject,
+  deleteTask,
+  listPeople,
+  moneySummary,
+  moveTask,
+  overdue,
+  today,
+  upsertTask,
+  type HqContext,
+} from './hq';
+
+// ---------------------------------------------------------------- fake Supabase client
+
+type Row = Record<string, unknown>;
+interface Call {
+  table: string;
+  op: 'select' | 'insert' | 'update' | 'delete';
+  values?: unknown;
+}
+
+function fakeDb(tables: Record<string, Row[]>) {
+  const calls: Call[] = [];
+  const db = {
+    from(table: string) {
+      const filters: ((r: Row) => boolean)[] = [];
+      let op: Call['op'] = 'select';
+      let values: unknown;
+      let order: { col: string; asc: boolean } | null = null;
+      let max = Infinity;
+      let single = false;
+      const rows = () => (tables[table] ??= []);
+      const run = () => {
+        calls.push({ table, op, values });
+        const hit = rows().filter((r) => filters.every((f) => f(r)));
+        if (op === 'insert') {
+          rows().push(...(Array.isArray(values) ? (values as Row[]) : [values as Row]));
+          return { data: null, error: null };
+        }
+        if (op === 'update') {
+          hit.forEach((r) => Object.assign(r, values));
+          return { data: hit.map((r) => ({ id: r.id })), error: null };
+        }
+        if (op === 'delete') {
+          tables[table] = rows().filter((r) => !hit.includes(r));
+          return { data: hit.map((r) => ({ id: r.id })), error: null };
+        }
+        const sorted = order ? [...hit].sort((a, b) => (Number(a[order!.col]) - Number(b[order!.col])) * (order!.asc ? 1 : -1)) : hit;
+        const out = sorted.slice(0, max);
+        return { data: single ? (out[0] ?? null) : out, error: null };
+      };
+      const b: Record<string, unknown> = {
+        select: () => b,
+        insert: (v: unknown) => ((op = 'insert'), (values = v), b),
+        update: (v: unknown) => ((op = 'update'), (values = v), b),
+        delete: () => ((op = 'delete'), b),
+        eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), b),
+        neq: (c: string, v: unknown) => (filters.push((r) => r[c] !== v), b),
+        is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), b),
+        gte: (c: string, v: string) => (filters.push((r) => String(r[c]) >= v), b),
+        lt: (c: string, v: string) => (filters.push((r) => String(r[c]) < v), b),
+        order: (col: string, o?: { ascending?: boolean }) => ((order = { col, asc: o?.ascending ?? true }), b),
+        limit: (n: number) => ((max = n), b),
+        maybeSingle: () => ((single = true), b),
+        then: (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) => Promise.resolve().then(run).then(res, rej),
+      };
+      return b;
+    },
+  };
+  return { db: db as unknown as SupabaseClient, calls, tables };
+}
+
+const OWNER = '11111111-1111-4111-8111-111111111111';
+const SARDOR = '22222222-2222-4222-8222-222222222222';
+const PROJ_PAYING = '33333333-3333-4333-8333-333333333333';
+const PROJ_IDEA = '44444444-4444-4444-8444-444444444444';
+
+const person = (id: string, name: string, is_owner = false): Row => ({
+  id,
+  name,
+  telegram_username: name.toLowerCase(),
+  language: 'ru',
+  is_owner,
+  active: true,
+});
+
+let n = 0;
+const task = (over: Row): Row => ({
+  id: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+  project_id: null,
+  title: 't',
+  notes: null,
+  area: 'other',
+  status: 'todo',
+  assignee_id: OWNER,
+  visibility: 'task',
+  due_date: null,
+  money_flag: false,
+  waiting_flag: false,
+  position: 0,
+  created_by: OWNER,
+  created_at: '2026-11-01T00:00:00Z',
+  updated_at: '2026-11-01T00:00:00Z',
+  done_at: null,
+  ...over,
+});
+
+function ctxOf(tables: Record<string, Row[]>, now = '2026-12-06T08:00:00Z', extra: Partial<HqContext> = {}) {
+  const f = fakeDb(tables);
+  const ctx: HqContext = { db: f.db, now: () => new Date(now), rate: async () => 4200, ...extra };
+  return { ...f, ctx };
+}
+
+const basePeople = () => [person(OWNER, 'Azizbek', true), person(SARDOR, 'Sardor')];
+const baseProjects = () => [
+  { id: PROJ_PAYING, name: 'Uno', stage: 'paying' },
+  { id: PROJ_IDEA, name: 'Side', stage: 'idea' },
+];
+
+// ---------------------------------------------------------------- tests
+
+describe('hq_today', () => {
+  it('today_returns_top3_ranked', async () => {
+    const tasks = [
+      task({ id: 'a', title: 'plain, undated' }),
+      task({ id: 'b', title: 'due in 2 days', due_date: '2026-12-08' }),
+      task({ id: 'c', title: 'money flag', money_flag: true, updated_at: '2026-11-10T00:00:00Z' }),
+      task({ id: 'd', title: 'in a paying project', project_id: PROJ_PAYING, updated_at: '2026-11-05T00:00:00Z' }),
+      task({ id: 'e', title: 'overdue', due_date: '2026-12-01' }),
+      task({ id: 'f', title: 'done is never shown', status: 'done', money_flag: true }),
+      task({ id: 'g', title: 'for Sardor, not mine', assignee_id: SARDOR }),
+    ];
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks });
+    const r = await today(ctx);
+    // tier 1 (money / paying) by oldest update: d (Nov 5) then c (Nov 10); then tier 3: overdue e.
+    expect(r.top.map((t) => t.title)).toEqual(['in a paying project', 'money flag', 'overdue']);
+    expect(r.top).toHaveLength(3);
+    expect(r.more_open_for_owner).toBe(2); // a, b
+    expect(r.day).toBe('2026-12-06');
+    // R20: created by the owner, handed to someone else, not done
+    expect(r.waiting_on_others.map((t) => [t.title, t.waiting_on])).toEqual([['for Sardor, not mine', 'Sardor']]);
+  });
+});
+
+describe('actor header', () => {
+  it('actor_header_sent', async () => {
+    const seen: { url: string; method: string; actor: string | null }[] = [];
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : null;
+      const headers = new Headers(init?.headers ?? req?.headers);
+      seen.push({ url: String(req?.url ?? input), method: init?.method ?? req?.method ?? 'GET', actor: headers.get('x-hq-actor') });
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    const db = createHqClient({ url: 'https://example.supabase.co', serviceKey: 'sb_secret_test', actor: 'aziz-si' }, fakeFetch);
+    await listPeople({ db, now: () => new Date(), rate: async () => null });
+    await db.from('tasks').delete().eq('id', 'x').select('id');
+    expect(seen.length).toBe(2);
+    expect(seen.every((s) => s.actor === 'aziz-si')).toBe(true);
+    expect(seen.map((s) => s.method)).toEqual(['GET', 'DELETE']);
+  });
+});
+
+describe('hq_overdue', () => {
+  it('overdue_uses_tashkent', async () => {
+    // 20:00 UTC on 6 Dec is already 01:00 on 7 Dec in Tashkent.
+    const tasks = [
+      task({ id: 'yest', title: 'due the 6th', due_date: '2026-12-06', assignee_id: SARDOR }),
+      task({ id: 'tod', title: 'due the 7th', due_date: '2026-12-07' }),
+      task({ id: 'old', title: 'due the 1st', due_date: '2026-12-01', project_id: PROJ_IDEA }),
+      task({ id: 'done', title: 'done and late', due_date: '2026-11-01', status: 'done' }),
+      task({ id: 'none', title: 'undated' }),
+    ];
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks }, '2026-12-06T20:00:00Z');
+    const r = await overdue(ctx);
+    expect(r.day).toBe('2026-12-07');
+    expect(r.overdue.map((t) => t.title)).toEqual(['due the 1st', 'due the 6th']);
+    expect(r.overdue[1].assignee).toBe('Sardor');
+    expect(r.overdue[0].project).toBe('Side');
+    // same instant, one hour earlier (19:00 UTC = 00:00 on the 7th in Tashkent is the boundary; 18:59 is still the 6th)
+    const early = ctxOf({ people: basePeople(), projects: baseProjects(), tasks }, '2026-12-06T18:59:00Z').ctx;
+    expect((await overdue(early)).overdue.map((t) => t.title)).toEqual(['due the 1st']);
+  });
+
+  it('only_reads_never_writes', async () => {
+    const { ctx, calls } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [task({ due_date: '2026-01-01' })] });
+    await overdue(ctx);
+    expect(calls.every((c) => c.op === 'select')).toBe(true);
+  });
+});
+
+describe('delete tools', () => {
+  it('delete_project_requires_id', async () => {
+    const tool = TOOLS.find((t) => t.name === 'hq_delete_project')!;
+    const { z } = await import('zod');
+    const schema = z.object(tool.schema);
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ id: '' }).success).toBe(false);
+    expect(schema.safeParse({ id: 'not-a-uuid' }).success).toBe(false);
+    expect(schema.safeParse({ id: PROJ_IDEA }).success).toBe(true);
+    const { ctx, calls } = ctxOf({ projects: baseProjects() });
+    await expect(deleteProject(ctx, {} as { id: string })).rejects.toThrow(/explicit id/);
+    await expect(deleteProject(ctx, { id: '' })).rejects.toThrow(/explicit id/);
+    expect(calls).toEqual([]); // nothing reached the database
+    expect(tool.description).toMatch(/PERMANENTLY/);
+  });
+
+  it('every_delete_tool_says_permanent_and_needs_an_id', () => {
+    for (const name of ['hq_delete_project', 'hq_delete_task', 'hq_delete_money']) {
+      const t = TOOLS.find((x) => x.name === name)!;
+      expect(t.description).toMatch(/PERMANENTLY/);
+      expect(Object.keys(t.schema)).toEqual(['id']);
+      expect(t.destructive).toBe(true);
+    }
+  });
+
+  it('delete_removes_one_row_and_zero_rows_is_an_error', async () => {
+    const { ctx, tables } = ctxOf({ projects: baseProjects(), tasks: [task({ id: '00000000-0000-4000-8000-0000000000aa' })], money_entries: [] });
+    expect(await deleteProject(ctx, { id: PROJ_IDEA })).toEqual({ deleted: PROJ_IDEA });
+    expect(tables.projects.map((p) => p.id)).toEqual([PROJ_PAYING]);
+    await expect(deleteProject(ctx, { id: PROJ_IDEA })).rejects.toThrow(/0 rows/);
+    await expect(deleteTask(ctx, { id: '00000000-0000-4000-8000-0000000000bb' })).rejects.toThrow(/0 rows/);
+    await expect(deleteMoney(ctx, { id: '00000000-0000-4000-8000-0000000000cc' })).rejects.toThrow(/0 rows/);
+  });
+});
+
+describe('writes', () => {
+  it('new task is authored by the owner and read back', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), tasks: [] });
+    const t = (await upsertTask(ctx, { title: '  Call Sardor ', due_date: '2026-12-10', assignee_id: SARDOR })) as Row;
+    expect(t.title).toBe('Call Sardor');
+    expect(tables.tasks[0].created_by).toBe(OWNER);
+    await expect(upsertTask(ctx, { title: 'x', due_date: '2026-02-31' })).rejects.toThrow(/real YYYY-MM-DD/);
+    await expect(upsertTask(ctx, {})).rejects.toThrow(/title is required/);
+  });
+
+  it('update of a missing task fails instead of reporting success', async () => {
+    const { ctx } = ctxOf({ people: basePeople(), tasks: [] });
+    await expect(upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000dd', title: 'x' })).rejects.toThrow(/0 rows/);
+  });
+
+  it('move_task puts the task at the end of the column', async () => {
+    const a = task({ id: '00000000-0000-4000-8000-0000000000e1', status: 'doing', position: 1000 });
+    const b = task({ id: '00000000-0000-4000-8000-0000000000e2', status: 'todo', position: 5 });
+    const { ctx, tables } = ctxOf({ tasks: [a, b] });
+    await moveTask(ctx, { id: b.id as string, status: 'doing' });
+    expect(tables.tasks.find((t) => t.id === b.id)).toMatchObject({ status: 'doing', position: 2000 });
+  });
+
+  it('add_money saves the rate when the function answers', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] }, '2026-12-06T08:00:00Z', { rate: async () => 12100 });
+    await addMoney(ctx, { kind: 'spend', amount: 150000.456, currency: 'UZS', note: ' lunch ' });
+    expect(tables.money_entries[0]).toMatchObject({ amount: 150000.46, entry_date: '2026-12-06', usd_rate: 12100, note: 'lunch', created_by: OWNER });
+  });
+
+  it('add_money falls back to a null rate when the rate service fails (R3)', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] }, '2026-12-06T08:00:00Z', { rate: async () => null });
+    await addMoney(ctx, { kind: 'income', amount: 100, currency: 'USD', entry_date: '2026-12-01' });
+    expect(tables.money_entries[0].usd_rate).toBeNull();
+  });
+
+  it('add_money never asks for a rate for a future date', async () => {
+    let asked = 0;
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] }, '2026-12-06T08:00:00Z', {
+      rate: async () => (asked++, 1),
+    });
+    await addMoney(ctx, { kind: 'spend', amount: 5, currency: 'USD', entry_date: '2026-12-30' });
+    expect(asked).toBe(0);
+    expect(tables.money_entries[0].usd_rate).toBeNull();
+    await expect(addMoney(ctx, { kind: 'spend', amount: 0, currency: 'USD' })).rejects.toThrow(/greater than 0/);
+  });
+});
+
+describe('hq_money_summary', () => {
+  it('uses the shared totals and names people', async () => {
+    const rows: Row[] = [
+      { kind: 'income', amount: 1_000_000, currency: 'UZS', usd_rate: 12000, paid_by: SARDOR, project_id: null, entry_date: '2026-12-02' },
+      { kind: 'spend', amount: 100, currency: 'USD', usd_rate: 12000, paid_by: null, project_id: null, entry_date: '2026-12-03' },
+      { kind: 'spend', amount: 100, currency: 'USD', usd_rate: null, paid_by: null, project_id: null, entry_date: '2026-12-04' },
+      { kind: 'spend', amount: 9, currency: 'UZS', usd_rate: null, paid_by: null, project_id: null, entry_date: '2026-11-30' },
+    ];
+    const { ctx } = ctxOf({ people: basePeople(), money_entries: rows });
+    const r = await moneySummary(ctx, { currency: 'UZS', month: '2026-12' });
+    expect(r).toMatchObject({ entries: 3, earned: 1_000_000, spent: 1_200_000, net: -200_000, skipped: 1 });
+    expect(r.by_person).toEqual([{ person_id: SARDOR, name: 'Sardor', spent: 0, earned: 1_000_000 }]);
+  });
+});
+
+describe('config and secrets', () => {
+  it('fails clearly without leaking values', () => {
+    expect(() => configFromEnv({ HQ_ACTOR: 'claude' })).toThrow(/HQ_SUPABASE_URL, HQ_SUPABASE_SERVICE_KEY/);
+    expect(() => configFromEnv({ HQ_SUPABASE_URL: 'u', HQ_SUPABASE_SERVICE_KEY: 'sb_secret_SHOULD_NOT_LEAK', HQ_ACTOR: 'bob' })).toThrow(
+      expect.objectContaining({ message: expect.not.stringContaining('SHOULD_NOT_LEAK') }),
+    );
+    expect(configFromEnv({ HQ_SUPABASE_URL: 'https://x.co/', HQ_SUPABASE_SERVICE_KEY: 'k', HQ_ACTOR: 'claude' }).url).toBe('https://x.co');
+  });
+
+  it('the brain child never receives HQ_* variables', () => {
+    const env = safeEnv({ PATH: 'p', SystemRoot: 'C:\\Windows', HQ_SUPABASE_SERVICE_KEY: 'secret', HQ_ACTOR: 'claude', OPENAI_API_KEY: 'x' });
+    expect(env).toEqual({ PATH: 'p', SystemRoot: 'C:\\Windows' });
+  });
+});
+
+describe('hq_brain_search', () => {
+  const okResult = { content: [{ type: 'text', text: '1. hit' }] };
+
+  it('spawns lazily, reuses the child, calls search', async () => {
+    let spawned = 0;
+    const calls: unknown[] = [];
+    const brain = createBrainSearch(async () => {
+      spawned++;
+      return { callTool: async (r) => (calls.push(r), okResult), close: async () => {} } as BrainClientLike;
+    });
+    expect(spawned).toBe(0);
+    expect(await brain.search('Uno', 5)).toBe('1. hit');
+    await brain.search('Uno again', 5);
+    expect(spawned).toBe(1);
+    expect(calls[0]).toEqual({ name: 'search', arguments: { query: 'Uno', limit: 5 } });
+  });
+
+  it('respawns once when the child is dead', async () => {
+    let spawned = 0;
+    const brain = createBrainSearch(async () => {
+      const gen = ++spawned;
+      return {
+        callTool: async () => {
+          if (gen === 1) throw new Error('Connection closed');
+          return okResult;
+        },
+        close: async () => {},
+      } as BrainClientLike;
+    });
+    expect(await brain.search('x', 3)).toBe('1. hit');
+    expect(spawned).toBe(2);
+  });
+
+  it('gives up after one respawn', async () => {
+    let spawned = 0;
+    const brain = createBrainSearch(async () => {
+      spawned++;
+      return {
+        callTool: async () => {
+          throw new Error('Connection closed');
+        },
+        close: async () => {},
+      } as BrainClientLike;
+    });
+    await expect(brain.search('x', 3)).rejects.toThrow(/Connection closed/);
+    expect(spawned).toBe(2);
+  });
+
+  it('a tool-level error is reported without respawning', async () => {
+    let spawned = 0;
+    const brain = createBrainSearch(async () => {
+      spawned++;
+      return { callTool: async () => ({ isError: true, content: [{ type: 'text', text: 'qdrant down' }] }), close: async () => {} } as BrainClientLike;
+    });
+    await expect(brain.search('x', 3)).rejects.toThrow(/qdrant down/);
+    expect(spawned).toBe(1);
+  });
+});
