@@ -18,7 +18,7 @@ It never sends a Telegram or any other message. `hq_overdue` only returns data.
 | `hq_add_money`, `hq_money_summary` | Add an entry, totals (UZS or USD) with per-person split |
 | `hq_list_people` | People and their ids |
 | `hq_brain_search` | Second Brain search (`query`, `limit`) |
-| `hq_delete_project`, `hq_delete_task`, `hq_delete_money` | PERMANENT delete, explicit id required. The activity log keeps the deleted row. Ask Azizbek first |
+| `hq_delete_project`, `hq_delete_task`, `hq_delete_money` | PERMANENT delete, explicit id required. The activity log keeps the deleted project/task/money row (a project delete also logs its cascaded tasks and money; members and comments are not logged). Ask Azizbek first |
 
 Writes use the service role, which bypasses RLS. Every request sends `x-hq-actor: <HQ_ACTOR>`, so the
 activity log shows who changed what (`claude` or `aziz-si`). New rows are authored by the owner

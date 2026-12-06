@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { createBrainSearch, safeEnv, type BrainClientLike } from './brain';
 import {
   TOOLS,
@@ -10,6 +11,8 @@ import {
   deleteProject,
   deleteTask,
   listPeople,
+  makeRateFetcher,
+  upsertProject,
   moneySummary,
   moveTask,
   overdue,
@@ -364,5 +367,105 @@ describe('hq_brain_search', () => {
     });
     await expect(brain.search('x', 3)).rejects.toThrow(/qdrant down/);
     expect(spawned).toBe(1);
+  });
+});
+
+describe('fix round 1', () => {
+  it('add_money defaults paid_by to the owner, explicit null stays null, explicit id is kept', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] });
+    await addMoney(ctx, { kind: 'spend', amount: 1, currency: 'UZS' });
+    await addMoney(ctx, { kind: 'spend', amount: 2, currency: 'UZS', paid_by: null });
+    await addMoney(ctx, { kind: 'income', amount: 3, currency: 'UZS', paid_by: SARDOR });
+    expect(tables.money_entries.map((r) => r.paid_by)).toEqual([OWNER, null, SARDOR]);
+    expect(TOOLS.find((t) => t.name === 'hq_add_money')!.schema.paid_by.description).toMatch(/default: Azizbek/);
+  });
+
+  it('whitespace-only name or title is rejected on update and create', async () => {
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [] });
+    await expect(upsertProject(ctx, { id: PROJ_IDEA, name: '   ' })).rejects.toThrow(/cannot be empty/);
+    await expect(upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000dd', title: ' ' })).rejects.toThrow(/cannot be empty/);
+  });
+
+  it('month must be a real month', async () => {
+    const { z } = await import('zod');
+    const m = z.object(TOOLS.find((t) => t.name === 'hq_money_summary')!.schema).shape.month;
+    expect(m.safeParse('2026-12').success).toBe(true);
+    expect(m.safeParse('2026-13').success).toBe(false);
+    expect(m.safeParse('2026-00').success).toBe(false);
+    const { ctx } = ctxOf({ people: basePeople(), money_entries: [] });
+    await expect(moneySummary(ctx, { month: '2026-13' })).rejects.toThrow(/YYYY-MM/);
+  });
+
+  it('delete descriptions state what the log keeps', () => {
+    expect(TOOLS.find((t) => t.name === 'hq_delete_project')!.description).toMatch(/members and comments are not logged/);
+    expect(TOOLS.find((t) => t.name === 'hq_delete_task')!.description).toMatch(/comments are not logged/);
+  });
+});
+
+describe('makeRateFetcher', () => {
+  const cfg = { url: 'https://x.supabase.co', serviceKey: 'sb_secret_test', actor: 'claude' as const };
+  const ok = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+
+  it('returns the rate for a matching date and sends bearer + actor', async () => {
+    let seen: { url: string; h: Headers } | null = null;
+    const f = (async (u: string, init: RequestInit) => ((seen = { url: u, h: new Headers(init.headers) }), new Response(JSON.stringify({ rate_date: '2026-12-01', rate: 12100 })))) as unknown as typeof fetch;
+    expect(await makeRateFetcher(cfg, f)('2026-12-01')).toBe(12100);
+    expect(seen!.url).toBe('https://x.supabase.co/functions/v1/usd-rate?date=2026-12-01');
+    expect(seen!.h.get('authorization')).toBe('Bearer sb_secret_test');
+    expect(seen!.h.get('x-hq-actor')).toBe('claude');
+  });
+  it('null on a non-OK response', async () => expect(await makeRateFetcher(cfg, ok({ error: 'x' }, 401))('2026-12-01')).toBeNull());
+  it('null when fetch throws', async () => {
+    const f = (async () => {
+      throw new Error('boom');
+    }) as unknown as typeof fetch;
+    expect(await makeRateFetcher(cfg, f)('2026-12-01')).toBeNull();
+  });
+  it('null when rate_date does not match', async () => expect(await makeRateFetcher(cfg, ok({ rate_date: '2026-11-30', rate: 1 }))('2026-12-01')).toBeNull());
+  it('null on a bad rate', async () => expect(await makeRateFetcher(cfg, ok({ rate_date: '2026-12-01', rate: 0 }))('2026-12-01')).toBeNull());
+});
+
+describe('brain child lifecycle', () => {
+  const okResult = { content: [{ type: 'text', text: 'ok' }] };
+
+  it('a protocol error or timeout from a live child is rethrown without a respawn', async () => {
+    let spawned = 0;
+    const brain = createBrainSearch(async () => {
+      spawned++;
+      return { callTool: async () => { throw new McpError(ErrorCode.RequestTimeout, 'timed out'); }, close: async () => {} } as BrainClientLike;
+    });
+    await expect(brain.search('x', 1)).rejects.toThrow(/timed out/);
+    expect(spawned).toBe(1);
+  });
+
+  it('ConnectionClosed from the SDK respawns once', async () => {
+    let spawned = 0;
+    const brain = createBrainSearch(async () => {
+      const gen = ++spawned;
+      return { callTool: async () => { if (gen === 1) throw new McpError(ErrorCode.ConnectionClosed, 'closed'); return okResult; }, close: async () => {} } as BrainClientLike;
+    });
+    expect(await brain.search('x', 1)).toBe('ok');
+    expect(spawned).toBe(2);
+  });
+
+  it('two searches on one dead child do not close the respawned child', async () => {
+    let spawned = 0;
+    const closed: number[] = [];
+    const brain = createBrainSearch(async () => {
+      const gen = ++spawned;
+      return {
+        callTool: async () => {
+          await new Promise((r) => setTimeout(r, 5));
+          if (gen === 1) throw new Error('Connection closed');
+          return okResult;
+        },
+        close: async () => { closed.push(gen); },
+      } as BrainClientLike;
+    });
+    const [a, b] = await Promise.all([brain.search('a', 1), brain.search('b', 1)]);
+    expect([a, b]).toEqual(['ok', 'ok']);
+    expect(spawned).toBe(2);
+    expect(closed).toEqual([1, 1].slice(0, closed.length)); // only the dead child is ever closed
+    expect(closed.includes(2)).toBe(false);
   });
 });

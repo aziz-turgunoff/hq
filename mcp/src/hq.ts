@@ -24,8 +24,8 @@ import {
   type Stage,
   type Task,
 } from '../../shared/types';
-import { todayLists } from '../../web/src/lib/today';
-import { dueState, waitingOn } from '../../web/src/lib/tasks';
+import { todayLists, waitingWho } from '../../web/src/lib/today';
+import { dueState } from '../../web/src/lib/tasks';
 
 export const ACTORS = ['claude', 'aziz-si'] as const;
 export type Actor = (typeof ACTORS)[number];
@@ -192,7 +192,7 @@ export async function today(ctx: HqContext, input: { limit?: number } = {}) {
     more_open_for_owner: Math.max(0, lists.mine.length - limit),
     waiting_on_others: lists.waiting.map((t) => ({
       ...brief(t, lk.names, lk.projectNames),
-      waiting_on: (t.assignee_id && lk.names.get(t.assignee_id)) || waitingOn(t.notes),
+      waiting_on: waitingWho(t, lk.names),
     })),
   };
 }
@@ -239,7 +239,10 @@ export interface ProjectInput {
 
 export async function upsertProject(ctx: HqContext, input: ProjectInput) {
   const body: Record<string, unknown> = {};
-  if (input.name !== undefined) body.name = input.name.trim();
+  if (input.name !== undefined) {
+    body.name = input.name.trim();
+    if (!body.name) fail(null, 'project: name cannot be empty', 'bad_input');
+  }
   if (input.stage !== undefined) body.stage = input.stage;
   if (input.description !== undefined) body.description = clean(input.description);
   if (input.next_step !== undefined) body.next_step = clean(input.next_step);
@@ -318,7 +321,10 @@ export interface TaskInput {
 export async function upsertTask(ctx: HqContext, input: TaskInput) {
   const { id: inId, ...rest } = input;
   const body: Record<string, unknown> = { ...rest };
-  if (rest.title !== undefined) body.title = rest.title.trim();
+  if (rest.title !== undefined) {
+    body.title = rest.title.trim();
+    if (!body.title) fail(null, 'task: title cannot be empty', 'bad_input');
+  }
   if (rest.notes !== undefined) body.notes = clean(rest.notes);
   if (rest.due_date !== undefined) {
     if (rest.due_date && !validDay(rest.due_date)) fail(null, 'task: due_date must be a real YYYY-MM-DD date', 'bad_input');
@@ -374,6 +380,8 @@ export async function addMoney(ctx: HqContext, input: MoneyInput) {
   // R3: a future date has no rate; any failure leaves usd_rate null for the web app to backfill.
   const usd_rate = entry_date > day ? null : await ctx.rate(entry_date);
   const created_by = await ownerId(ctx);
+  // Spec 5.1: paid by defaults to the person entering it; the connector acts as the owner. Explicit null stays null.
+  const paid_by = input.paid_by === undefined ? created_by : input.paid_by;
   const id = crypto.randomUUID();
   const { error } = await ctx.db.from('money_entries').insert({
     id,
@@ -384,7 +392,7 @@ export async function addMoney(ctx: HqContext, input: MoneyInput) {
     entry_date,
     project_id: input.project_id ?? null,
     category: clean(input.category) ?? null,
-    paid_by: input.paid_by ?? null,
+    paid_by,
     note: clean(input.note) ?? null,
     usd_rate,
   });
@@ -405,6 +413,7 @@ export async function moneySummary(ctx: HqContext, input: { currency?: Currency;
   if (input.project_id !== undefined) q = q.eq('project_id', input.project_id);
   if (input.personal) q = q.is('project_id', null);
   if (input.month) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.month)) fail(null, 'money summary: month must be YYYY-MM', 'bad_input');
     const [y, m] = input.month.split('-').map(Number);
     const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
     q = q.gte('entry_date', `${input.month}-01`).lt('entry_date', next);
@@ -489,7 +498,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'hq_delete_project',
     description:
-      'PERMANENTLY delete a project and, by cascade, all its members, tasks and money entries. This cannot be undone from here (the activity log keeps only the deleted project row). Requires an explicit project id. Confirm with Azizbek first.',
+      'PERMANENTLY delete a project and, by cascade, all its members, tasks and money entries. This cannot be undone from here (the activity log keeps the project, its tasks and its money entries; members and comments are not logged). Requires an explicit project id. Confirm with Azizbek first.',
     schema: { id: uid('project') },
     readOnly: false,
     destructive: true,
@@ -539,7 +548,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'hq_delete_task',
     description:
-      'PERMANENTLY delete a task and its comments. This cannot be undone from here (the activity log keeps the deleted task row). Requires an explicit task id. Confirm with Azizbek first.',
+      'PERMANENTLY delete a task and its comments. This cannot be undone from here (the activity log keeps the task; comments are not logged). Requires an explicit task id. Confirm with Azizbek first.',
     schema: { id: uid('task') },
     readOnly: false,
     destructive: true,
@@ -564,7 +573,7 @@ export const TOOLS: ToolDef[] = [
       entry_date: day.optional().describe('YYYY-MM-DD, default today'),
       project_id: uid('project').nullable().optional().describe('null = personal money'),
       category: z.string().nullable().optional(),
-      paid_by: uid('person').nullable().optional().describe('for income: received by'),
+      paid_by: uid('person').nullable().optional().describe('who paid / received; default: Azizbek. Pass null for nobody'),
       note: z.string().nullable().optional(),
     },
     readOnly: false,
@@ -584,7 +593,7 @@ export const TOOLS: ToolDef[] = [
     description: 'Totals (spent, earned, net) in one currency plus per-person totals. Entries needing a USD rate they do not have are counted in "skipped".',
     schema: {
       currency: z.enum(CURRENCIES).optional().describe('default UZS'),
-      month: z.string().regex(/^\d{4}-\d{2}$/).optional().describe('YYYY-MM'),
+      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional().describe('YYYY-MM'),
       project_id: uid('project').optional(),
       personal: z.boolean().optional(),
     },

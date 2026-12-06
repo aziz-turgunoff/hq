@@ -7,8 +7,10 @@ import { createBrainSearch } from './brain';
 import { TOOLS, configFromEnv, createHqClient, makeRateFetcher, type HqConfig, type HqContext } from './hq';
 
 let cfg: HqConfig;
+let db: ReturnType<typeof createHqClient>;
 try {
   cfg = configFromEnv();
+  db = createHqClient(cfg);
 } catch (e) {
   process.stderr.write(`${(e as Error).message}\n`);
   process.exit(1);
@@ -16,7 +18,7 @@ try {
 
 const brain = createBrainSearch();
 const ctx: HqContext = {
-  db: createHqClient(cfg),
+  db,
   now: () => new Date(),
   rate: makeRateFetcher(cfg),
   brainSearch: (q, n) => brain.search(q, n),
