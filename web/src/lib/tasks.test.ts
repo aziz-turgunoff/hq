@@ -70,14 +70,14 @@ describe('taskAccess mirrors RLS and tasks_guard', () => {
   it('friend_assignee_edits_only_status_notes_position_and_cannot_delete', () => {
     const a = taskAccess(task(), FRIEND, []);
     expect(a.editAll).toBe(false);
-    expect([...a.fields].sort()).toEqual(['notes', 'position', 'status']);
+    expect([...a.fields].sort()).toEqual(['do_on', 'notes', 'position', 'status']);
     expect(a.fields.has('title')).toBe(false);
     expect(a.canDelete).toBe(false);
     expect(a.canComment).toBe(true);
   });
 
   it('friend_fields_match_tasks_guard_free_columns', () => {
-    expect([...FRIEND_FIELDS].sort()).toEqual(['notes', 'position', 'status']);
+    expect([...FRIEND_FIELDS].sort()).toEqual(['do_on', 'notes', 'position', 'status']);
   });
 
   it('plain_member_who_is_not_assignee_only_reads', () => {
@@ -122,6 +122,32 @@ describe('restrictPatch', () => {
   });
 });
 
+describe('do_on access', () => {
+  it('restrict_patch_do_on_own_only', () => {
+    const patch = { do_on: '2026-12-10', status: 'doing' as const };
+    // a friend's own task keeps do_on
+    expect(restrictPatch(patch, taskAccess(task(), FRIEND, []))).toEqual(patch);
+    // another person's task: nothing at all
+    expect(restrictPatch(patch, taskAccess(task({ assignee_id: 'someone' }), FRIEND, []))).toEqual({});
+    // the owner with a friend's task drops do_on, keeps the rest
+    expect(restrictPatch(patch, taskAccess(task(), OWNER, []))).toEqual({ status: 'doing' });
+  });
+  it('owner_may_plan_his_personal_and_own_tasks', () => {
+    expect(taskAccess(task({ project_id: null, assignee_id: 'owner' }), OWNER, []).fields.has('do_on')).toBe(true);
+    expect(taskAccess(task({ project_id: null, assignee_id: null }), OWNER, []).fields.has('do_on')).toBe(true);
+    expect(taskAccess(task({ assignee_id: 'owner' }), OWNER, []).fields.has('do_on')).toBe(true);
+    expect(taskAccess(task({ assignee_id: null }), OWNER, []).fields.has('do_on')).toBe(false);
+  });
+  it('cofounder_plans_only_a_task_assigned_to_him', () => {
+    expect(taskAccess(task({ assignee_id: 'islom' }), ISLOM, members).fields.has('do_on')).toBe(true);
+    expect(taskAccess(task({ assignee_id: 'friend' }), ISLOM, members).fields.has('do_on')).toBe(false);
+  });
+  it('friend_cannot_write_repeat_rule', () => {
+    expect(restrictPatch({ repeat_rule: 'daily' }, taskAccess(task(), FRIEND, []))).toEqual({});
+    expect(restrictPatch({ repeat_rule: 'daily' }, taskAccess(task(), OWNER, []))).toEqual({ repeat_rule: 'daily' });
+  });
+});
+
 describe('taskChanges sends only what changed, normalised', () => {
   const base: TaskFormValues = {
     title: 'Call Sardor',
@@ -130,6 +156,8 @@ describe('taskChanges sends only what changed, normalised', () => {
     assignee_id: null,
     visibility: 'task',
     due_date: '',
+    do_on: '',
+    repeat_rule: '',
     area: 'other',
     status: 'todo',
     money_flag: false,
@@ -141,6 +169,16 @@ describe('taskChanges sends only what changed, normalised', () => {
   it('blank_text_and_date_become_null', () => {
     const init = { ...base, notes: 'old', due_date: '2026-12-10' };
     expect(taskChanges(init, { ...init, notes: '  ', due_date: '' })).toEqual({ notes: null, due_date: null });
+  });
+  it('task_changes_includes_repeat', () => {
+    expect(taskChanges(base, { ...base, repeat_rule: 'weekly:1,4' })).toEqual({ repeat_rule: 'weekly:1,4' });
+    const init = { ...base, repeat_rule: 'weekly:1,4' };
+    expect(taskChanges(init, { ...init, repeat_rule: '' })).toEqual({ repeat_rule: null });
+  });
+  it('do_on_change_and_clear', () => {
+    expect(taskChanges(base, { ...base, do_on: '2026-12-10' })).toEqual({ do_on: '2026-12-10' });
+    const init = { ...base, do_on: '2026-12-10' };
+    expect(taskChanges(init, { ...init, do_on: '' })).toEqual({ do_on: null });
   });
   it('each_field_reported_once', () => {
     const d = { ...base, title: 'New ', status: 'doing' as const, money_flag: true, project_id: 'p2', assignee_id: 'friend', area: 'sales' as const };

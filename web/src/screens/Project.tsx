@@ -286,6 +286,8 @@ export default function Project({ id }: { id: string }) {
           assignee_id: draft.project_id === null ? (me?.id ?? null) : draft.assignee_id,
           visibility: draft.visibility,
           due_date: draft.due_date || null,
+          do_on: draft.do_on || null,
+          repeat_rule: draft.repeat_rule || null,
           money_flag: draft.money_flag,
           waiting_flag: draft.waiting_flag,
           position,

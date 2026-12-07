@@ -50,6 +50,8 @@ const {
   saveGoal,
   createTask,
   updateTask,
+  takeTask,
+  setDoOn,
   moveTask,
   deleteTask,
   listComments,
@@ -232,6 +234,31 @@ describe('tasks', () => {
     replies.tasks = [{ data: { id: 't1' }, error: null }];
     await updateTask('t1', {});
     expect(calls.flatMap(ops)).not.toContain('update');
+  });
+
+  it('take_task_sends_only_assignee_id', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1', assignee_id: 'me' }, error: null }];
+    const saved = await takeTask('t1', 'me');
+    expect(calls[0].ops[0]).toEqual(['update', [{ assignee_id: 'me' }]]);
+    expect(calls[0].ops[1]).toEqual(['eq', ['id', 't1']]);
+    expect(saved.assignee_id).toBe('me');
+  });
+
+  it('take_task_of_zero_rows_is_not_found', async () => {
+    replies.tasks = [{ data: [], error: null }];
+    const err = await takeTask('t1', 'me').catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(err.code).toBe('not_found');
+  });
+
+  it('set_do_on_sends_only_do_on_and_null_clears', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1' }, error: null }];
+    await setDoOn('t1', '2026-12-10');
+    expect(calls[0].ops[0]).toEqual(['update', [{ do_on: '2026-12-10' }]]);
+    calls.length = 0;
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1' }, error: null }];
+    await setDoOn('t1', null);
+    expect(calls[0].ops[0]).toEqual(['update', [{ do_on: null }]]);
   });
 
   it('move_task_writes_status_and_position_only', async () => {

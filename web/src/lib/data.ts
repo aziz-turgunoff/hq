@@ -71,7 +71,7 @@
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { tashkentDay } from '../../../shared/rank';
-import type { Currency, Goal, MemberRole, MoneyEntry, Person, Project, Stage, Task, TaskComment, TaskStatus, Uuid } from '../../../shared/types';
+import type { Currency, DateString, Goal, MemberRole, MoneyEntry, Person, Project, Stage, Task, TaskComment, TaskStatus, Uuid } from '../../../shared/types';
 import { backfillPlan, changedMoneyFields, moneyFromRow, validDate, type MoneyFields } from './money';
 import { changedPersonFields, normalizeUsername, usernameError, type PersonFields, type PersonPatch } from './people';
 import type { TaskPatch } from './tasks';
@@ -304,7 +304,8 @@ export type TaskInput = Pick<
   | 'money_flag'
   | 'waiting_flag'
   | 'position'
->;
+> &
+  Partial<Pick<Task, 'do_on' | 'repeat_rule'>>;
 
 /** Every key is optional and narrows the result (AND). No keys: everything the caller can see. */
 export interface TaskQuery {
@@ -324,6 +325,8 @@ function cleanTask<T extends TaskPatch>(p: T): T {
   if (out.title !== undefined) out.title = out.title.trim();
   if (out.notes !== undefined) out.notes = out.notes?.trim() || null;
   if (out.due_date !== undefined) out.due_date = out.due_date || null;
+  if (out.do_on !== undefined) out.do_on = out.do_on || null;
+  if (out.repeat_rule !== undefined) out.repeat_rule = out.repeat_rule || null;
   return out;
 }
 
@@ -373,6 +376,16 @@ export async function updateTask(id: Uuid, patch: TaskPatch): Promise<Task> {
   const saved = await getTask(id);
   if (!saved) fail(null, 'task updated but not visible', 'not_found');
   return saved;
+}
+
+/** Assign a task to me (the Today board's "take it"). 0 rows: gone or not allowed -> 'not_found'. */
+export async function takeTask(id: Uuid, meId: Uuid): Promise<Task> {
+  return updateTask(id, { assignee_id: meId });
+}
+
+/** The day I plan to do a task (null clears it). Only do_on is written. */
+export async function setDoOn(id: Uuid, day: DateString | null): Promise<Task> {
+  return updateTask(id, { do_on: day });
 }
 
 /** Status column and order (and, from the sheet, project). Nothing else is written. */

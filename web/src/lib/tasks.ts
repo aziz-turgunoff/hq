@@ -23,6 +23,8 @@ export type TaskField =
   | 'assignee_id'
   | 'visibility'
   | 'due_date'
+  | 'do_on'
+  | 'repeat_rule'
   | 'money_flag'
   | 'waiting_flag'
   | 'position';
@@ -36,13 +38,15 @@ const ALL_FIELDS: readonly TaskField[] = [
   'assignee_id',
   'visibility',
   'due_date',
+  'do_on',
+  'repeat_rule',
   'money_flag',
   'waiting_flag',
   'position',
 ];
 
-/** What an assignee who is not owner/cofounder may change: tasks_guard's free columns. */
-export const FRIEND_FIELDS = ['status', 'notes', 'position'] as const satisfies readonly TaskField[];
+/** What an assignee who is not owner/cofounder may change: tasks_guard's free columns (+ do_on on their own task). */
+export const FRIEND_FIELDS = ['status', 'notes', 'position', 'do_on'] as const satisfies readonly TaskField[];
 
 export interface Viewer {
   id: Uuid;
@@ -59,6 +63,12 @@ export interface TaskAccess {
   canComment: boolean;
 }
 
+/** do_on is the assignee's own plan; the owner also plans his personal tasks. Nobody sets it on someone else's task. */
+export function canSetDoOn(task: Pick<Task, 'project_id' | 'assignee_id'>, viewer: Viewer | null): boolean {
+  if (!viewer) return false;
+  return task.assignee_id === viewer.id || (task.project_id === null && viewer.is_owner);
+}
+
 const NONE: TaskAccess = { editAll: false, fields: new Set(), canDelete: false, canComment: false };
 
 export function isCofounderOf(members: readonly MemberRef[], personId: Uuid): boolean {
@@ -73,7 +83,11 @@ export function taskAccess(
 ): TaskAccess {
   if (!viewer) return NONE;
   const full = viewer.is_owner || (task.project_id !== null && isCofounderOf(members, viewer.id));
-  if (full) return { editAll: true, fields: new Set(ALL_FIELDS), canDelete: true, canComment: true };
+  if (full) {
+    const fields = new Set(ALL_FIELDS);
+    if (!canSetDoOn(task, viewer)) fields.delete('do_on');
+    return { editAll: true, fields, canDelete: true, canComment: true };
+  }
   if (task.project_id !== null && task.assignee_id === viewer.id) {
     return { editAll: false, fields: new Set(FRIEND_FIELDS), canDelete: false, canComment: true };
   }
@@ -106,6 +120,10 @@ export interface TaskFormValues {
   assignee_id: Uuid | null;
   visibility: Visibility;
   due_date: string;
+  /** Day the assignee plans to do it, '' when none. */
+  do_on: string;
+  /** Stored repeat rule text (formatRepeat), '' when it does not repeat. */
+  repeat_rule: string;
   area: Area;
   status: TaskStatus;
   money_flag: boolean;
@@ -120,6 +138,8 @@ export function formOf(t: Task): TaskFormValues {
     assignee_id: t.assignee_id,
     visibility: t.visibility,
     due_date: t.due_date ?? '',
+    do_on: t.do_on ?? '',
+    repeat_rule: t.repeat_rule ?? '',
     area: t.area,
     status: t.status,
     money_flag: t.money_flag,
@@ -138,6 +158,8 @@ export function taskChanges(initial: TaskFormValues, draft: TaskFormValues): Tas
   if (draft.assignee_id !== initial.assignee_id) out.assignee_id = draft.assignee_id;
   if (draft.visibility !== initial.visibility) out.visibility = draft.visibility;
   if (opt(draft.due_date) !== opt(initial.due_date)) out.due_date = opt(draft.due_date);
+  if (opt(draft.do_on) !== opt(initial.do_on)) out.do_on = opt(draft.do_on);
+  if (opt(draft.repeat_rule) !== opt(initial.repeat_rule)) out.repeat_rule = opt(draft.repeat_rule);
   if (draft.area !== initial.area) out.area = draft.area;
   if (draft.status !== initial.status) out.status = draft.status;
   if (draft.money_flag !== initial.money_flag) out.money_flag = draft.money_flag;

@@ -4,12 +4,14 @@
 // who holds the task changes only its status and notes; everything else is shown read-only.
 import { useEffect, useState, type FormEvent } from 'react';
 import { AREAS, TASK_STATUSES, type Area, type Task, type TaskStatus, type Uuid, type Visibility } from '../../../shared/types';
-import { t } from '../i18n';
+import { t, useLang } from '../i18n';
+import { parseRepeat, repeatLabel } from '../lib/repeat';
 import { DataError, type BoardProject, type MemberRef, type PersonBasic } from '../lib/data';
-import { formOf, showVisibility, taskChanges, type TaskAccess, type TaskFormValues, type TaskPatch } from '../lib/tasks';
+import { canSetDoOn, formOf, showVisibility, taskChanges, type TaskAccess, type TaskFormValues, type TaskPatch } from '../lib/tasks';
 import { areaLabel, shortDay, statusColor, statusLabel } from '../lib/taskLabels';
 import { Button, Chip, ListGroup, ListRow, SegmentedControl, Select, Sheet, Tag, TextArea, TextField } from '../ui';
 import { Comments } from './Comments';
+import { RepeatField } from './RepeatField';
 
 const NONE = '';
 
@@ -47,6 +49,8 @@ function blank(d: TaskSheetProps['defaults'], meId: Uuid): TaskFormValues {
     assignee_id: d.project_id === null ? meId : null,
     visibility: 'task',
     due_date: '',
+    do_on: '',
+    repeat_rule: '',
     area: 'other',
     status: d.status,
     money_flag: false,
@@ -74,6 +78,9 @@ export function TaskSheet(props: TaskSheetProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [titleError, setTitleError] = useState(false);
+  // False while the repeat control holds an incomplete rule (weekly without a day, day out of range).
+  const [repeatValid, setRepeatValid] = useState(true);
+  const { lang } = useLang();
 
   useEffect(() => {
     if (!open) return;
@@ -83,6 +90,7 @@ export function TaskSheet(props: TaskSheetProps) {
     setSaving(false);
     setError(null);
     setTitleError(false);
+    setRepeatValid(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, task?.id]);
 
@@ -97,9 +105,17 @@ export function TaskSheet(props: TaskSheetProps) {
     if (k === 'title' && String(v).trim()) setTitleError(false);
   };
 
+  const can = (f: Parameters<TaskAccess['fields']['has']>[0]) => access.fields.has(f);
+  // Shown while the viewer could plan this task: it is (or would be) assigned to him, or it is his personal one.
+  const showDoOn = (isNew ? access.editAll : can('do_on')) && canSetDoOn({ project_id: draft.project_id, assignee_id: draft.assignee_id }, { id: meId, is_owner: isOwner });
+
   async function submit(e?: FormEvent) {
     e?.preventDefault();
     if (saving) return;
+    if (!repeatValid) {
+      setError(t('repeat.invalid'));
+      return;
+    }
     if (access.editAll && !draft.title.trim()) {
       setTitleError(true);
       return;
@@ -107,7 +123,9 @@ export function TaskSheet(props: TaskSheetProps) {
     setSaving(true);
     setError(null);
     try {
-      await onSave(draft, taskChanges(initial, draft));
+      // Hidden do_on (reassigned away from me, moved) stays as it was; the database clears it itself.
+      const sent = showDoOn ? draft : { ...draft, do_on: initial.do_on };
+      await onSave(sent, taskChanges(initial, sent));
     } catch (err) {
       setError(err instanceof DataError && err.code === 'not_found' ? t('task.gone') : t('task.saveFailed'));
     } finally {
@@ -115,12 +133,16 @@ export function TaskSheet(props: TaskSheetProps) {
     }
   }
 
-  const can = (f: Parameters<TaskAccess['fields']['has']>[0]) => access.fields.has(f);
   const editable = access.fields.size > 0;
   const targetMembers = draft.project_id === task?.project_id ? members : (projects.find((p) => p.id === draft.project_id)?.members ?? []);
   const showVis = can('visibility') && showVisibility(draft.project_id, draft.assignee_id, targetMembers, ownerId);
   const nameOf = (id: Uuid | null) => (id ? (names.get(id) ?? t('comments.someone')) : t('task.nobody'));
   const projectLabel = draft.project_id === null ? t('task.personal') : (projects.find((p) => p.id === draft.project_id)?.name ?? projectName ?? '');
+
+  const repeatText = (s: string) => {
+    const r = parseRepeat(s);
+    return r ? repeatLabel(r, lang) : s;
+  };
 
   const statusControl = (
     <SegmentedControl<TaskStatus>
@@ -134,7 +156,7 @@ export function TaskSheet(props: TaskSheetProps) {
   );
 
   const footer = editable ? (
-    <Button size="lg" block loading={saving} onClick={() => void submit()}>
+    <Button size="lg" block loading={saving} disabled={!repeatValid} onClick={() => void submit()}>
       {isNew ? t('task.create') : t('task.save')}
     </Button>
   ) : undefined;
@@ -220,6 +242,7 @@ export function TaskSheet(props: TaskSheetProps) {
               </div>
             )}
             <TextField label={t('task.due')} type="date" value={draft.due_date} onChange={(e) => set('due_date', e.target.value)} />
+            <RepeatField key={`${open}-${task?.id ?? 'new'}`} value={draft.repeat_rule} onChange={(rule, valid) => { set('repeat_rule', rule); setRepeatValid(valid); }} />
             <div className="field">
               <span className="field-label">{t('task.area')}</span>
               <div className="task-areas" role="group" aria-label={t('task.area')}>
@@ -240,10 +263,16 @@ export function TaskSheet(props: TaskSheetProps) {
             <ListRow title={t('task.project')} detail={projectLabel || t('project.empty')} />
             <ListRow title={t('task.assignee')} detail={nameOf(draft.assignee_id)} />
             <ListRow title={t('task.due')} detail={draft.due_date ? shortDay(draft.due_date) : t('project.empty')} />
+            {draft.do_on && <ListRow title={t('task.doOn')} detail={shortDay(draft.do_on)} />}
+            {draft.repeat_rule && <ListRow title={t('repeat.title')} detail={repeatText(draft.repeat_rule)} />}
             <ListRow title={t('task.area')} detail={areaLabel(draft.area)} />
             {draft.money_flag && <ListRow title={t('task.flagMoney')} detail="✓" />}
             {draft.waiting_flag && <ListRow title={t('task.flagWaiting')} detail="✓" />}
           </ListGroup>
+        )}
+
+        {showDoOn && (
+          <TextField label={t('task.doOn')} hint={t('task.doOnHint')} type="date" value={draft.do_on} onChange={(e) => set('do_on', e.target.value)} />
         )}
 
         {!access.editAll && <p className="project-note">{editable ? t('task.friendNote') : t('task.readOnly')}</p>}
