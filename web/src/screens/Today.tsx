@@ -20,6 +20,7 @@ import { haptic } from '../lib/telegram';
 import { waitingWho } from '../lib/today';
 import { Button, EmptyState, PageShell, Skeleton, useIsDesktop } from '../ui';
 import { LATER, NONE, TODAY, addDays, colKeys, colName, colSub, placeOf, type ColKey } from './today/columns';
+import { createSerialGate } from './today/serialGate';
 import { useBoard } from './today/useBoard';
 
 /** "Monday, 7 December" in Tashkent time, in the UI language. */
@@ -73,8 +74,10 @@ export default function Today() {
   // Alt+Arrow moves a card to another column, so React mounts it under a new parent and focus drops
   // to the body. While a keyboard move is pending, put focus back on that task's card after every
   // render (the optimistic move and the refetch each re-render), and once more when the move settles.
+  // One keyboard move per task at a time: a press while that task's move is in flight is ignored.
   const pendingFocus = useRef<string | null>(null);
   const moveSeq = useRef(0);
+  const [keyMoves] = useState(createSerialGate);
   const focusCard = (id: string) => {
     const el = document.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(id)}"]`);
     if (el && el !== document.activeElement) el.focus();
@@ -83,16 +86,18 @@ export default function Today() {
     if (pendingFocus.current) focusCard(pendingFocus.current);
   });
   async function moveByKey(task: Task, dir: -1 | 1) {
-    const seq = ++moveSeq.current;
-    pendingFocus.current = task.id;
-    try {
-      await b.moveByKey(task, dir);
-    } finally {
-      requestAnimationFrame(() => {
-        focusCard(task.id);
-        if (moveSeq.current === seq) pendingFocus.current = null;
-      });
-    }
+    await keyMoves.run(task.id, async () => {
+      const seq = ++moveSeq.current;
+      pendingFocus.current = task.id;
+      try {
+        await b.moveByKey(task, dir);
+      } finally {
+        requestAnimationFrame(() => {
+          focusCard(task.id);
+          if (moveSeq.current === seq) pendingFocus.current = null;
+        });
+      }
+    });
   }
 
   const { board, data, today } = b;
