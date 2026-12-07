@@ -49,7 +49,10 @@ The response also has `day`, today's Tashkent date. There is no `limit` any more
 
 - `do_on` (`YYYY-MM-DD`, or `null` to clear) is the day Azizbek plans to do a task. It is rejected unless the
   task (after the change) is assigned to Azizbek, or is personal with no other assignee. A task moved or
-  reassigned between personal and project loses its `do_on` in the database.
+  reassigned between personal and project loses its `do_on` in the database. When a call changes the
+  assignee or project and also gives a `do_on` that passes the rule, the connector writes the change first
+  and then `do_on` alone, so the requested day is kept. `hq_upsert_task` returns the row after both writes;
+  `hq_move_task` returns `{ id, status, position, do_on }` with the saved `do_on`.
 - `repeat_rule` is one of `daily`, `weekly:1,4` (ISO weekdays, 1 = Mon .. 7 = Sun), `monthly:N` (N 1..31),
   `every:N` (N 1..999 days), or `null` to stop repeating. Anything else is an error listing these forms. The
   connector sends the canonical form (`weekly:4,1,4` is stored as `weekly:1,4`). A repeating task with no due date

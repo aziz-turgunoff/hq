@@ -49,7 +49,13 @@ function fakeDb(tables: Record<string, Row[]>) {
           return { data: null, error: null };
         }
         if (op === 'update') {
-          hit.forEach((r) => Object.assign(r, values));
+          // simulates hq_tasks_plan_before (005): do_on cleared when assignee/project actually change
+          const v = values as Row;
+          hit.forEach((r) => {
+            const moved = ('assignee_id' in v && v.assignee_id !== r.assignee_id) || ('project_id' in v && v.project_id !== r.project_id);
+            Object.assign(r, v);
+            if (moved && !('do_on' in v)) r.do_on = null;
+          });
           return { data: hit.map((r) => ({ id: r.id })), error: null };
         }
         if (op === 'delete') {
@@ -244,6 +250,59 @@ describe('do_on and repeat_rule', () => {
   it('do_on is judged on the task after the change (reassign in the same call)', async () => {
     const { t, ctx } = existing({ project_id: PROJ_PAYING, assignee_id: OWNER });
     await expect(upsertTask(ctx, { id: t.id as string, assignee_id: SARDOR, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
+  });
+});
+
+describe('do_on survives the DB plan trigger (R-v2-11)', () => {
+  const setup = (over: Row) => {
+    const t = task(over);
+    return { t, ...ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [t] }) };
+  };
+  const writes = (calls: { op: string; values?: unknown }[]) => calls.filter((c) => c.op === 'update').map((c) => c.values);
+
+  it('move with a project change keeps the requested do_on', async () => {
+    const { t, ctx, tables, calls } = setup({ project_id: null, assignee_id: OWNER });
+    const r = await moveTask(ctx, { id: t.id as string, status: 'doing', project_id: PROJ_PAYING, do_on: '2026-12-10' });
+    expect(r.do_on).toBe('2026-12-10');
+    expect(tables.tasks[0].do_on).toBe('2026-12-10');
+    expect(writes(calls).at(-1)).toEqual({ do_on: '2026-12-10' });
+  });
+
+  it('move to personal with do_on keeps it', async () => {
+    const { t, ctx, tables } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    const r = await moveTask(ctx, { id: t.id as string, status: 'doing', project_id: null, do_on: '2026-12-10' });
+    expect(r.do_on).toBe('2026-12-10');
+    expect(tables.tasks[0].do_on).toBe('2026-12-10');
+  });
+
+  it('move without a project change reports do_on in one write', async () => {
+    const { t, ctx, calls } = setup({ project_id: PROJ_PAYING, assignee_id: OWNER });
+    const r = await moveTask(ctx, { id: t.id as string, status: 'doing', do_on: '2026-12-11' });
+    expect(r.do_on).toBe('2026-12-11');
+    expect(writes(calls)).toHaveLength(1);
+  });
+
+  it('upsert that reassigns to the owner keeps do_on, second write is only do_on', async () => {
+    const { t, ctx, tables, calls } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    const r = (await upsertTask(ctx, { id: t.id as string, assignee_id: OWNER, do_on: '2026-12-10' })) as Row;
+    expect(r.do_on).toBe('2026-12-10');
+    expect(tables.tasks[0].do_on).toBe('2026-12-10');
+    const w = writes(calls);
+    expect(w).toHaveLength(2);
+    expect(w[1]).toEqual({ do_on: '2026-12-10' });
+    expect(w[0]).not.toHaveProperty('do_on');
+  });
+
+  it('upsert to personal with do_on keeps it', async () => {
+    const { t, ctx } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    const r = (await upsertTask(ctx, { id: t.id as string, project_id: null, do_on: '2026-12-10' })) as Row;
+    expect(r.do_on).toBe('2026-12-10');
+  });
+
+  it('a rejected do_on writes nothing', async () => {
+    const { t, ctx, calls } = setup({ project_id: PROJ_PAYING, assignee_id: OWNER });
+    await expect(upsertTask(ctx, { id: t.id as string, assignee_id: SARDOR, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
+    expect(writes(calls)).toHaveLength(0);
   });
 });
 

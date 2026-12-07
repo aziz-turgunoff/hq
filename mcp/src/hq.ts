@@ -391,7 +391,12 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
   if (inId !== undefined) {
     const id = requireId(inId, 'update task');
     if (Object.keys(body).length === 0) fail(null, 'update task: nothing to change', 'empty');
-    await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'update task');
+    // The DB trigger clears do_on whenever assignee_id or project_id changes, so an explicit do_on
+    // goes in a second write after the transition (R-v2-11).
+    const later = typeof body.do_on === 'string' && ('assignee_id' in body || 'project_id' in body) ? (body.do_on as string) : null;
+    if (later !== null) delete body.do_on;
+    if (Object.keys(body).length > 0) await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'update task');
+    if (later !== null) await touched(ctx.db.from('tasks').update({ do_on: later }).eq('id', id).select('id'), 'update task do_on');
     return oneRow<Task>(ctx, 'tasks', id, 'read task');
   }
   if (!body.title) fail(null, 'create task: title is required', 'bad_input');
@@ -424,9 +429,13 @@ export async function moveTask(
       owner,
     );
   }
-  if (input.do_on !== undefined) body.do_on = input.do_on;
+  // The DB trigger clears do_on when the project (hence assignee) changes: write it after (R-v2-11).
+  const later = typeof input.do_on === 'string' && 'project_id' in body ? input.do_on : null;
+  if (input.do_on !== undefined && later === null) body.do_on = input.do_on;
   await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'move task');
-  return { id, status: input.status, position };
+  if (later !== null) await touched(ctx.db.from('tasks').update({ do_on: later }).eq('id', id).select('id'), 'move task do_on');
+  const row = await oneRow<Task>(ctx, 'tasks', id, 'read task');
+  return { id, status: input.status, position, do_on: row.do_on ?? null };
 }
 
 /** Permanent. Comments cascade. The activity log keeps the deleted task row. */
@@ -596,7 +605,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'hq_upsert_task',
-    description: 'Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. Never deletes.',
+    description: 'Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. The database clears do_on when assignee_id or project_id changes, so a do_on given with such a change is written in a second step after it; the returned row shows the saved do_on. Never deletes.',
     schema: {
       id: uid('task').optional().describe('omit to create'),
       project_id: uid('project').nullable().optional().describe('null = personal task'),
@@ -619,7 +628,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'hq_move_task',
     description:
-      'Move a task to a status column (and optionally another project, and set or clear its do_on day). Without position it goes to the end of that column. Moving between personal and project clears do_on in the database.',
+      'Move a task to a status column (and optionally another project, and set or clear its do_on day). Without position it goes to the end of that column. The database clears do_on when the project or assignee changes, so a do_on given together with such a move is written in a second step after it; the result returns the do_on that was saved.',
     schema: { id: uid('task'), status: z.enum(TASK_STATUSES), position: z.number().optional(), project_id: uid('project').nullable().optional(), do_on: day.nullable().optional().describe('YYYY-MM-DD or null') },
     readOnly: false,
     run: moveTask,
