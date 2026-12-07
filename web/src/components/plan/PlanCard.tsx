@@ -121,6 +121,7 @@ export function PlanCard({ canDrag, onOpen, onTake, onMoveKey, suppressClick, ..
         ref={setNodeRef}
         className={className}
         data-id={task.id}
+        data-task-id={task.id}
         data-draggable="false"
         role="group"
         aria-label={task.title}
@@ -139,6 +140,7 @@ export function PlanCard({ canDrag, onOpen, onTake, onMoveKey, suppressClick, ..
       ref={setNodeRef}
       className={className}
       data-id={task.id}
+      data-task-id={task.id}
       data-draggable={canDrag ? 'true' : 'false'}
       {...dragAttributes}
       {...(canDrag ? listeners : {})}

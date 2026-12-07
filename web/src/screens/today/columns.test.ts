@@ -3,7 +3,7 @@ import type { Task } from '../../../../shared/types';
 import { getLang, setLang } from '../../i18n';
 import type { Language } from '../../../../shared/types';
 import { planBoard } from '../../lib/plan';
-import { LATER, NONE, TODAY, cardDueChip, colKeys, colName, colSub, dayOf, dropKeepsPlace, dueChip, neighbourDay, placeOf } from './columns';
+import { LATER, NONE, TODAY, cardDueChip, colKeys, colName, colSub, dayOf, dropKeepsPlace, dueChip, neighbourDay, nextMenuIndex, placeOf } from './columns';
 
 // Mon 7 Dec 2026, 10:00 in Tashkent.
 const NOW = new Date('2026-12-07T05:00:00Z');
@@ -148,5 +148,20 @@ describe('board columns', () => {
     expect(neighbourDay(keys, LATER, -1)).toBeNull();
     expect(neighbourDay(keys, NONE, 1)).toBeNull();
     expect(neighbourDay(keys, null, 1)).toBeNull();
+  });
+
+  it('next_menu_index_steps_and_wraps', () => {
+    expect(nextMenuIndex(0, 4, 'ArrowDown')).toBe(1);
+    expect(nextMenuIndex(3, 4, 'ArrowDown')).toBe(0);
+    expect(nextMenuIndex(2, 4, 'ArrowUp')).toBe(1);
+    expect(nextMenuIndex(0, 4, 'ArrowUp')).toBe(3);
+    expect(nextMenuIndex(0, 1, 'ArrowDown')).toBe(0);
+  });
+
+  it('next_menu_index_home_end_and_empty', () => {
+    expect(nextMenuIndex(2, 4, 'Home')).toBe(0);
+    expect(nextMenuIndex(1, 4, 'End')).toBe(3);
+    expect(nextMenuIndex(0, 0, 'ArrowDown')).toBe(0);
+    expect(nextMenuIndex(0, 0, 'End')).toBe(0);
   });
 });

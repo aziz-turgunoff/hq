@@ -45,6 +45,18 @@ export function neighbourDay(keys: ColKey[], from: ColKey | null, dir: -1 | 1): 
   return days[i + dir] ?? null;
 }
 
+/**
+ * Roving-focus arithmetic for a menu of `count` items: ArrowDown / ArrowUp step with wrap-around,
+ * Home and End jump to the ends. Returns the new index (0 for an empty menu).
+ */
+export function nextMenuIndex(current: number, count: number, key: 'ArrowDown' | 'ArrowUp' | 'Home' | 'End'): number {
+  if (count <= 0) return 0;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  const step = key === 'ArrowDown' ? 1 : -1;
+  return (((current + step) % count) + count) % count;
+}
+
 /** Where task `id` is shown, or null when it is not on the board. */
 export function placeOf(board: PlanBoard, id: string): Placement | null {
   for (const section of ['top', 'also', 'unassigned', 'waiting'] as const) {

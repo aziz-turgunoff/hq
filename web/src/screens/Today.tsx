@@ -4,7 +4,7 @@
 // with long-press "Move to…". Dragging a card sets only its "do on" day. The month goal is a slim
 // line above the board (owner only). Data, load guards and writes: today/useBoard.ts.
 import { DndContext, DragOverlay, pointerWithin, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Task } from '../../../shared/types';
 import { DayColumn, PlanSection } from '../components/plan/DayColumn';
 import { DayStrip } from '../components/plan/DayStrip';
@@ -70,6 +70,31 @@ export default function Today() {
   const droppedAt = useRef(0);
   const suppressClick = () => Date.now() - droppedAt.current < 350;
 
+  // Alt+Arrow moves a card to another column, so React mounts it under a new parent and focus drops
+  // to the body. While a keyboard move is pending, put focus back on that task's card after every
+  // render (the optimistic move and the refetch each re-render), and once more when the move settles.
+  const pendingFocus = useRef<string | null>(null);
+  const moveSeq = useRef(0);
+  const focusCard = (id: string) => {
+    const el = document.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(id)}"]`);
+    if (el && el !== document.activeElement) el.focus();
+  };
+  useEffect(() => {
+    if (pendingFocus.current) focusCard(pendingFocus.current);
+  });
+  async function moveByKey(task: Task, dir: -1 | 1) {
+    const seq = ++moveSeq.current;
+    pendingFocus.current = task.id;
+    try {
+      await b.moveByKey(task, dir);
+    } finally {
+      requestAnimationFrame(() => {
+        focusCard(task.id);
+        if (moveSeq.current === seq) pendingFocus.current = null;
+      });
+    }
+  }
+
   const { board, data, today } = b;
   const keys = board ? colKeys(board) : [];
   const nameOf = (k: ColKey) => (today ? colName(k, today) : '');
@@ -110,7 +135,7 @@ export default function Today() {
         canDrag={canDrag}
         onOpen={(x) => b.openTask(x.id)}
         onTake={kind === 'unassigned' ? (x) => void b.take(x) : undefined}
-        onMoveKey={canDrag ? (dir) => void b.moveByKey(task, dir) : undefined}
+        onMoveKey={canDrag ? (dir) => void moveByKey(task, dir) : undefined}
         suppressClick={suppressClick}
       />
     );
