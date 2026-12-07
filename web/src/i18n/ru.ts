@@ -381,6 +381,8 @@ export const ru: Record<keyof typeof en, string> = {
   'search.projects': 'Проекты',
   'search.tasks': 'Задачи',
   'search.people': 'Люди',
+  'search.discardTitle': 'Отменить изменения?',
+  'search.discardConfirm': 'Отменить',
   'search.keys': '↑↓ выбор · Enter открыть · Esc закрыть',
 
   'lang.ru': 'Русский',

@@ -379,6 +379,8 @@ export const en = {
   'search.projects': 'Projects',
   'search.tasks': 'Tasks',
   'search.people': 'People',
+  'search.discardTitle': 'Discard changes?',
+  'search.discardConfirm': 'Discard',
   'search.keys': '↑↓ move · Enter open · Esc close',
 
   'lang.ru': 'Русский',

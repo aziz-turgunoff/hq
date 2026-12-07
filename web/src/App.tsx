@@ -6,6 +6,8 @@ import { configError } from './lib/supabase';
 import { Avatar, HeaderExtraContext, Icon, IconButton, Logo, useToast, type IconName } from './ui';
 import { SearchPalette } from './components/SearchPalette';
 import { isSearchShortcut, shortcutLabel } from './lib/search';
+import { closeGuardedSheet, searchShortcutAction } from './lib/sheetGuard';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import Login from './screens/Login';
 import Today from './screens/Today';
 import Board from './screens/Board';
@@ -54,6 +56,7 @@ function Shell() {
   const route = useRoute();
   const toast = useToast();
   const [searchOpen, setSearchOpen] = useState(false);
+  const [discardOpen, setDiscardOpen] = useState(false);
 
   // Ctrl+K / Cmd+K opens the search palette from anywhere, also while typing in a field.
   // Opening is idempotent: a second press while it is open changes nothing.
@@ -61,6 +64,13 @@ function Shell() {
     const onKey = (e: KeyboardEvent) => {
       if (!isSearchShortcut(e)) return;
       e.preventDefault();
+      // An open task sheet closes first; with unsaved edits, ask before dropping them.
+      const action = searchShortcutAction();
+      if (action === 'confirm') {
+        setDiscardOpen(true);
+        return;
+      }
+      if (action === 'close-then-open') closeGuardedSheet();
       setSearchOpen(true);
     };
     window.addEventListener('keydown', onKey);
@@ -180,6 +190,18 @@ function Shell() {
             </button>
           ))}
         </nav>
+        <ConfirmDialog
+          open={discardOpen}
+          title={t('search.discardTitle')}
+          message=""
+          confirmLabel={t('search.discardConfirm')}
+          onConfirm={() => {
+            setDiscardOpen(false);
+            closeGuardedSheet();
+            setSearchOpen(true);
+          }}
+          onCancel={() => setDiscardOpen(false)}
+        />
         <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} isOwner={isOwner} />
       </div>
     </HeaderExtraContext.Provider>

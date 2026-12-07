@@ -2,7 +2,8 @@
 // the assignee would not see the board anyway), due date, area, status, the two ranking flags,
 // and the comment thread. What is editable mirrors RLS and tasks_guard (lib/tasks.ts): a friend
 // who holds the task changes only its status and notes; everything else is shown read-only.
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { registerSheetGuard } from '../lib/sheetGuard';
 import { AREAS, TASK_STATUSES, type Area, type Task, type TaskStatus, type Uuid, type Visibility } from '../../../shared/types';
 import { t, useLang } from '../i18n';
 import { parseRepeat, repeatLabel } from '../lib/repeat';
@@ -97,8 +98,20 @@ export function TaskSheet(props: TaskSheetProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, task?.id]);
 
+  // While open, let Ctrl+K ask whether there are unsaved edits. The ref keeps the guard current
+  // with the latest draft without re-registering on every keystroke.
+  const guardRef = useRef({ draft, initial, onClose });
+  guardRef.current = { draft, initial, onClose };
+  useEffect(() => {
+    if (!open) return;
+    return registerSheetGuard({
+      isDirty: () => JSON.stringify(guardRef.current.draft) !== JSON.stringify(guardRef.current.initial),
+      close: () => guardRef.current.onClose(),
+    });
+  }, [open]);
+
   const isNew = task === null;
-  const set = <K extends keyof TaskFormValues>(k: K, v: TaskFormValues[K]) => {
+  const set =<K extends keyof TaskFormValues>(k: K, v: TaskFormValues[K]) => {
     setDraft((d) => {
       const next = { ...d, [k]: v };
       // Personal tasks are the owner's own; moving into a project leaves the assignee as it was.
