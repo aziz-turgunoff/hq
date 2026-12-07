@@ -334,6 +334,7 @@ export const en = {
   'repeat.invalid': 'The repeat rule is incomplete.',
   'task.doOn': 'Do on',
   'task.doOnHint': 'The day you plan to work on it. Shows on that day in Today.',
+  'task.doOnMoved': 'Moving or reassigning the task clears this day. Set it again after saving.',
 
   'plan.board': 'Plan by day',
   'plan.strip': 'Days',

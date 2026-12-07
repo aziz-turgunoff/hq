@@ -69,6 +69,26 @@ export function canSetDoOn(task: Pick<Task, 'project_id' | 'assignee_id'>, viewe
   return task.assignee_id === viewer.id || (task.project_id === null && viewer.is_owner);
 }
 
+/**
+ * The task sheet's "Do on" field (spec §5.1, §6.1): 'edit' when the viewer may plan the task as the
+ * draft stands; 'moved' when he could, but the draft changes the saved project or assignee (the
+ * database clears do_on on that change, 005, so the field hides and nothing is sent); 'hidden'
+ * otherwise. Nobody else is shown the value at all, not even read-only: it is the assignee's plan.
+ */
+export function doOnField(input: {
+  isNew: boolean;
+  access: TaskAccess;
+  saved: Pick<Task, 'project_id' | 'assignee_id'>;
+  draft: Pick<Task, 'project_id' | 'assignee_id'>;
+  viewer: Viewer | null;
+}): 'edit' | 'moved' | 'hidden' {
+  const { isNew, access, saved, draft, viewer } = input;
+  const may = (isNew ? access.editAll : access.fields.has('do_on')) && canSetDoOn(draft, viewer);
+  if (!may) return 'hidden';
+  if (!isNew && (draft.project_id !== saved.project_id || draft.assignee_id !== saved.assignee_id)) return 'moved';
+  return 'edit';
+}
+
 const NONE: TaskAccess = { editAll: false, fields: new Set(), canDelete: false, canComment: false };
 
 export function isCofounderOf(members: readonly MemberRef[], personId: Uuid): boolean {

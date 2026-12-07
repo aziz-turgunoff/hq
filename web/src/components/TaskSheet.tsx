@@ -7,7 +7,7 @@ import { AREAS, TASK_STATUSES, type Area, type Task, type TaskStatus, type Uuid,
 import { t, useLang } from '../i18n';
 import { parseRepeat, repeatLabel } from '../lib/repeat';
 import { DataError, type BoardProject, type MemberRef, type PersonBasic } from '../lib/data';
-import { canSetDoOn, formOf, showVisibility, taskChanges, type TaskAccess, type TaskFormValues, type TaskPatch } from '../lib/tasks';
+import { doOnField, formOf, showVisibility, taskChanges, type TaskAccess, type TaskFormValues, type TaskPatch } from '../lib/tasks';
 import { areaLabel, shortDay, statusColor, statusLabel } from '../lib/taskLabels';
 import { Button, Chip, ListGroup, ListRow, SegmentedControl, Select, Sheet, Tag, TextArea, TextField } from '../ui';
 import { Comments } from './Comments';
@@ -109,8 +109,10 @@ export function TaskSheet(props: TaskSheetProps) {
   };
 
   const can = (f: Parameters<TaskAccess['fields']['has']>[0]) => access.fields.has(f);
-  // Shown while the viewer could plan this task: it is (or would be) assigned to him, or it is his personal one.
-  const showDoOn = (isNew ? access.editAll : can('do_on')) && canSetDoOn({ project_id: draft.project_id, assignee_id: draft.assignee_id }, { id: meId, is_owner: isOwner });
+  // Only someone who may plan this task sees "Do on" (it is, or would be, his own or his personal
+  // one), and never while the draft moves or reassigns it: the database clears do_on on that save.
+  const doOn = doOnField({ isNew, access, saved: initial, draft, viewer: { id: meId, is_owner: isOwner } });
+  const showDoOn = doOn === 'edit';
 
   async function submit(e?: FormEvent) {
     e?.preventDefault();
@@ -126,7 +128,7 @@ export function TaskSheet(props: TaskSheetProps) {
     setSaving(true);
     setError(null);
     try {
-      // Hidden do_on (reassigned away from me, moved) stays as it was; the database clears it itself.
+      // A hidden do_on (moved, reassigned, not mine) is never sent; the database clears it on a move.
       const sent = showDoOn ? draft : { ...draft, do_on: initial.do_on };
       await onSave(sent, taskChanges(initial, sent));
     } catch (err) {
@@ -266,7 +268,6 @@ export function TaskSheet(props: TaskSheetProps) {
             <ListRow title={t('task.project')} detail={projectLabel || t('project.empty')} />
             <ListRow title={t('task.assignee')} detail={nameOf(draft.assignee_id)} />
             <ListRow title={t('task.due')} detail={draft.due_date ? shortDay(draft.due_date) : t('project.empty')} />
-            {!showDoOn && draft.do_on && <ListRow title={t('task.doOn')} detail={shortDay(draft.do_on)} />}
             {draft.repeat_rule && <ListRow title={t('repeat.title')} detail={repeatText(draft.repeat_rule)} />}
             <ListRow title={t('task.area')} detail={areaLabel(draft.area)} />
             {draft.money_flag && <ListRow title={t('task.flagMoney')} detail="✓" />}
@@ -276,6 +277,12 @@ export function TaskSheet(props: TaskSheetProps) {
 
         {showDoOn && (
           <TextField label={t('task.doOn')} hint={t('task.doOnHint')} type="date" value={draft.do_on} onChange={(e) => set('do_on', e.target.value)} />
+        )}
+        {doOn === 'moved' && (
+          <div className="field">
+            <span className="field-label">{t('task.doOn')}</span>
+            <p className="field-hint">{t('task.doOnMoved')}</p>
+          </div>
         )}
 
         {!access.editAll && <p className="project-note">{editable ? t('task.friendNote') : t('task.readOnly')}</p>}

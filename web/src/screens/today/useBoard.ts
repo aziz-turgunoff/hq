@@ -28,7 +28,7 @@ import { canSetDoOn, endPosition, groupByStatus, restrictPatch, taskAccess, type
 import { haptic } from '../../lib/telegram';
 import { monthStart } from '../../lib/today';
 import { useToast } from '../../ui';
-import { LATER, NONE, TODAY, colName, dayOf, placeOf, type ColKey } from './columns';
+import { LATER, NONE, TODAY, colName, dayOf, dropKeepsPlace, placeOf, type ColKey } from './columns';
 
 /** Tasks fetched per query: far above what one person holds, and a bound on the response. */
 const TASK_CAP = 500;
@@ -180,9 +180,10 @@ export function useBoard() {
   // ---- moving: drag, "Move to…", Later's date ----
   /**
    * Plans `task` for column `key` (spec §5.4): a day sets do_on, No date clears it, Later uses
-   * `pickedDay`. Only do_on is written. Afterwards (on the refetched board) a top-3 card dropped
-   * on Today or No date that is still ranked says so; a No-date drop that lands in a dated column
-   * by its due date names that column.
+   * `pickedDay`. Only do_on is written, and nothing at all when the card is dropped on the column it
+   * already sits in, Today included (dropKeepsPlace). Afterwards (on the refetched board) a top-3
+   * card dropped on Today or No date that is still ranked says so; a No-date drop that lands in a
+   * dated column by its due date names that column.
    */
   async function moveTo(task: Task, key: ColKey, pickedDay?: DateString) {
     const d = dataRef.current;
@@ -191,7 +192,7 @@ export function useBoard() {
     const todayDay = tashkentDay(d.now);
     const from = board ? placeOf(board, task.id) : null;
     const day = key === LATER ? pickedDay! : dayOf(key, todayDay);
-    const sameDay = key !== TODAY && key !== NONE && key !== LATER && from?.col === key;
+    const sameDay = dropKeepsPlace(from, key);
     let tasks = d.tasks;
     let now = d.now;
     if (task.do_on !== day && !sameDay) {

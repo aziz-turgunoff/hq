@@ -1,5 +1,6 @@
 // Pure helpers for the Today board's columns (spec §5.1–§5.3): column keys and names, where a task
-// sits on a PlanBoard, and the due chip text. Placement itself is lib/plan.ts. No React.
+// sits on a PlanBoard, whether a drop changes anything, and the due chip text. Placement itself is
+// lib/plan.ts. No React.
 import { tashkentDay } from '../../../../shared/rank';
 import type { DateString, Task } from '../../../../shared/types';
 import { getLang, t } from '../../i18n';
@@ -10,6 +11,8 @@ import { isOverdue } from '../../lib/today';
 /** 'today', a future day (YYYY-MM-DD, tomorrow .. today+6), 'later' or 'none'. */
 export type ColKey = string;
 export type TodaySection = 'top' | 'also' | 'unassigned' | 'waiting';
+/** How a card is drawn: the viewer's own (plannable), an unassigned project task, or one he waits on. */
+export type CardKind = 'mine' | 'unassigned' | 'waiting';
 export interface Placement {
   col: ColKey;
   /** The group inside the Today column; null elsewhere. */
@@ -39,6 +42,15 @@ export function placeOf(board: PlanBoard, id: string): Placement | null {
   if (board.later.some((i) => i.task.id === id)) return { col: LATER, section: null };
   if (board.none.some((i) => i.task.id === id)) return { col: NONE, section: null };
   return null;
+}
+
+/**
+ * A drop on the column the card already sits in (Today included) is a no-op: writing do_on again
+ * would bump updated_at, and rankToday breaks ties by the oldest update, so a top-3 card could drop
+ * out with no visible reason. No date and Later are judged by value (Later always picks a new date).
+ */
+export function dropKeepsPlace(from: Placement | null, key: ColKey): boolean {
+  return key !== NONE && key !== LATER && from?.col === key;
 }
 
 /** The do_on value a drop on `key` writes ('later' has no value of its own: it asks for a date). */
@@ -88,6 +100,14 @@ export interface DueChip {
   overdue: boolean;
   /** The task is planned for a day other than its due date ("due Fri"). */
   moved: boolean;
+}
+
+/**
+ * A card's due chip. do_on is the holder's own plan (spec §6.1): only the viewer's own cards read it;
+ * a waiting card (a friend holds it) or an unassigned one shows its plain due date, never "due Fri".
+ */
+export function cardDueChip(task: Pick<Task, 'due_date' | 'do_on'>, kind: CardKind, now: Date): DueChip | null {
+  return dueChip(kind === 'mine' ? task : { due_date: task.due_date, do_on: null }, now);
 }
 
 /** The due chip of a card; null without a due date. */

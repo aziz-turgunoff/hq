@@ -5,6 +5,7 @@ import {
   canCreateTask,
   canSetDoOn,
   canRemoveMember,
+  doOnField,
   dueState,
   endPosition,
   groupByStatus,
@@ -145,6 +146,40 @@ describe('do_on access', () => {
   });
   it('nobody_signed_in_cannot_plan', () => {
     expect(canSetDoOn(task(), null)).toBe(false);
+  });
+  it('do_on_field_only_for_who_may_plan_and_never_read_only', () => {
+    const f = (t: Task, viewer: typeof OWNER, mem = [] as typeof members, draft: Partial<Task> = {}) =>
+      doOnField({ isNew: false, access: taskAccess(t, viewer, mem), saved: t, draft: { project_id: t.project_id, assignee_id: t.assignee_id, ...draft }, viewer });
+    // the holder plans; the owner plans his own and personal tasks
+    expect(f(task(), FRIEND)).toBe('edit');
+    expect(f(task({ assignee_id: 'owner' }), OWNER)).toBe('edit');
+    expect(f(task({ project_id: null, assignee_id: 'owner' }), OWNER)).toBe('edit');
+    // the owner's task seen by a project friend, a cofounder, or a stranger: no field, no value
+    expect(f(task({ assignee_id: 'owner', do_on: '2026-12-09' }), FRIEND)).toBe('hidden');
+    expect(f(task({ assignee_id: 'owner', do_on: '2026-12-09' }), ISLOM, members)).toBe('hidden');
+    expect(f(task({ assignee_id: 'owner' }), STRANGER)).toBe('hidden');
+    // a friend's task seen by the owner (waiting on others): hidden
+    expect(f(task({ do_on: '2026-12-09' }), OWNER)).toBe('hidden');
+  });
+  it('do_on_field_hides_while_the_draft_moves_or_reassigns', () => {
+    const own = task({ assignee_id: 'owner', do_on: '2026-12-09' });
+    const f = (t: Task, draft: Partial<Task>) =>
+      doOnField({ isNew: false, access: taskAccess(t, OWNER, []), saved: t, draft: { project_id: t.project_id, assignee_id: t.assignee_id, ...draft }, viewer: OWNER });
+    expect(f(own, { project_id: 'p2' })).toBe('moved'); // another project, still his
+    expect(f(own, { project_id: null })).toBe('moved'); // to personal
+    expect(f(task({ project_id: null, assignee_id: 'owner' }), { project_id: 'p1' })).toBe('moved'); // personal -> project
+    expect(f(own, { assignee_id: 'friend' })).toBe('hidden'); // handed to someone else
+    expect(f(own, { project_id: 'p2' })).not.toBe('edit');
+    // back to the saved values: editable again
+    expect(f(own, { project_id: 'p1', assignee_id: 'owner' })).toBe('edit');
+  });
+  it('do_on_field_for_a_new_task', () => {
+    const access = taskAccess({ project_id: null, assignee_id: null }, OWNER, []);
+    const saved = { project_id: null, assignee_id: null };
+    expect(doOnField({ isNew: true, access, saved, draft: { project_id: null, assignee_id: 'owner' }, viewer: OWNER })).toBe('edit');
+    expect(doOnField({ isNew: true, access, saved, draft: { project_id: 'p1', assignee_id: 'owner' }, viewer: OWNER })).toBe('edit');
+    expect(doOnField({ isNew: true, access, saved, draft: { project_id: 'p1', assignee_id: 'friend' }, viewer: OWNER })).toBe('hidden');
+    expect(doOnField({ isNew: true, access: taskAccess(task(), FRIEND, []), saved, draft: { project_id: 'p1', assignee_id: 'friend' }, viewer: FRIEND })).toBe('hidden');
   });
   it('friend_cannot_write_repeat_rule', () => {
     expect(restrictPatch({ repeat_rule: 'daily' }, taskAccess(task(), FRIEND, []))).toEqual({});

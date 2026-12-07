@@ -3,7 +3,7 @@ import type { Task } from '../../../../shared/types';
 import { getLang, setLang } from '../../i18n';
 import type { Language } from '../../../../shared/types';
 import { planBoard } from '../../lib/plan';
-import { colKeys, colName, colSub, dayOf, dueChip, placeOf } from './columns';
+import { cardDueChip, colKeys, colName, colSub, dayOf, dropKeepsPlace, dueChip, placeOf } from './columns';
 
 // Mon 7 Dec 2026, 10:00 in Tashkent.
 const NOW = new Date('2026-12-07T05:00:00Z');
@@ -86,6 +86,37 @@ describe('board columns', () => {
     expect(placeOf(board, far.id)).toEqual({ col: 'later', section: null });
     expect(placeOf(board, undated.id)).toEqual({ col: 'none', section: null });
     expect(placeOf(board, other.id)).toBeNull();
+  });
+
+  it('drop_on_the_column_it_is_in_is_a_noop', () => {
+    const money = [task({ money_flag: true }), task({ money_flag: true }), task({ money_flag: true })];
+    const rollover = task({ do_on: '2026-12-04' });
+    const thu = task({ due_date: '2026-12-10' });
+    const far = task({ due_date: '2027-01-20' });
+    const undated = task({});
+    const board = planBoard({ tasks: [...money, rollover, thu, far, undated], meId: ME, isOwner: true, stageOf: () => null, now: NOW });
+    // a top-3 card (no do_on) dropped back on Today, and an Also-open card dropped on Today: no write
+    expect(dropKeepsPlace(placeOf(board, money[0].id), 'today')).toBe(true);
+    expect(dropKeepsPlace(placeOf(board, rollover.id), 'today')).toBe(true);
+    // same day: no write; another day or Today: a write
+    expect(dropKeepsPlace(placeOf(board, thu.id), '2026-12-10')).toBe(true);
+    expect(dropKeepsPlace(placeOf(board, thu.id), '2026-12-11')).toBe(false);
+    expect(dropKeepsPlace(placeOf(board, thu.id), 'today')).toBe(false);
+    expect(dropKeepsPlace(placeOf(board, money[0].id), '2026-12-08')).toBe(false);
+    // No date and Later are judged by value, not by column
+    expect(dropKeepsPlace(placeOf(board, undated.id), 'none')).toBe(false);
+    expect(dropKeepsPlace(placeOf(board, far.id), 'later')).toBe(false);
+    expect(dropKeepsPlace(null, 'today')).toBe(false);
+  });
+
+  it('waiting_and_unassigned_cards_ignore_do_on', () => {
+    // a friend planned the task he holds for Wed; it is due Fri
+    const held = { due_date: '2026-12-11', do_on: '2026-12-09' };
+    expect(cardDueChip(held, 'waiting', NOW)).toEqual({ text: '11 Dec', overdue: false, moved: false });
+    expect(cardDueChip(held, 'unassigned', NOW)).toEqual({ text: '11 Dec', overdue: false, moved: false });
+    expect(cardDueChip(held, 'mine', NOW)).toEqual({ text: 'due Fri', overdue: false, moved: true });
+    expect(cardDueChip({ due_date: '2026-12-06', do_on: '2026-12-09' }, 'waiting', NOW)).toEqual({ text: 'Overdue · 6 Dec', overdue: true, moved: false });
+    expect(cardDueChip({ due_date: null, do_on: '2026-12-09' }, 'waiting', NOW)).toBeNull();
   });
 
   it('due_chip_plain_overdue_today_and_moved', () => {

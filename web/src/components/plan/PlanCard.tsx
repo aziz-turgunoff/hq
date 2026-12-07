@@ -1,16 +1,17 @@
 // One compact card on the Today board (spec §5.3): title, project tag, due chip (red when overdue,
-// "due Fri" when planned for another day), repeat icon, and for unassigned project tasks an
-// "Unassigned" tag with a one-tap "Take it". Tapping opens the task sheet. Cards the viewer may
-// not plan (waiting, unassigned, someone else's) stay tappable but do not drag.
+// "due Fri" when the viewer planned his own task for another day, never from someone else's
+// plan), repeat icon, and for unassigned project tasks an "Unassigned" tag with a one-tap
+// "Take it". Tapping opens the task sheet. Cards the viewer may not plan (waiting, unassigned,
+// someone else's) stay tappable but do not drag.
 import { useDraggable } from '@dnd-kit/core';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import type { Task } from '../../../../shared/types';
 import { t, useLang } from '../../i18n';
 import { parseRepeat, repeatLabel } from '../../lib/repeat';
-import { dueChip } from '../../screens/today/columns';
+import { cardDueChip, type CardKind } from '../../screens/today/columns';
 import { Icon } from '../../ui';
 
-export type CardKind = 'mine' | 'unassigned' | 'waiting';
+export type { CardKind };
 
 export interface PlanCardProps {
   task: Task;
@@ -29,7 +30,7 @@ export interface PlanCardProps {
 /** The card's face (also used for the drag overlay). */
 export function PlanCardFace({ task, kind, now, project, who, rank, overlay, onTake }: PlanCardProps & { onTake?: () => void }) {
   const { lang } = useLang();
-  const due = dueChip(task, now);
+  const due = cardDueChip(task, kind, now);
   const rule = parseRepeat(task.repeat_rule);
   const overdue = !!due?.overdue;
   return (
