@@ -330,6 +330,11 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
     if (rest.due_date && !validDay(rest.due_date)) fail(null, 'task: due_date must be a real YYYY-MM-DD date', 'bad_input');
     body.due_date = rest.due_date || null;
   }
+  // Personal tasks (no project) belong to the owner, as in the web app: an unassigned one never
+  // reaches Today. An assignee given explicitly wins.
+  if (rest.assignee_id === undefined && (inId === undefined ? !rest.project_id : rest.project_id === null)) {
+    body.assignee_id = await ownerId(ctx);
+  }
   if (inId !== undefined) {
     const id = requireId(inId, 'update task');
     if (Object.keys(body).length === 0) fail(null, 'update task: nothing to change', 'empty');
@@ -349,6 +354,8 @@ export async function moveTask(ctx: HqContext, input: { id: string; status: Task
   const position = input.position ?? (await endPosition(ctx, 'tasks', 'status', input.status, 'move task'));
   const body: Record<string, unknown> = { status: input.status, position };
   if (input.project_id !== undefined) body.project_id = input.project_id;
+  // A task moved to personal goes to the owner: a friend assignee could no longer see it.
+  if (input.project_id === null) body.assignee_id = await ownerId(ctx);
   await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'move task');
   return { id, status: input.status, position };
 }

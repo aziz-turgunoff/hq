@@ -249,6 +249,43 @@ describe('writes', () => {
     await expect(upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000dd', title: 'x' })).rejects.toThrow(/0 rows/);
   });
 
+  it('a personal task created without an assignee goes to the owner', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), tasks: [] });
+    await upsertTask(ctx, { title: 'Pay rent' });
+    await upsertTask(ctx, { title: 'Pay tax', project_id: null });
+    expect(tables.tasks.map((t) => t.assignee_id)).toEqual([OWNER, OWNER]);
+  });
+
+  it('a personal task keeps an explicit assignee; a project task is not forced to the owner', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), tasks: [] });
+    const pid = '00000000-0000-4000-8000-0000000000aa';
+    await upsertTask(ctx, { title: 'a', assignee_id: SARDOR });
+    await upsertTask(ctx, { title: 'b', project_id: pid });
+    await upsertTask(ctx, { title: 'c', project_id: pid, assignee_id: SARDOR });
+    expect(tables.tasks.map((t) => t.assignee_id)).toEqual([SARDOR, undefined, SARDOR]);
+  });
+
+  it('updating a task to personal reassigns it to the owner unless an assignee is given', async () => {
+    const a = task({ id: '00000000-0000-4000-8000-0000000000f1', project_id: 'p1', assignee_id: SARDOR });
+    const b = task({ id: '00000000-0000-4000-8000-0000000000f2', project_id: 'p1', assignee_id: SARDOR });
+    const c = task({ id: '00000000-0000-4000-8000-0000000000f3', project_id: 'p1', assignee_id: SARDOR });
+    const { ctx, tables } = ctxOf({ people: basePeople(), tasks: [a, b, c] });
+    await upsertTask(ctx, { id: a.id as string, project_id: null });
+    await upsertTask(ctx, { id: b.id as string, project_id: null, assignee_id: SARDOR });
+    await upsertTask(ctx, { id: c.id as string, title: 'renamed' });
+    expect(tables.tasks.map((t) => t.assignee_id)).toEqual([OWNER, SARDOR, SARDOR]);
+  });
+
+  it('move_task to personal reassigns to the owner; a move between columns leaves the assignee', async () => {
+    const a = task({ id: '00000000-0000-4000-8000-0000000000e3', project_id: 'p1', assignee_id: SARDOR, status: 'todo' });
+    const b = task({ id: '00000000-0000-4000-8000-0000000000e4', project_id: 'p1', assignee_id: SARDOR, status: 'todo' });
+    const { ctx, tables } = ctxOf({ people: basePeople(), tasks: [a, b] });
+    await moveTask(ctx, { id: a.id as string, status: 'doing', project_id: null });
+    await moveTask(ctx, { id: b.id as string, status: 'doing' });
+    expect(tables.tasks.find((t) => t.id === a.id)).toMatchObject({ project_id: null, assignee_id: OWNER });
+    expect(tables.tasks.find((t) => t.id === b.id)).toMatchObject({ assignee_id: SARDOR });
+  });
+
   it('move_task puts the task at the end of the column', async () => {
     const a = task({ id: '00000000-0000-4000-8000-0000000000e1', status: 'doing', position: 1000 });
     const b = task({ id: '00000000-0000-4000-8000-0000000000e2', status: 'todo', position: 5 });
