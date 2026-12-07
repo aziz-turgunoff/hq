@@ -87,7 +87,7 @@ export interface Task {
   updated_at: Timestamp;
   /** set by trigger when status becomes 'done', cleared when it leaves 'done' */
   done_at: Timestamp | null;
-  /** the day the task is planned for (v2); the due date stays the deadline */
+  /** the viewer's own plan (task_plans), merged in by the data layer; not a tasks column */
   do_on: DateString | null;
   /** daily | weekly:1,4 | monthly:31 | every:14 (see web/src/lib/repeat.ts) */
   repeat_rule: string | null;

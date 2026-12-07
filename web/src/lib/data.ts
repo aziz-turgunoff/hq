@@ -30,9 +30,13 @@
 //   listTasks({ projectId?, personal?, assignee?, createdBy?, open?, limit? })
 //                                      visible tasks, position order; filters compose (AND);
 //                                      open = status is not done
+//   listAllTasks()                     every visible task, read 1000 rows at a time (search)
+//   listMyPlans()                      my own task_plans as a task id -> day map
 //   getTask(id)                        one task, or null
+//   setDoOn(id, day | null)            my plan for a task lives in task_plans, not on the task
 //   createTask(input)                  client uuid, no RETURNING (cofounders insert under RLS)
 //   updateTask(id, patch)              changed columns only; resolves to the saved row
+//   (do_on is never a tasks column: reads merge my task_plans row in, writes go to task_plans)
 //   moveTask(id, status, position, projectId?)   drag between statuses / to another project
 //   deleteTask(id)                     real delete (comments cascade); Undo via pendingDeletes
 //   listMyTaskProjects()               id + name of projects holding my tasks (task-only friends)
@@ -321,15 +325,48 @@ export interface TaskQuery {
   limit?: number;
 }
 
-/** Trims text; empty notes become null, an empty date null. Only the keys present. */
-function cleanTask<T extends TaskPatch>(p: T): T {
-  const out = { ...p };
-  if (out.title !== undefined) out.title = out.title.trim();
-  if (out.notes !== undefined) out.notes = out.notes?.trim() || null;
-  if (out.due_date !== undefined) out.due_date = out.due_date || null;
-  if (out.do_on !== undefined) out.do_on = out.do_on || null;
-  if (out.repeat_rule !== undefined) out.repeat_rule = out.repeat_rule || null;
-  return out;
+/**
+ * Trims text; empty notes become null, an empty date null. Only the keys present. do_on is not
+ * a tasks column (006 moved it to task_plans), so it is split off: `body` goes to tasks, `day`
+ * to task_plans (undefined = not given, null = clear).
+ */
+function cleanTask<T extends TaskPatch>(p: T): { body: Omit<T, 'do_on'>; day: DateString | null | undefined } {
+  const { do_on, ...body } = p;
+  if (body.title !== undefined) body.title = body.title.trim();
+  if (body.notes !== undefined) body.notes = body.notes?.trim() || null;
+  if (body.due_date !== undefined) body.due_date = body.due_date || null;
+  if (body.repeat_rule !== undefined) body.repeat_rule = body.repeat_rule || null;
+  return { body: body as Omit<T, 'do_on'>, day: do_on === undefined ? undefined : do_on || null };
+}
+
+const PAGE = 1000;
+
+/** Reads every row of a query, PAGE rows at a time, until a page comes back short. */
+async function readAll<T>(
+  what: string,
+  page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string; code?: string } | null }>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await page(from, from + PAGE - 1);
+    if (error) fail(error, what);
+    const got = (data ?? []) as T[];
+    rows.push(...got);
+    if (got.length < PAGE) return rows;
+  }
+}
+
+/** My own plans (RLS shows a person only their own task_plans rows): task id -> planned day. */
+export async function listMyPlans(): Promise<Map<Uuid, DateString>> {
+  const rows = await readAll<{ task_id: Uuid; do_on: DateString }>('list plans', (from, to) =>
+    supabase.from('task_plans').select('task_id, do_on').order('task_id').range(from, to),
+  );
+  return new Map(rows.map((r) => [r.task_id, r.do_on]));
+}
+
+/** The viewer's plan wins: whatever do_on the tasks select returned is replaced. */
+function withPlans(tasks: Task[], plans: Map<Uuid, DateString>): Task[] {
+  return tasks.map((t) => ({ ...t, do_on: plans.get(t.id) ?? null }));
 }
 
 export async function listTasks(q: TaskQuery = {}): Promise<Task[]> {
@@ -342,23 +379,54 @@ export async function listTasks(q: TaskQuery = {}): Promise<Task[]> {
   if (q.open) query = query.neq('status', 'done');
   query = query.order('position');
   if (q.limit !== undefined) query = query.limit(q.limit);
-  const { data, error } = await query;
+  const [{ data, error }, plans] = await Promise.all([query, listMyPlans()]);
   if (error) fail(error, 'list tasks');
-  return (data ?? []) as Task[];
+  return withPlans((data ?? []) as Task[], plans);
+}
+
+/** Every task the caller can see (for search): PostgREST caps one response, so page through. */
+export async function listAllTasks(): Promise<Task[]> {
+  const [tasks, plans] = await Promise.all([
+    readAll<Task>('list all tasks', (from, to) =>
+      supabase.from('tasks').select('*').order('position').order('id').range(from, to),
+    ),
+    listMyPlans(),
+  ]);
+  return withPlans(tasks, plans);
 }
 
 export async function getTask(id: Uuid): Promise<Task | null> {
   const { data, error } = await supabase.from('tasks').select('*').eq('id', id).maybeSingle();
   if (error?.code === MALFORMED_ID) return null;
   if (error) fail(error, 'get task');
-  return (data as Task | null) ?? null;
+  if (!data) return null;
+  const { data: plan, error: planErr } = await supabase
+    .from('task_plans')
+    .select('do_on')
+    .eq('task_id', id)
+    .maybeSingle();
+  if (planErr) fail(planErr, 'get task plan');
+  return { ...(data as Task), do_on: (plan as { do_on: DateString } | null)?.do_on ?? null };
+}
+
+/** My plan for a task: a day upserts my task_plans row (person_id is the column default), null deletes it. */
+async function writePlan(id: Uuid, day: DateString | null): Promise<void> {
+  if (day) {
+    const { error } = await supabase.from('task_plans').upsert({ task_id: id, do_on: day }, { onConflict: 'task_id,person_id' });
+    if (error) fail(error, 'plan task');
+  } else {
+    const { error } = await supabase.from('task_plans').delete().eq('task_id', id);
+    if (error) fail(error, 'clear plan');
+  }
 }
 
 /** New task: client uuid, INSERT without RETURNING (R7), then read back by id. */
 export async function createTask(input: TaskInput): Promise<Task> {
   const id = crypto.randomUUID();
-  const { error } = await supabase.from('tasks').insert({ id, ...cleanTask(input) });
+  const { body, day } = cleanTask(input);
+  const { error } = await supabase.from('tasks').insert({ id, ...body });
   if (error) fail(error, 'create task');
+  if (day) await writePlan(id, day);
   const saved = await getTask(id);
   if (!saved) fail(null, 'task created but not visible', 'not_found');
   return saved;
@@ -370,12 +438,13 @@ export async function createTask(input: TaskInput): Promise<Task> {
  * tasks_guard rejects it with 42501.
  */
 export async function updateTask(id: Uuid, patch: TaskPatch): Promise<Task> {
-  const body = cleanTask(patch);
+  const { body, day } = cleanTask(patch);
   if (Object.keys(body).length > 0) {
     const { data, error } = await supabase.from('tasks').update(body).eq('id', id).select('id');
     if (error) fail(error, 'update task');
     if (!data?.length) fail(null, 'update task: not allowed or not found', 'not_found');
   }
+  if (day !== undefined) await writePlan(id, day);
   const saved = await getTask(id);
   if (!saved) fail(null, 'task updated but not visible', 'not_found');
   return saved;
@@ -386,7 +455,7 @@ export async function takeTask(id: Uuid, meId: Uuid): Promise<Task> {
   return updateTask(id, { assignee_id: meId });
 }
 
-/** The day I plan to do a task (null clears it). Only do_on is written. */
+/** The day I plan to do a task (null clears it). Only my task_plans row is written, never tasks. */
 export async function setDoOn(id: Uuid, day: DateString | null): Promise<Task> {
   return updateTask(id, { do_on: day });
 }
@@ -413,13 +482,14 @@ export async function listMyTaskProjects(): Promise<{ id: Uuid; name: string }[]
   return (data ?? []) as { id: Uuid; name: string }[];
 }
 
-/** Realtime refresh for tasks and comments; same contract as subscribeProjects. */
+/** Realtime refresh for tasks, comments and plans; same contract as subscribeProjects. */
 export function subscribeTasks(onChange: () => void, opts: { enabled?: boolean } = {}): () => void {
   if (!(opts.enabled ?? REALTIME_TASKS)) return () => {};
   let channel: RealtimeChannel | null = supabase
     .channel(`tasks-${crypto.randomUUID()}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => onChange())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'task_comments' }, () => onChange())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'task_plans' }, () => onChange())
     .subscribe((status) => {
       if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && channel) {
         void supabase.removeChannel(channel);

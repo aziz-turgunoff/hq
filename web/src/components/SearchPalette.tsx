@@ -4,7 +4,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Task } from '../../../shared/types';
 import { t } from '../i18n';
-import { listPeople, listProjects, listTasks, type BoardProject } from '../lib/data';
+import { listAllTasks, listPeople, listProjects, type BoardProject } from '../lib/data';
 import { requestOpenTask } from '../lib/openTask';
 import { PERSONAL, navigate, useRoute } from '../lib/router';
 import { searchAll, shortcutLabel, type SearchHit, type SearchPerson } from '../lib/search';
@@ -39,7 +39,7 @@ export function SearchPalette({ open, onClose, isOwner }: { open: boolean; onClo
     const my = ++seq.current;
     setStatus((s) => (data ? s : 'loading'));
     // Person hits are for the owner, who can read the full people list (name + @username).
-    Promise.all([listProjects(), listTasks({}), isOwner ? listPeople() : Promise.resolve([] as SearchPerson[])])
+    Promise.all([listProjects(), listAllTasks(), isOwner ? listPeople() : Promise.resolve([] as SearchPerson[])])
       .then(([projects, tasks, people]) => {
         if (my !== seq.current) return;
         setData({ projects, tasks, people });

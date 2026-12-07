@@ -13,7 +13,7 @@ function chain(table: string) {
   calls.push(call);
   const reply = () => replies[table]?.shift() ?? { data: [], error: null };
   const q: Record<string, unknown> = {};
-  for (const op of ['select', 'insert', 'update', 'delete', 'eq', 'neq', 'is', 'order', 'limit', 'maybeSingle']) {
+  for (const op of ['select', 'insert', 'update', 'upsert', 'delete', 'range', 'eq', 'neq', 'is', 'order', 'limit', 'maybeSingle']) {
     q[op] = (...args: unknown[]) => {
       call.ops.push([op, args]);
       return q;
@@ -44,6 +44,8 @@ const {
   subscribeProjects,
   DataError,
   listTasks,
+  listAllTasks,
+  listMyPlans,
   getGoal,
   createGoal,
   updateGoal,
@@ -196,7 +198,9 @@ describe('tasks', () => {
   it('list_without_filters_reads_everything_visible_and_open_false_adds_nothing', async () => {
     await listTasks({});
     await listTasks({ open: false });
-    for (const c of calls) expect(c.ops).toEqual([['select', ['*']], ['order', ['position']]]);
+    const taskCalls = calls.filter((c) => c.table === 'tasks');
+    expect(taskCalls).toHaveLength(2);
+    for (const c of taskCalls) expect(c.ops).toEqual([['select', ['*']], ['order', ['position']]]);
   });
 
   it('list_failure_is_a_data_error', async () => {
@@ -208,7 +212,7 @@ describe('tasks', () => {
     const row = { id: 'x' };
     replies.tasks = [{ data: null, error: null }, { data: row, error: null }];
     const saved = await createTask(TASK_INPUT);
-    expect(saved).toBe(row);
+    expect(saved).toEqual({ ...row, do_on: null });
     const [insert, read] = calls;
     expect(ops(insert)).toEqual(['insert']);
     const body = insert.ops[0][1][0] as Record<string, unknown>;
@@ -262,14 +266,178 @@ describe('tasks', () => {
     expect(err.code).toBe('not_found');
   });
 
-  it('set_do_on_sends_only_do_on_and_null_clears', async () => {
-    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1' }, error: null }];
+  it('set_do_on_writes_task_plans_only', async () => {
+    replies.tasks = [{ data: { id: 't1' }, error: null }];
     await setDoOn('t1', '2026-12-10');
-    expect(calls[0].ops[0]).toEqual(['update', [{ do_on: '2026-12-10' }]]);
+    const writes = calls.filter((c) => c.table === 'task_plans' && ops(c).includes('upsert'));
+    expect(writes).toHaveLength(1);
+    expect(writes[0].ops).toEqual([
+      ['upsert', [{ task_id: 't1', do_on: '2026-12-10' }, { onConflict: 'task_id,person_id' }]],
+    ]);
+    expect(calls.filter((c) => c.table === 'tasks').flatMap(ops)).not.toContain('update');
+
     calls.length = 0;
-    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1' }, error: null }];
+    replies.tasks = [{ data: { id: 't1' }, error: null }];
     await setDoOn('t1', null);
-    expect(calls[0].ops[0]).toEqual(['update', [{ do_on: null }]]);
+    const clear = calls.filter((c) => c.table === 'task_plans' && ops(c).includes('delete'));
+    expect(clear).toHaveLength(1);
+    expect(clear[0].ops).toEqual([
+      ['delete', []],
+      ['eq', ['task_id', 't1']],
+    ]);
+    expect(calls.filter((c) => c.table === 'tasks').flatMap(ops)).not.toContain('update');
+  });
+
+  it('set_do_on_surfaces_an_rls_refusal', async () => {
+    replies.task_plans = [{ data: null, error: { message: 'denied', code: '42501' } }];
+    const err = await setDoOn('t1', '2026-12-10').catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(err.code).toBe('42501');
+  });
+
+  it('set_do_on_returns_the_task_with_the_new_plan_merged', async () => {
+    replies.tasks = [{ data: { id: 't1', title: 'A' }, error: null }];
+    replies.task_plans = [{ data: null, error: null }, { data: { do_on: '2026-12-10' }, error: null }];
+    const saved = await setDoOn('t1', '2026-12-10');
+    expect(saved).toMatchObject({ id: 't1', do_on: '2026-12-10' });
+  });
+
+  it('list_tasks_merges_my_plans', async () => {
+    replies.tasks = [{ data: [{ id: 't1', do_on: '1999-01-01' }, { id: 't2' }], error: null }];
+    replies.task_plans = [{ data: [{ task_id: 't1', do_on: '2026-12-10' }], error: null }];
+    const ts = await listTasks({});
+    expect(ts.find((t) => t.id === 't1')?.do_on).toBe('2026-12-10');
+    expect(ts.find((t) => t.id === 't2')?.do_on).toBeNull();
+    const plan = calls.find((c) => c.table === 'task_plans');
+    expect(plan?.ops[0]).toEqual(['select', ['task_id, do_on']]);
+  });
+
+  it('get_task_merges_my_plan_and_a_missing_task_reads_no_plan', async () => {
+    replies.tasks = [{ data: { id: 't1' }, error: null }];
+    replies.task_plans = [{ data: { do_on: '2026-12-12' }, error: null }];
+    expect(await getTask('t1')).toMatchObject({ id: 't1', do_on: '2026-12-12' });
+    const plan = calls.find((c) => c.table === 'task_plans');
+    expect(plan?.ops).toContainEqual(['eq', ['task_id', 't1']]);
+
+    calls.length = 0;
+    replies.tasks = [{ data: null, error: null }];
+    expect(await getTask('gone')).toBeNull();
+    expect(calls.some((c) => c.table === 'task_plans')).toBe(false);
+  });
+
+  it('get_task_without_a_plan_has_do_on_null', async () => {
+    replies.tasks = [{ data: { id: 't1', do_on: '1999-01-01' }, error: null }];
+    replies.task_plans = [{ data: null, error: null }];
+    expect((await getTask('t1'))?.do_on).toBeNull();
+  });
+
+  it('update_task_splits_do_on', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1' }, error: null }];
+    await updateTask('t1', { title: 'X', do_on: '2026-12-11' });
+    const writes = calls.filter((c) => c.ops.some(([op]) => op === 'update' || op === 'upsert'));
+    expect(writes.map((c) => c.table)).toEqual(['tasks', 'task_plans']);
+    expect(writes[0].ops[0]).toEqual(['update', [{ title: 'X' }]]);
+    expect(writes[1].ops[0]).toEqual([
+      'upsert',
+      [{ task_id: 't1', do_on: '2026-12-11' }, { onConflict: 'task_id,person_id' }],
+    ]);
+  });
+
+  it('update_task_with_only_do_on_skips_the_tasks_update', async () => {
+    replies.tasks = [{ data: { id: 't1' }, error: null }];
+    await updateTask('t1', { do_on: '2026-12-11' });
+    expect(calls.filter((c) => c.table === 'tasks').flatMap(ops)).not.toContain('update');
+    expect(calls.filter((c) => c.table === 'task_plans').flatMap(ops)).toContain('upsert');
+  });
+
+  it('update_task_with_do_on_null_clears_the_plan', async () => {
+    replies.tasks = [{ data: { id: 't1' }, error: null }];
+    await updateTask('t1', { do_on: null });
+    expect(calls.filter((c) => c.table === 'task_plans').flatMap(ops)).toContain('delete');
+  });
+
+  it('update_task_without_do_on_does_not_write_plans', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1' }, error: null }];
+    await updateTask('t1', { title: 'X' });
+    const planOps = calls.filter((c) => c.table === 'task_plans').flatMap(ops);
+    expect(planOps).not.toContain('upsert');
+    expect(planOps).not.toContain('delete');
+  });
+
+  it('create_task_splits_do_on', async () => {
+    replies.tasks = [{ data: null, error: null }, { data: { id: 'x' }, error: null }];
+    await createTask({ ...TASK_INPUT, do_on: '2026-12-11' });
+    const insert = calls[0];
+    expect(insert.table).toBe('tasks');
+    const body = insert.ops[0][1][0] as Record<string, unknown>;
+    expect(body).not.toHaveProperty('do_on');
+    const plan = calls.find((c) => c.table === 'task_plans' && ops(c).includes('upsert'));
+    expect(plan?.ops[0]).toEqual([
+      'upsert',
+      [{ task_id: body.id, do_on: '2026-12-11' }, { onConflict: 'task_id,person_id' }],
+    ]);
+    expect(calls.indexOf(plan!)).toBeGreaterThan(0);
+  });
+
+  it('create_task_without_do_on_writes_no_plan', async () => {
+    replies.tasks = [{ data: null, error: null }, { data: { id: 'x' }, error: null }];
+    await createTask({ ...TASK_INPUT, do_on: null });
+    const body = calls[0].ops[0][1][0] as Record<string, unknown>;
+    expect(body).not.toHaveProperty('do_on');
+    const planOps = calls.filter((c) => c.table === 'task_plans').flatMap(ops);
+    expect(planOps).not.toContain('upsert');
+    expect(planOps).not.toContain('delete');
+  });
+
+  it('list_all_tasks_pages_past_1000', async () => {
+    const page = (n: number, from: number) => Array.from({ length: n }, (_, i) => ({ id: `t${from + i}` }));
+    replies.tasks = [
+      { data: page(1000, 0), error: null },
+      { data: page(5, 1000), error: null },
+    ];
+    replies.task_plans = [{ data: [{ task_id: 't1004', do_on: '2026-12-10' }], error: null }];
+    const ts = await listAllTasks();
+    expect(ts).toHaveLength(1005);
+    expect(ts[1004].do_on).toBe('2026-12-10');
+    expect(ts[0].do_on).toBeNull();
+    const taskCalls = calls.filter((c) => c.table === 'tasks');
+    expect(taskCalls).toHaveLength(2);
+    expect(taskCalls.map((c) => c.ops.find(([op]) => op === 'range'))).toEqual([
+      ['range', [0, 999]],
+      ['range', [1000, 1999]],
+    ]);
+    expect(taskCalls[0].ops).toEqual([
+      ['select', ['*']],
+      ['order', ['position']],
+      ['order', ['id']],
+      ['range', [0, 999]],
+    ]);
+  });
+
+  it('list_all_tasks_stops_after_one_short_page', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }];
+    expect(await listAllTasks()).toHaveLength(1);
+    expect(calls.filter((c) => c.table === 'tasks')).toHaveLength(1);
+  });
+
+  it('list_my_plans_pages_and_builds_a_map', async () => {
+    const rows = Array.from({ length: 1000 }, (_, i) => ({ task_id: `t${i}`, do_on: '2026-12-10' }));
+    replies.task_plans = [
+      { data: rows, error: null },
+      { data: [{ task_id: 'last', do_on: '2026-12-11' }], error: null },
+    ];
+    const m = await listMyPlans();
+    expect(m.size).toBe(1001);
+    expect(m.get('last')).toBe('2026-12-11');
+    expect(calls.filter((c) => c.table === 'task_plans').flatMap((c) => c.ops.filter(([op]) => op === 'range'))).toEqual([
+      ['range', [0, 999]],
+      ['range', [1000, 1999]],
+    ]);
+  });
+
+  it('list_my_plans_failure_is_a_data_error', async () => {
+    replies.task_plans = [{ data: null, error: { message: 'boom', code: '500' } }];
+    await expect(listMyPlans()).rejects.toBeInstanceOf(DataError);
   });
 
   it('move_task_writes_status_and_position_only', async () => {
