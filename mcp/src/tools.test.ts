@@ -28,8 +28,12 @@ import {
 type Row = Record<string, unknown>;
 interface Call {
   table: string;
-  op: 'select' | 'insert' | 'update' | 'delete';
+  op: 'select' | 'insert' | 'update' | 'upsert' | 'delete';
   values?: unknown;
+  /** the eq() filters of the call, by column */
+  eq: Record<string, unknown>;
+  /** upsert options, e.g. { onConflict } */
+  options?: { onConflict?: string };
 }
 
 function fakeDb(tables: Record<string, Row[]>) {
@@ -39,24 +43,37 @@ function fakeDb(tables: Record<string, Row[]>) {
       const filters: ((r: Row) => boolean)[] = [];
       let op: Call['op'] = 'select';
       let values: unknown;
+      let options: Call['options'];
+      const eqs: Record<string, unknown> = {};
       let order: { col: string; asc: boolean } | null = null;
       let max = Infinity;
+      let from = 0;
       let single = false;
       const rows = () => (tables[table] ??= []);
       const run = () => {
-        calls.push({ table, op, values });
+        calls.push({ table, op, values, eq: { ...eqs }, options });
         const hit = rows().filter((r) => filters.every((f) => f(r)));
         if (op === 'insert') {
           rows().push(...(Array.isArray(values) ? (values as Row[]) : [values as Row]));
           return { data: null, error: null };
         }
+        if (op === 'upsert') {
+          // like PostgREST: the row matching the onConflict columns is replaced, else inserted
+          const keys = (options?.onConflict ?? 'id').split(',');
+          for (const v of Array.isArray(values) ? (values as Row[]) : [values as Row]) {
+            const cur = rows().find((r) => keys.every((k) => r[k] === v[k]));
+            if (cur) Object.assign(cur, v);
+            else rows().push({ ...v });
+          }
+          return { data: null, error: null };
+        }
         if (op === 'update') {
-          // simulates hq_tasks_plan_before (005): do_on cleared when assignee/project actually change
+          // simulates hq_plans_clear (006): every plan of a task goes when its assignee/project actually change
           const v = values as Row;
           hit.forEach((r) => {
             const moved = ('assignee_id' in v && v.assignee_id !== r.assignee_id) || ('project_id' in v && v.project_id !== r.project_id);
             Object.assign(r, v);
-            if (moved) r.do_on = null; // unconditional, like the real trigger
+            if (moved) tables.task_plans = (tables.task_plans ?? []).filter((p) => p.task_id !== r.id);
           });
           return { data: hit.map((r) => ({ id: r.id })), error: null };
         }
@@ -64,22 +81,26 @@ function fakeDb(tables: Record<string, Row[]>) {
           tables[table] = rows().filter((r) => !hit.includes(r));
           return { data: hit.map((r) => ({ id: r.id })), error: null };
         }
-        const sorted = order ? [...hit].sort((a, b) => (Number(a[order!.col]) - Number(b[order!.col])) * (order!.asc ? 1 : -1)) : hit;
-        const out = sorted.slice(0, max);
+        const key = (r: Row) => (typeof r[order!.col] === 'string' && Number.isNaN(Number(r[order!.col])) ? String(r[order!.col]) : Number(r[order!.col]));
+        const cmp = (a: Row, b: Row) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0) * (order!.asc ? 1 : -1);
+        const sorted = order ? [...hit].sort(cmp) : hit;
+        const out = sorted.slice(from, from + max);
         return { data: single ? (out[0] ?? null) : out, error: null };
       };
       const b: Record<string, unknown> = {
         select: () => b,
         insert: (v: unknown) => ((op = 'insert'), (values = v), b),
         update: (v: unknown) => ((op = 'update'), (values = v), b),
+        upsert: (v: unknown, o?: Call['options']) => ((op = 'upsert'), (values = v), (options = o), b),
         delete: () => ((op = 'delete'), b),
-        eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), b),
+        eq: (c: string, v: unknown) => ((eqs[c] = v), filters.push((r) => r[c] === v), b),
         neq: (c: string, v: unknown) => (filters.push((r) => r[c] !== v), b),
         is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), b),
         gte: (c: string, v: string) => (filters.push((r) => String(r[c]) >= v), b),
         lt: (c: string, v: string) => (filters.push((r) => String(r[c]) < v), b),
         order: (col: string, o?: { ascending?: boolean }) => ((order = { col, asc: o?.ascending ?? true }), b),
         limit: (n: number) => ((max = n), b),
+        range: (a: number, z: number) => ((from = a), (max = z - a + 1), b),
         maybeSingle: () => ((single = true), b),
         then: (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) => Promise.resolve().then(run).then(res, rej),
       };
@@ -121,7 +142,6 @@ const task = (over: Row): Row => ({
   created_at: '2026-11-01T00:00:00Z',
   updated_at: '2026-11-01T00:00:00Z',
   done_at: null,
-  do_on: null,
   repeat_rule: null,
   series_id: null,
   ...over,
@@ -132,6 +152,14 @@ function ctxOf(tables: Record<string, Row[]>, now = '2026-12-06T08:00:00Z', extr
   const ctx: HqContext = { db: f.db, now: () => new Date(now), rate: async () => 4200, ...extra };
   return { ...f, ctx };
 }
+
+const plan = (task_id: string, person_id: string, do_on: string): Row => ({ task_id, person_id, do_on });
+/** a person's plans as task id -> day (the owner's by default) */
+const plansOf = (tables: Record<string, Row[]>, who = OWNER) =>
+  Object.fromEntries((tables.task_plans ?? []).filter((p) => p.person_id === who).map((p) => [p.task_id as string, p.do_on as string]));
+const planWrites = (calls: Call[]) => calls.filter((c) => c.table === 'task_plans' && c.op !== 'select');
+/** the tasks / task_plans writes in order, as "table:op" */
+const writeOrder = (calls: Call[]) => calls.filter((c) => (c.table === 'tasks' || c.table === 'task_plans') && c.op !== 'select').map((c) => `${c.table}:${c.op}`);
 
 const basePeople = () => [person(OWNER, 'Azizbek', true), person(SARDOR, 'Sardor')];
 const baseProjects = () => [
@@ -166,11 +194,12 @@ describe('hq_today', () => {
 describe('hq_today board', () => {
   it('today_uses_plan_board', async () => {
     const tasks = [
-      task({ id: 'm', title: 'pushed money', money_flag: true, do_on: '2026-12-08' }),
+      task({ id: 'm', title: 'pushed money', money_flag: true }),
       task({ id: 'p', title: 'plain' }),
-      task({ id: 'x', title: 'later', do_on: '2026-12-30' }),
+      task({ id: 'x', title: 'later' }),
     ];
-    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks });
+    const task_plans = [plan('m', OWNER, '2026-12-08'), plan('x', OWNER, '2026-12-30')];
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks, task_plans });
     const r = await today(ctx);
     expect([...r.top, ...r.also].map((t) => t.title)).not.toContain('pushed money');
     expect(r.top.map((t) => t.title)).toEqual(['plain']);
@@ -187,9 +216,9 @@ describe('hq_today board', () => {
       task({ id: 'u1', title: 'unowned due today', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-06' }),
       task({ id: 'u2', title: 'unowned tomorrow', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-07' }),
       task({ id: 'u3', title: 'unowned undated', project_id: PROJ_IDEA, assignee_id: null }),
-      task({ id: 'mine', title: 'mine tomorrow', do_on: '2026-12-07' }),
+      task({ id: 'mine', title: 'mine tomorrow' }),
     ];
-    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks });
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks, task_plans: [plan('mine', OWNER, '2026-12-07')] });
     const r = await today(ctx);
     expect(r.unassigned.map((t) => t.title).sort()).toEqual(['unowned due today', 'unowned tomorrow', 'unowned undated'].sort());
     expect(r.unassigned.find((t) => t.title === 'unowned tomorrow')!.day).toBe('2026-12-07');
@@ -200,9 +229,9 @@ describe('hq_today board', () => {
 });
 
 describe('do_on and repeat_rule', () => {
-  const existing = (over: Row) => {
+  const existing = (over: Row, plans: Row[] = []) => {
     const t = task(over);
-    return { t, ...ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [t] }) };
+    return { t, ...ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [t], task_plans: plans }) };
   };
 
   it('upsert_task_repeat_validated', async () => {
@@ -228,71 +257,134 @@ describe('do_on and repeat_rule', () => {
   });
 
   it('do_on_rejected_on_friend_task', async () => {
-    const { t, ctx, tables } = existing({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    const { t, ctx, tables, calls } = existing({ project_id: PROJ_PAYING, assignee_id: SARDOR });
     await expect(upsertTask(ctx, { id: t.id as string, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
-    expect(tables.tasks[0].do_on).toBeNull();
+    expect(plansOf(tables)).toEqual({});
     // also on create, and for an unassigned project task
     await expect(upsertTask(ctx, { title: 'n', project_id: PROJ_PAYING, assignee_id: SARDOR, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
     await expect(upsertTask(ctx, { title: 'n', project_id: PROJ_PAYING, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
     await expect(moveTask(ctx, { id: t.id as string, status: 'doing', do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
+    expect(writeOrder(calls)).toEqual([]);
   });
 
   it('do_on accepted on owner tasks and personal tasks; null always allowed', async () => {
-    const { t, ctx, tables } = existing({ project_id: PROJ_PAYING, assignee_id: OWNER });
+    const { t, ctx, tables, calls } = existing({ project_id: PROJ_PAYING, assignee_id: OWNER });
     await upsertTask(ctx, { id: t.id as string, do_on: '2026-12-10' });
-    expect(tables.tasks[0].do_on).toBe('2026-12-10');
+    expect(plansOf(tables)[t.id as string]).toBe('2026-12-10');
+    // the owner id is sent explicitly: the service role has no hq_me()
+    expect(planWrites(calls)[0]).toMatchObject({
+      op: 'upsert',
+      values: { task_id: t.id, person_id: OWNER, do_on: '2026-12-10' },
+      options: { onConflict: 'task_id,person_id' },
+    });
+    await upsertTask(ctx, { id: t.id as string, do_on: '2026-12-11' }); // replaces, never a second row
+    expect(tables.task_plans.filter((p) => p.task_id === t.id)).toHaveLength(1);
+    expect(plansOf(tables)[t.id as string]).toBe('2026-12-11');
     await upsertTask(ctx, { title: 'personal', do_on: '2026-12-11' }); // personal -> owner
-    expect(tables.tasks[1].do_on).toBe('2026-12-11');
+    expect(plansOf(tables)[tables.tasks[1].id as string]).toBe('2026-12-11');
     await moveTask(ctx, { id: t.id as string, status: 'doing', do_on: null });
-    expect(tables.tasks[0].do_on).toBeNull();
+    expect(plansOf(tables)[t.id as string]).toBeUndefined();
     await moveTask(ctx, { id: t.id as string, status: 'doing', do_on: '2026-12-12' });
-    expect(tables.tasks[0].do_on).toBe('2026-12-12');
+    expect(plansOf(tables)[t.id as string]).toBe('2026-12-12');
   });
 
   it('do_on is judged on the task after the change (reassign in the same call)', async () => {
     const { t, ctx } = existing({ project_id: PROJ_PAYING, assignee_id: OWNER });
     await expect(upsertTask(ctx, { id: t.id as string, assignee_id: SARDOR, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
   });
+
+  it('do_on never goes into a tasks write', async () => {
+    const { t, ctx, calls } = existing({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    await upsertTask(ctx, { id: t.id as string, assignee_id: OWNER, do_on: '2026-12-10', title: 'renamed' });
+    await upsertTask(ctx, { title: 'created', do_on: '2026-12-11' });
+    await moveTask(ctx, { id: t.id as string, status: 'doing', project_id: null, do_on: '2026-12-12' });
+    await moveTask(ctx, { id: t.id as string, status: 'done', do_on: null });
+    const bodies = calls.filter((c) => c.table === 'tasks' && (c.op === 'insert' || c.op === 'update')).map((c) => c.values);
+    expect(bodies.length).toBeGreaterThanOrEqual(4);
+    expect(JSON.stringify(bodies)).not.toContain('do_on');
+  });
+
+  it('do_on null on a friend task leaves their plan', async () => {
+    const t = task({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    const { ctx, tables, calls } = ctxOf({
+      people: basePeople(),
+      projects: baseProjects(),
+      tasks: [t],
+      task_plans: [plan(t.id as string, SARDOR, '2026-12-08')],
+    });
+    await expect(upsertTask(ctx, { id: t.id as string, do_on: null })).resolves.toMatchObject({ id: t.id, do_on: null });
+    // no tasks write at all: the body is empty apart from do_on
+    expect(calls.filter((c) => c.table === 'tasks' && c.op !== 'select')).toEqual([]);
+    // the only plan write deletes the owner's own row (a no-op here), never Sardor's
+    const writes = planWrites(calls);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ op: 'delete', eq: { task_id: t.id, person_id: OWNER } });
+    expect(plansOf(tables, SARDOR)[t.id as string]).toBe('2026-12-08');
+  });
+
+  it('do_on alone writes the plan only, and an empty update is still "nothing to change"', async () => {
+    const { t, ctx, tables, calls } = existing({ project_id: PROJ_PAYING, assignee_id: OWNER });
+    const r = (await upsertTask(ctx, { id: t.id as string, do_on: '2026-12-10' })) as Row;
+    expect(r.do_on).toBe('2026-12-10');
+    expect(writeOrder(calls)).toEqual(['task_plans:upsert']);
+    expect(plansOf(tables)[t.id as string]).toBe('2026-12-10');
+    await expect(upsertTask(ctx, { id: t.id as string })).rejects.toThrow(/nothing to change/);
+  });
+
+  it('a new task with do_on is inserted first, then planned', async () => {
+    const { ctx, tables, calls } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [] });
+    const r = (await upsertTask(ctx, { title: 'fresh', do_on: '2026-12-10' })) as Row;
+    expect(writeOrder(calls)).toEqual(['tasks:insert', 'task_plans:upsert']);
+    expect(plansOf(tables)[r.id as string]).toBe('2026-12-10');
+    expect(r.do_on).toBe('2026-12-10');
+  });
 });
 
-describe('do_on survives the DB plan trigger (R-v2-11)', () => {
+describe('plans survive the DB plan trigger (R-v2-11)', () => {
   const setup = (over: Row) => {
     const t = task(over);
     return { t, ...ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [t] }) };
   };
-  const writes = (calls: { op: string; values?: unknown }[]) => calls.filter((c) => c.op === 'update').map((c) => c.values);
 
-  it('move with a project change keeps the requested do_on', async () => {
+  it('move with a project change keeps the requested plan, written after the task', async () => {
     const { t, ctx, tables, calls } = setup({ project_id: null, assignee_id: OWNER });
     const r = await moveTask(ctx, { id: t.id as string, status: 'doing', project_id: PROJ_PAYING, do_on: '2026-12-10' });
     expect(r.do_on).toBe('2026-12-10');
-    expect(tables.tasks[0].do_on).toBe('2026-12-10');
-    expect(writes(calls).at(-1)).toEqual({ do_on: '2026-12-10' });
+    expect(plansOf(tables)[t.id as string]).toBe('2026-12-10');
+    expect(writeOrder(calls)).toEqual(['tasks:update', 'task_plans:upsert']);
   });
 
-  it('move to personal with do_on keeps it', async () => {
-    const { t, ctx, tables } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
-    const r = await moveTask(ctx, { id: t.id as string, status: 'doing', project_id: null, do_on: '2026-12-10' });
-    expect(r.do_on).toBe('2026-12-10');
-    expect(tables.tasks[0].do_on).toBe('2026-12-10');
+  it('moveTask to personal with do_on', async () => {
+    const { t, ctx, tables, calls } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    const r = await moveTask(ctx, { id: t.id as string, status: 'doing', project_id: null, do_on: '2026-12-12' });
+    expect(writeOrder(calls)).toEqual(['tasks:update', 'task_plans:upsert']);
+    expect(planWrites(calls)[0].values).toEqual({ task_id: t.id, person_id: OWNER, do_on: '2026-12-12' });
+    expect(tables.tasks[0].assignee_id).toBe(OWNER);
+    expect(r.do_on).toBe('2026-12-12');
   });
 
-  it('move without a project change reports do_on in one write', async () => {
+  it('move without a project change plans after one task write', async () => {
     const { t, ctx, calls } = setup({ project_id: PROJ_PAYING, assignee_id: OWNER });
     const r = await moveTask(ctx, { id: t.id as string, status: 'doing', do_on: '2026-12-11' });
     expect(r.do_on).toBe('2026-12-11');
-    expect(writes(calls)).toHaveLength(1);
+    expect(writeOrder(calls)).toEqual(['tasks:update', 'task_plans:upsert']);
   });
 
-  it('upsert that reassigns to the owner keeps do_on, second write is only do_on', async () => {
+  it('a move that gives no do_on writes no plan, and returns null when none exists', async () => {
+    const { t, ctx, calls } = setup({ project_id: PROJ_PAYING, assignee_id: OWNER });
+    const r = await moveTask(ctx, { id: t.id as string, status: 'doing' });
+    expect(r.do_on).toBeNull();
+    expect(writeOrder(calls)).toEqual(['tasks:update']);
+  });
+
+  it('do_on with reassignment writes the plan after the task', async () => {
     const { t, ctx, tables, calls } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
-    const r = (await upsertTask(ctx, { id: t.id as string, assignee_id: OWNER, do_on: '2026-12-10' })) as Row;
-    expect(r.do_on).toBe('2026-12-10');
-    expect(tables.tasks[0].do_on).toBe('2026-12-10');
-    const w = writes(calls);
-    expect(w).toHaveLength(2);
-    expect(w[1]).toEqual({ do_on: '2026-12-10' });
-    expect(w[0]).not.toHaveProperty('do_on');
+    const r = (await upsertTask(ctx, { id: t.id as string, assignee_id: OWNER, do_on: '2026-12-12' })) as Row;
+    expect(writeOrder(calls)).toEqual(['tasks:update', 'task_plans:upsert']);
+    expect(calls.find((c) => c.table === 'tasks' && c.op === 'update')!.values).toEqual({ assignee_id: OWNER });
+    expect(planWrites(calls)[0].values).toEqual({ task_id: t.id, person_id: OWNER, do_on: '2026-12-12' });
+    expect(plansOf(tables)[t.id as string]).toBe('2026-12-12');
+    expect(r.do_on).toBe('2026-12-12');
   });
 
   it('upsert to personal with do_on keeps it', async () => {
@@ -301,49 +393,92 @@ describe('do_on survives the DB plan trigger (R-v2-11)', () => {
     expect(r.do_on).toBe('2026-12-10');
   });
 
-  it('a failing second write says the change was already saved', async () => {
-    const { t, ctx, tables } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+  it('a task change that clears plans drops the old plan from what is returned', async () => {
+    const t = task({ project_id: PROJ_PAYING, assignee_id: OWNER });
+    const { ctx, tables } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [t], task_plans: [plan(t.id as string, OWNER, '2026-12-09')] });
+    const r = (await upsertTask(ctx, { id: t.id as string, assignee_id: null })) as Row;
+    expect(r.do_on).toBeNull();
+    expect(plansOf(tables)).toEqual({});
+  });
+
+  // A db whose task_plans write fails: the task write before it has been saved.
+  const failingPlans = (ctx: HqContext, op: 'upsert' | 'delete'): HqContext => {
     const real = ctx.db;
-    const failing = {
+    const err = Promise.resolve({ data: null, error: { message: 'boom' } });
+    const db = {
       from: (table: string) => {
-        const b = real.from(table) as unknown as Record<string, (...a: unknown[]) => unknown>;
+        const b = real.from(table) as unknown as Record<string, unknown>;
+        if (table !== 'task_plans') return b;
         return new Proxy(b, {
-          get: (target, k) =>
-            k === 'update'
-              ? (v: Row) =>
-                  Object.keys(v).join() === 'do_on'
-                    ? { eq: () => ({ select: () => Promise.resolve({ data: null, error: { message: 'boom' } }) }) }
-                    : target.update(v)
-              : target[k as string],
+          get: (target, k) => (k === op ? (op === 'upsert' ? () => err : () => ({ eq: () => ({ eq: () => err }) })) : target[k as string]),
         });
       },
     } as unknown as typeof real;
-    const c2 = { ...ctx, db: failing };
+    return { ...ctx, db };
+  };
+
+  it('a failing plan write after a saved task change says the change was already saved', async () => {
+    const { t, ctx, tables } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    const c2 = failingPlans(ctx, 'upsert');
     await expect(upsertTask(c2, { id: t.id as string, assignee_id: OWNER, do_on: '2026-12-10' })).rejects.toThrow(/the change was saved; setting do_on failed: .*boom/);
     expect(tables.tasks[0].assignee_id).toBe(OWNER);
     await expect(moveTask(c2, { id: t.id as string, status: 'doing', project_id: null, do_on: '2026-12-10' })).rejects.toThrow(/the change was saved; setting do_on failed/);
+    await expect(moveTask(failingPlans(ctx, 'delete'), { id: t.id as string, status: 'done', do_on: null })).rejects.toThrow(/the change was saved; setting do_on failed: .*boom/);
+    await expect(upsertTask(failingPlans(ctx, 'upsert'), { title: 'new', do_on: '2026-12-10' })).rejects.toThrow(/the change was saved; setting do_on failed/);
+  });
+
+  it('a plan-only change that fails does not claim anything was saved', async () => {
+    const { t, ctx } = setup({ project_id: PROJ_PAYING, assignee_id: OWNER });
+    const err = await upsertTask(failingPlans(ctx, 'upsert'), { id: t.id as string, do_on: '2026-12-10' }).catch((e: Error) => e);
+    expect((err as Error).message).toMatch(/boom/);
+    expect((err as Error).message).not.toMatch(/saved/);
   });
 
   it('a rejected do_on writes nothing', async () => {
     const { t, ctx, calls } = setup({ project_id: PROJ_PAYING, assignee_id: OWNER });
     await expect(upsertTask(ctx, { id: t.id as string, assignee_id: SARDOR, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
-    expect(writes(calls)).toHaveLength(0);
+    expect(writeOrder(calls)).toEqual([]);
   });
 });
 
-describe("friends' do_on is never shown to the owner (spec 6.1)", () => {
+describe("only the owner's plans are read (spec 6.1)", () => {
   // Sardor holds w (owner made it: waiting) and planned it for the 8th; u is unassigned with a stale
-  // do_on; m is the owner's own, p his personal one, both planned.
+  // plan of Sardor's; m is the owner's own, p his personal one, both planned by him.
   const rows = () => [
-    task({ id: 'w', title: 'held by Sardor', project_id: PROJ_PAYING, assignee_id: SARDOR, due_date: '2026-12-01', do_on: '2026-12-08' }),
-    task({ id: 'u', title: 'nobody holds it', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-09', do_on: '2027-03-03' }),
-    task({ id: 'm', title: 'mine', project_id: PROJ_IDEA, assignee_id: OWNER, due_date: '2026-12-05', do_on: '2026-12-08' }),
-    task({ id: 'p', title: 'personal', project_id: null, assignee_id: OWNER, do_on: '2026-12-10' }),
+    task({ id: 'w', title: 'held by Sardor', project_id: PROJ_PAYING, assignee_id: SARDOR, due_date: '2026-12-01' }),
+    task({ id: 'u', title: 'nobody holds it', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-09' }),
+    task({ id: 'm', title: 'mine', project_id: PROJ_IDEA, assignee_id: OWNER, due_date: '2026-12-05' }),
+    task({ id: 'p', title: 'personal', project_id: null, assignee_id: OWNER }),
   ];
+  const plans = () => [plan('w', SARDOR, '2026-12-08'), plan('u', SARDOR, '2027-03-03'), plan('m', OWNER, '2026-12-08'), plan('p', OWNER, '2026-12-10')];
+  const world = () => ({ people: basePeople(), projects: baseProjects(), tasks: rows(), task_plans: plans() });
   const doOnOf = (list: { id: unknown; do_on?: unknown }[], id: string) => list.find((t) => t.id === id)?.do_on;
 
+  it("today shows only the owner's plans", async () => {
+    const { ctx } = ctxOf({
+      people: basePeople(),
+      projects: baseProjects(),
+      tasks: [
+        // three money tasks fill the auto top 3, so the two below are placed by day, not ranked into it
+        ...['a', 'b', 'c'].map((id) => task({ id, title: `money ${id}`, money_flag: true })),
+        task({ id: 't1', title: 'planned by me', due_date: '2026-12-06' }),
+        task({ id: 't2', title: 'planned by f1', due_date: '2026-12-08' }),
+      ],
+      task_plans: [plan('t1', OWNER, '2026-12-09'), plan('t2', SARDOR, '2026-12-06')],
+    });
+    const r = await today(ctx);
+    // t1 is placed by his plan (the 9th), not by its due date (today)
+    expect([...r.top, ...r.also].map((t) => t.title)).not.toContain('planned by me');
+    const d9 = r.days.find((d) => d.date === '2026-12-09')!;
+    expect(d9.items.map((t) => [t.title, t.do_on])).toEqual([['planned by me', '2026-12-09']]);
+    // t2 shows no do_on and is placed by its due date (the 8th), not by f1's plan (today)
+    const d8 = r.days.find((d) => d.date === '2026-12-08')!;
+    expect(d8.items.map((t) => [t.title, t.do_on])).toEqual([['planned by f1', null]]);
+    expect([...r.top, ...r.also].map((t) => t.title)).not.toContain('planned by f1');
+  });
+
   it('hq_today: waiting and unassigned carry no do_on and are not placed by it', async () => {
-    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: rows() });
+    const { ctx } = ctxOf(world());
     const r = await today(ctx);
     expect(r.waiting.map((t) => [t.title, t.do_on])).toEqual([['held by Sardor', null]]);
     const u = r.unassigned.find((t) => t.title === 'nobody holds it')!;
@@ -352,40 +487,56 @@ describe("friends' do_on is never shown to the owner (spec 6.1)", () => {
     const mine = r.days.flatMap((d) => d.items);
     expect(doOnOf(mine, 'm')).toBe('2026-12-08');
     expect(doOnOf(mine, 'p')).toBe('2026-12-10');
-    expect(JSON.stringify(r)).not.toContain('2027-03-03'); // the stale unassigned do_on appears nowhere
+    expect(JSON.stringify(r)).not.toContain('2027-03-03'); // the stale plan of another appears nowhere
   });
 
-  it('hq_overdue hides the holder plan', async () => {
-    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: rows() });
+  it('hq_overdue shows only the owner plan', async () => {
+    const { ctx } = ctxOf(world());
     const r = await overdue(ctx);
     expect(r.overdue.map((t) => [t.id, t.do_on])).toEqual([['w', null], ['m', '2026-12-08']]);
   });
 
-  it('hq_list_tasks and hq_get_project hide it on tasks others hold', async () => {
-    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: rows() });
+  it('hq_list_tasks and hq_get_project show only the owner plan', async () => {
+    const { ctx } = ctxOf(world());
     const all = (await listTasks(ctx, {})) as { id: string; do_on: string | null }[];
     expect(Object.fromEntries(all.map((t) => [t.id, t.do_on]))).toEqual({ w: null, u: null, m: '2026-12-08', p: '2026-12-10' });
     const proj = await getProject(ctx, { id: PROJ_PAYING });
     expect((proj.tasks as { id: string; do_on: string | null }[]).map((t) => [t.id, t.do_on])).toEqual([['w', null]]);
   });
 
-  it('upsert and move return the row without the holder plan, and do not clear it', async () => {
-    const w = task({ id: '00000000-0000-4000-8000-0000000000a1', project_id: PROJ_PAYING, assignee_id: SARDOR, do_on: '2026-12-08' });
-    const { ctx, tables, calls } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [w] });
+  it('plans are always read filtered by the owner id', async () => {
+    const { ctx, calls } = ctxOf(world());
+    await listTasks(ctx, {});
+    const reads = calls.filter((c) => c.table === 'task_plans');
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((c) => c.op === 'select' && c.eq.person_id === OWNER)).toBe(true);
+  });
+
+  it('upsert and move return the row without the holder plan, and do not touch it', async () => {
+    const w = task({ id: '00000000-0000-4000-8000-0000000000a1', project_id: PROJ_PAYING, assignee_id: SARDOR });
+    const { ctx, tables, calls } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [w], task_plans: [plan(w.id as string, SARDOR, '2026-12-08')] });
     const r = (await upsertTask(ctx, { id: w.id as string, title: 'renamed' })) as Row;
     expect(r.title).toBe('renamed');
     expect(r.do_on).toBeNull();
     const m = await moveTask(ctx, { id: w.id as string, status: 'doing' });
     expect(m.do_on).toBeNull();
-    // Sardor's plan itself is untouched: nothing wrote do_on
-    expect(tables.tasks[0].do_on).toBe('2026-12-08');
-    expect(JSON.stringify(calls.filter((c) => c.op === 'update').map((c) => c.values))).not.toContain('do_on');
+    // Sardor's plan itself is untouched: nothing wrote task_plans
+    expect(plansOf(tables, SARDOR)[w.id as string]).toBe('2026-12-08');
+    expect(planWrites(calls)).toEqual([]);
   });
 
-  it('a list with no do_on anywhere needs no owner lookup', async () => {
-    const { ctx, calls } = ctxOf({ tasks: [task({ id: 'x' })] });
-    expect(await listTasks(ctx, {})).toHaveLength(1);
+  it('no tasks means no plan query', async () => {
+    const { ctx, calls } = ctxOf({ tasks: [] });
+    expect(await listTasks(ctx, {})).toHaveLength(0);
     expect(calls.map((c) => c.table)).toEqual(['tasks']);
+  });
+
+  it('plans are paged: one past the first page is still found', async () => {
+    const filler = Array.from({ length: 1500 }, (_, i) => plan(`a${String(i).padStart(5, '0')}`, OWNER, '2026-12-20'));
+    const { ctx, calls } = ctxOf({ people: basePeople(), tasks: [task({ id: 'zzz' })], task_plans: [...filler, plan('zzz', OWNER, '2026-12-09')] });
+    const [t] = (await listTasks(ctx, {})) as { do_on: string | null }[];
+    expect(t.do_on).toBe('2026-12-09');
+    expect(calls.filter((c) => c.table === 'task_plans')).toHaveLength(2);
   });
 });
 
@@ -525,7 +676,7 @@ describe('writes', () => {
   it('move_task puts the task at the end of the column', async () => {
     const a = task({ id: '00000000-0000-4000-8000-0000000000e1', status: 'doing', position: 1000 });
     const b = task({ id: '00000000-0000-4000-8000-0000000000e2', status: 'todo', position: 5 });
-    const { ctx, tables } = ctxOf({ tasks: [a, b] });
+    const { ctx, tables } = ctxOf({ people: basePeople(), tasks: [a, b] });
     await moveTask(ctx, { id: b.id as string, status: 'doing' });
     expect(tables.tasks.find((t) => t.id === b.id)).toMatchObject({ status: 'doing', position: 2000 });
   });

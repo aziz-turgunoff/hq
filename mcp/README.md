@@ -47,12 +47,16 @@ The response also has `day`, today's Tashkent date. There is no `limit` any more
 
 ## Do-on day and repeat rules
 
-- `do_on` (`YYYY-MM-DD`, or `null` to clear) is the day Azizbek plans to do a task. It is rejected unless the
-  task (after the change) is assigned to Azizbek, or is personal with no other assignee. A task moved or
-  reassigned between personal and project loses its `do_on` in the database. When a call changes the
-  assignee or project and also gives a `do_on` that passes the rule, the connector writes the change first
-  and then `do_on` alone, so the requested day is kept. `hq_upsert_task` returns the row after both writes;
-  `hq_move_task` returns `{ id, status, position, do_on }` with the saved `do_on`.
+- `do_on` (`YYYY-MM-DD`, or `null` to clear) is Azizbek's own private plan for a task. It lives in the
+  `task_plans` table (one row per task and person), not on the task, and the connector reads and writes only
+  his row: every task it returns carries his `do_on` or `null`, never anyone else's plan. A day is rejected
+  unless the task (after the change) is assigned to Azizbek, or is personal with no other assignee. `null`
+  clears only his own plan (nothing to clear is not an error). A task moved or reassigned between personal and
+  project loses all its plans in the database, so when a call changes the assignee or project and also gives
+  a `do_on`, the connector saves the task change first and the plan after it; if that second write fails the
+  error says `the change was saved; setting do_on failed: ...`. A call with only `id` and `do_on` writes just
+  the plan. `hq_upsert_task` returns the task after the writes; `hq_move_task` returns
+  `{ id, status, position, do_on }` with his `do_on` after the writes, or `null`.
 - `repeat_rule` is one of `daily`, `weekly:1,4` (ISO weekdays, 1 = Mon .. 7 = Sun), `monthly:N` (N 1..31),
   `every:N` (N 1..999 days), or `null` to stop repeating. Anything else is an error listing these forms. The
   connector sends the canonical form (`weekly:4,1,4` is stored as `weekly:1,4`). A repeating task with no due date

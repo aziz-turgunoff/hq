@@ -5,8 +5,9 @@
 //   tasks.ts, ranking from shared/rank.ts, money maths from shared/money.ts (not forked);
 // - the service role bypasses RLS and the authorship trigger (003_authorship.sql), so created_by
 //   is set explicitly to the owner (people.is_owner);
-// - do_on is the assignee's own plan (spec §6.1): every task the connector returns shows do_on only
-//   when the owner may plan it (his own or personal, canSetDoOn); on tasks others hold it is null.
+// - do_on is a private plan (006): it lives in task_plans, never on tasks. The connector reads and
+//   writes only the owner's row (person_id = owner, always explicit: the service role has no
+//   hq_me()), so every task it returns shows the owner's plan or null, never anyone else's.
 // The connector only reads and edits data. It never sends a message of any kind.
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -144,16 +145,6 @@ async function oneRow<T>(ctx: HqContext, table: string, id: string, what: string
   return data as T;
 }
 
-/** The second, do_on-only write after a transition: a failure says the transition is already saved. */
-async function setDoOnAfter(ctx: HqContext, id: string, do_on: string): Promise<void> {
-  try {
-    await touched(ctx.db.from('tasks').update({ do_on }).eq('id', id).select('id'), 'set do_on');
-  } catch (e) {
-    const reason = e instanceof Error ? e.message : String(e);
-    throw new HqError(`the change was saved; setting do_on failed: ${reason}`, e instanceof HqError ? e.code : undefined);
-  }
-}
-
 /** A write that touched 0 rows is an error (same rule as the web data layer). */
 async function touched(q: PromiseLike<{ data: unknown; error: PgError }>, what: string): Promise<void> {
   const { data, error } = await q;
@@ -161,16 +152,53 @@ async function touched(q: PromiseLike<{ data: unknown; error: PgError }>, what: 
   if (!Array.isArray(data) || data.length === 0) fail(null, `${what}: not found (0 rows)`, 'not_found');
 }
 
-/** The owner's view of a task: do_on is null unless he may plan it (his own or personal task). */
-function ownerView<T extends Pick<Task, 'project_id' | 'assignee_id' | 'do_on'>>(t: T, owner: string): T {
-  return t.do_on == null || canSetDoOn(t, { id: owner, is_owner: true }) ? t : { ...t, do_on: null };
+const PLAN_PAGE = 1000;
+
+/** The owner's own task_plans rows (person_id = owner, explicit), paged: task id -> planned day. */
+async function ownerPlans(ctx: HqContext): Promise<Map<string, string>> {
+  const owner = await ownerId(ctx);
+  const plans = new Map<string, string>();
+  for (let from = 0; ; from += PLAN_PAGE) {
+    const { data, error } = await ctx.db
+      .from('task_plans')
+      .select('task_id, do_on')
+      .eq('person_id', owner)
+      .order('task_id')
+      .range(from, from + PLAN_PAGE - 1);
+    if (error) fail(error, 'list plans');
+    const page = (data ?? []) as { task_id: string; do_on: string }[];
+    for (const r of page) plans.set(r.task_id, r.do_on);
+    if (page.length < PLAN_PAGE) return plans;
+  }
 }
 
-/** ownerView over rows; resolves the owner only when some row carries a do_on to judge. */
-async function ownerViewAll<T extends Pick<Task, 'project_id' | 'assignee_id' | 'do_on'>>(ctx: HqContext, rows: T[]): Promise<T[]> {
-  if (!rows.some((r) => r.do_on != null)) return rows;
+/** Tasks with do_on set from the owner's plans (null when he has none); nobody else's plan is read. */
+async function withOwnerPlans(ctx: HqContext, rows: Task[]): Promise<Task[]> {
+  if (rows.length === 0) return rows;
+  const plans = await ownerPlans(ctx);
+  return rows.map((t) => ({ ...t, do_on: plans.get(t.id) ?? null }));
+}
+
+/** The owner's plan for a task: a day upserts his row, null deletes only his row (none to delete is fine). */
+async function writeOwnerPlan(ctx: HqContext, id: string, day: string | null): Promise<void> {
   const owner = await ownerId(ctx);
-  return rows.map((r) => ownerView(r, owner));
+  if (day === null) {
+    const { error } = await ctx.db.from('task_plans').delete().eq('task_id', id).eq('person_id', owner);
+    if (error) fail(error, 'clear do_on');
+    return;
+  }
+  const { error } = await ctx.db.from('task_plans').upsert({ task_id: id, person_id: owner, do_on: day }, { onConflict: 'task_id,person_id' });
+  if (error) fail(error, 'set do_on');
+}
+
+/** The plan write that follows a saved task write: a failure says the change is already saved. */
+async function writeOwnerPlanAfterSave(ctx: HqContext, id: string, day: string | null): Promise<void> {
+  try {
+    await writeOwnerPlan(ctx, id, day);
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    throw new HqError(`the change was saved; setting do_on failed: ${reason}`, e instanceof HqError ? e.code : undefined);
+  }
 }
 
 // ---------------------------------------------------------------- reading
@@ -217,8 +245,8 @@ async function openTasks(ctx: HqContext): Promise<Task[]> {
 export async function today(ctx: HqContext) {
   const now = ctx.now();
   const [me, raw, lk] = await Promise.all([ownerId(ctx), openTasks(ctx), lookups(ctx)]);
-  // Others' do_on is not a plan of his: hidden before placement, so it moves no card and never shows.
-  const tasks = raw.map((t) => ownerView(t, me));
+  // Only his own plans place a card; anyone else's never reach the board.
+  const tasks = await withOwnerPlans(ctx, raw);
   const board = planBoard({ tasks, meId: me, isOwner: true, stageOf: (pid) => (pid ? (lk.stages.get(pid) ?? null) : null), now });
   const b = (t: Task) => brief(t, lk.names, lk.projectNames);
   const withDay = (t: Task) => ({ ...b(t), day: effectiveDay(t) });
@@ -240,13 +268,13 @@ export async function today(ctx: HqContext) {
 /** Open tasks past their due date (Tashkent day), with assignee name. Data only, nothing is sent. */
 export async function overdue(ctx: HqContext) {
   const now = ctx.now();
-  const [me, tasks, lk] = await Promise.all([ownerId(ctx), openTasks(ctx), lookups(ctx)]);
+  const [tasks, lk] = await Promise.all([openTasks(ctx), lookups(ctx)]);
+  const late = tasks
+    .filter((t) => dueState(t.due_date, now) === 'overdue')
+    .sort((a, b) => (a.due_date! < b.due_date! ? -1 : a.due_date! > b.due_date! ? 1 : 0));
   return {
     day: tashkentDay(now),
-    overdue: tasks
-      .filter((t) => dueState(t.due_date, now) === 'overdue')
-      .sort((a, b) => (a.due_date! < b.due_date! ? -1 : a.due_date! > b.due_date! ? 1 : 0))
-      .map((t) => brief(ownerView(t, me), lk.names, lk.projectNames)),
+    overdue: (await withOwnerPlans(ctx, late)).map((t) => brief(t, lk.names, lk.projectNames)),
   };
 }
 
@@ -265,7 +293,7 @@ export async function getProject(ctx: HqContext, input: { id: string }) {
   if (!data) fail(null, 'get project: not found', 'not_found');
   const { data: tasks, error: te } = await ctx.db.from('tasks').select('*').eq('project_id', id).order('position');
   if (te) fail(te, 'get project tasks');
-  return { project: data, tasks: await ownerViewAll(ctx, (tasks ?? []) as Task[]) };
+  return { project: data, tasks: await withOwnerPlans(ctx, (tasks ?? []) as Task[]) };
 }
 
 export interface ProjectInput {
@@ -340,7 +368,7 @@ export async function listTasks(ctx: HqContext, input: TaskQueryInput = {}) {
   if (input.open) q = q.neq('status', 'done');
   const { data, error } = await q.order('position').limit(input.limit ?? 200);
   if (error) fail(error, 'list tasks');
-  return ownerViewAll(ctx, (data ?? []) as Task[]);
+  return withOwnerPlans(ctx, (data ?? []) as Task[]);
 }
 
 export interface TaskInput {
@@ -353,7 +381,7 @@ export interface TaskInput {
   assignee_id?: string | null;
   visibility?: Task['visibility'];
   due_date?: string | null;
-  /** The day the assignee plans to do it (YYYY-MM-DD), or null. Only for the owner's own or personal tasks. */
+  /** The owner's private plan day (YYYY-MM-DD), or null to clear his plan. Only for his own or personal tasks. */
   do_on?: string | null;
   /** daily | weekly:1,4 (ISO 1=Mon..7=Sun) | monthly:N (1..31) | every:N (1..999), or null to stop repeating. */
   repeat_rule?: string | null;
@@ -385,10 +413,9 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
       body.repeat_rule = formatRepeat(r);
     }
   }
-  if (rest.do_on !== undefined) {
-    if (rest.do_on !== null && !validDay(rest.do_on)) fail(null, 'task: do_on must be a real YYYY-MM-DD date, or null', 'bad_input');
-    body.do_on = rest.do_on;
-  }
+  // do_on is the owner's plan (task_plans), never a tasks column: it is written after the task body.
+  delete body.do_on;
+  if (rest.do_on != null && !validDay(rest.do_on)) fail(null, 'task: do_on must be a real YYYY-MM-DD date, or null', 'bad_input');
   if (rest.title !== undefined) {
     body.title = rest.title.trim();
     if (!body.title) fail(null, 'task: title cannot be empty', 'bad_input');
@@ -403,7 +430,7 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
   if (rest.assignee_id === undefined && (inId === undefined ? !rest.project_id : rest.project_id === null)) {
     body.assignee_id = await ownerId(ctx);
   }
-  if (typeof body.do_on === 'string') {
+  if (typeof rest.do_on === 'string') {
     const owner = await ownerId(ctx);
     let project_id = (body.project_id as string | null | undefined) ?? null;
     let assignee_id = (body.assignee_id as string | null | undefined) ?? null;
@@ -416,14 +443,13 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
   }
   if (inId !== undefined) {
     const id = requireId(inId, 'update task');
-    if (Object.keys(body).length === 0) fail(null, 'update task: nothing to change', 'empty');
-    // The DB trigger clears do_on whenever assignee_id or project_id changes, so an explicit do_on
-    // goes in a second write after the transition (R-v2-11).
-    const later = typeof body.do_on === 'string' && ('assignee_id' in body || 'project_id' in body) ? (body.do_on as string) : null;
-    if (later !== null) delete body.do_on;
-    if (Object.keys(body).length > 0) await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'update task');
-    if (later !== null) await setDoOnAfter(ctx, id, later);
-    const [saved] = await ownerViewAll(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
+    const hasBody = Object.keys(body).length > 0;
+    if (!hasBody && rest.do_on === undefined) fail(null, 'update task: nothing to change', 'empty');
+    if (hasBody) await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'update task');
+    // The DB trigger deletes a task's plans when assignee_id or project_id changes, so the plan
+    // always goes in after the task write (R-v2-11).
+    if (rest.do_on !== undefined) await (hasBody ? writeOwnerPlanAfterSave : writeOwnerPlan)(ctx, id, rest.do_on);
+    const [saved] = await withOwnerPlans(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
     return saved;
   }
   if (!body.title) fail(null, 'create task: title is required', 'bad_input');
@@ -431,7 +457,9 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
   const id = crypto.randomUUID();
   const { error } = await ctx.db.from('tasks').insert({ id, created_by, ...body });
   if (error) fail(error, 'create task');
-  return ownerView(await oneRow<Task>(ctx, 'tasks', id, 'read task'), created_by);
+  if (typeof rest.do_on === 'string') await writeOwnerPlanAfterSave(ctx, id, rest.do_on);
+  const [created] = await withOwnerPlans(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
+  return created;
 }
 
 export async function moveTask(
@@ -456,12 +484,10 @@ export async function moveTask(
       owner,
     );
   }
-  // The DB trigger clears do_on when the project (hence assignee) changes: write it after (R-v2-11).
-  const later = typeof input.do_on === 'string' && 'project_id' in body ? input.do_on : null;
-  if (input.do_on !== undefined && later === null) body.do_on = input.do_on;
   await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'move task');
-  if (later !== null) await setDoOnAfter(ctx, id, later);
-  const [row] = await ownerViewAll(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
+  // The DB trigger deletes the plans when the project (hence assignee) changes: plan after (R-v2-11).
+  if (input.do_on !== undefined) await writeOwnerPlanAfterSave(ctx, id, input.do_on);
+  const [row] = await withOwnerPlans(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
   return { id, status: input.status, position, do_on: row.do_on ?? null };
 }
 
@@ -579,7 +605,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'hq_today',
     description:
-      "Azizbek's Today board (same as the web app), Tashkent day. Returns { top, also, waiting, unassigned, days, later, none }. top = auto top 3 of his open tasks ranked per spec 5.4; also = the rest due today or overdue; waiting = tasks he waits on others for (with waiting_on); unassigned = project tasks nobody holds, each with its day (due date); days = the next 6 days (his tasks by do_on, else due date); later = beyond that; none = no day. A task pushed to a later day with do_on is not in top. Tasks carry do_on and repeat_rule; do_on is his own plan, so it is null on tasks someone else holds (waiting) or nobody holds.",
+      "Azizbek's Today board (same as the web app), Tashkent day. Returns { top, also, waiting, unassigned, days, later, none }. top = auto top 3 of his open tasks ranked per spec 5.4; also = the rest due today or overdue; waiting = tasks he waits on others for (with waiting_on); unassigned = project tasks nobody holds, each with its day (due date); days = the next 6 days (his tasks by do_on, else due date); later = beyond that; none = no day. A task pushed to a later day with do_on is not in top. Tasks carry do_on and repeat_rule; do_on is his own private plan (task_plans), null when he has none, so always null on tasks someone else holds (waiting) or nobody holds.",
     schema: {},
     readOnly: true,
     run: today,
@@ -618,7 +644,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'hq_list_tasks',
-    description: "List tasks in position order. Filters combine (AND). Default limit 200. do_on is shown only on Azizbek's own or personal tasks (null on tasks others hold).",
+    description: "List tasks in position order. Filters combine (AND). Default limit 200. do_on is Azizbek's own private plan for the task, or null (nobody else's plan is ever shown).",
     schema: {
       project_id: uid('project').optional(),
       personal: z.boolean().optional().describe('only personal tasks (no project)'),
@@ -632,7 +658,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'hq_upsert_task',
-    description: 'Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. The database clears do_on when assignee_id or project_id changes, so a do_on given with such a change is written in a second step after it; the returned row shows the saved do_on. Never deletes.',
+    description: 'Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. do_on is the private plan of Azizbek (table task_plans), not a task field: it is written after the task, because the database deletes the plans of a task when assignee_id or project_id changes; do_on null clears only his own plan. The returned row shows his saved do_on. Never deletes.',
     schema: {
       id: uid('task').optional().describe('omit to create'),
       project_id: uid('project').nullable().optional().describe('null = personal task'),
@@ -643,7 +669,7 @@ export const TOOLS: ToolDef[] = [
       assignee_id: uid('assignee').nullable().optional(),
       visibility: z.enum(VISIBILITIES).optional(),
       due_date: day.nullable().optional().describe('YYYY-MM-DD'),
-      do_on: day.nullable().optional().describe('YYYY-MM-DD day Azizbek plans to do it; null clears. Only for tasks assigned to him or personal'),
+      do_on: day.nullable().optional().describe('YYYY-MM-DD day Azizbek plans to do it; null clears only his own plan. Only for tasks assigned to him or personal'),
       repeat_rule: z.string().nullable().optional().describe('daily | weekly:1,4 (ISO 1=Mon..7=Sun) | monthly:N (1..31) | every:N (1..999); null stops repeating. A repeating task with no due date gets one from the database'),
       money_flag: z.boolean().optional(),
       waiting_flag: z.boolean().optional(),
@@ -655,7 +681,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'hq_move_task',
     description:
-      'Move a task to a status column (and optionally another project, and set or clear its do_on day). Without position it goes to the end of that column. The database clears do_on when the project or assignee changes, so a do_on given together with such a move is written in a second step after it; the result returns the do_on that was saved.',
+      'Move a task to a status column (and optionally another project, and set or clear its do_on day). Without position it goes to the end of that column. do_on is the private plan of Azizbek (table task_plans): it is written after the move, because the database deletes the plans of a task when the project or assignee changes; null clears only his own plan. The result returns his do_on after the writes, or null.',
     schema: { id: uid('task'), status: z.enum(TASK_STATUSES), position: z.number().optional(), project_id: uid('project').nullable().optional(), do_on: day.nullable().optional().describe('YYYY-MM-DD or null') },
     readOnly: false,
     run: moveTask,
