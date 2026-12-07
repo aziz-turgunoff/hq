@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Session } from '@supabase/supabase-js';
 import type { Language, Person } from '../../../shared/types';
 import { configError, supabase } from './supabase';
+import { saveMyLanguage, type LangDb } from './langSync';
 import { adoptLang, langEpoch, setLangPersister } from '../i18n';
 
 /**
@@ -143,8 +144,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     setLangPersister(async (lang: Language) => {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const { error } = await supabase.from('people').update({ language: lang }).eq('id', personId);
-        if (!error) {
+        if (await saveMyLanguage(supabase as unknown as LangDb, personId, lang)) {
           setMe((cur) => (cur && cur.id === personId ? { ...cur, language: lang } : cur));
           return true;
         }

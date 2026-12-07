@@ -444,6 +444,40 @@ begin
   select count(*) into n from public.tasks;    if n <> 0 then raise exception 'FAIL % F1 tasks=%', v_check, n; end if;
   select count(*) into n from public.hq_my_task_projects(); if n <> 0 then raise exception 'FAIL % F1 my_task_projects=%', v_check, n; end if;
 
+  -- ============================================================ own language through the RPC
+  v_check := 'rls_set_my_language';
+  perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+  select public.hq_set_my_language('ru') into n; if n <> 1 then raise exception 'FAIL % F1 rows=%', v_check, n; end if;
+  select language into v_text from public.people where id = p_f1;
+  if v_text <> 'ru' then raise exception 'FAIL % F1 language not saved (%)', v_check, v_text; end if;
+  begin
+    perform public.hq_set_my_language('de');
+    ok := true;
+  exception when invalid_parameter_value then ok := false;
+  end;
+  if ok then raise exception 'FAIL % F1 saved an invalid language', v_check; end if;
+  begin
+    perform public.hq_set_my_language(null);
+    ok := true;
+  exception when invalid_parameter_value then ok := false;
+  end;
+  if ok then raise exception 'FAIL % F1 saved a null language', v_check; end if;
+  -- It only touches the caller's row: flipping F1 to en leaves the owner, Islom and F2 on ru.
+  select public.hq_set_my_language('en') into n; if n <> 1 then raise exception 'FAIL % F1 en rows=%', v_check, n; end if;
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  select count(*) into n from public.people where id in (p_owner, p_islom, p_f2) and language <> 'ru';
+  if n <> 0 then raise exception 'FAIL % F1 changed someone else (%)', v_check, n; end if;
+  select language into v_text from public.people where id = p_f1;
+  if v_text <> 'en' then raise exception 'FAIL % F1 en not saved (%)', v_check, v_text; end if;
+  -- No people row: nothing to update, so it fails instead of reporting success.
+  perform set_config('request.jwt.claims', json_build_object('sub', u_none, 'role', 'authenticated')::text, true);
+  begin
+    perform public.hq_set_my_language('en');
+    ok := true;
+  exception when no_data_found then ok := false;
+  end;
+  if ok then raise exception 'FAIL % uninvited user saved a language', v_check; end if;
+
   -- ============================================================ signed in, no people row
   v_check := 'rls_uninvited_sees_nothing';
   perform set_config('request.jwt.claims', json_build_object('sub', u_none, 'role', 'authenticated')::text, true);
@@ -475,7 +509,8 @@ begin
   end loop;
   foreach v_text in array array['public.hq_me()', 'public.hq_is_owner()', 'public.hq_is_cofounder(null)',
                                 'public.hq_can_see_board(null)', 'public.hq_can_create_projects()',
-                                'public.hq_is_my_task_in(null, null)', 'public.hq_my_task_projects()'] loop
+                                'public.hq_is_my_task_in(null, null)', 'public.hq_my_task_projects()',
+                                'public.hq_set_my_language(''en'')'] loop
     begin
       -- Select the value itself: an unused stable call can be planned away, skipping the check.
       execute 'select (' || v_text || ')::text' into v_tbl;
