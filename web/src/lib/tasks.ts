@@ -45,7 +45,11 @@ const ALL_FIELDS: readonly TaskField[] = [
   'position',
 ];
 
-/** What an assignee who is not owner/cofounder may change: tasks_guard's free columns (+ do_on on their own task). */
+/**
+ * What an assignee who is not owner/cofounder may change on a task: tasks_guard's free columns. `do_on`
+ * is listed because the task sheet and board treat it as a field of the task, but it is not a tasks
+ * column: it is the viewer's private plan in task_plans (006), written through setDoOn.
+ */
 export const FRIEND_FIELDS = ['status', 'notes', 'position', 'do_on'] as const satisfies readonly TaskField[];
 
 export interface Viewer {
@@ -63,7 +67,7 @@ export interface TaskAccess {
   canComment: boolean;
 }
 
-/** do_on is the assignee's own plan; the owner also plans his personal tasks. Nobody sets it on someone else's task. */
+/** do_on is the viewer's private plan (task_plans, 006): the assignee's own, and the owner also plans his personal tasks. Nobody plans someone else's task. */
 export function canSetDoOn(task: Pick<Task, 'project_id' | 'assignee_id'>, viewer: Viewer | null): boolean {
   if (!viewer) return false;
   return task.assignee_id === viewer.id || (task.project_id === null && viewer.is_owner);
@@ -72,8 +76,9 @@ export function canSetDoOn(task: Pick<Task, 'project_id' | 'assignee_id'>, viewe
 /**
  * The task sheet's "Do on" field (spec §5.1, §6.1): 'edit' when the viewer may plan the task as the
  * draft stands; 'moved' when he could, but the draft changes the saved project or assignee (the
- * database clears do_on on that change, 005, so the field hides and nothing is sent); 'hidden'
- * otherwise. Nobody else is shown the value at all, not even read-only: it is the assignee's plan.
+ * database deletes the task's plans on that change, 006, so the field hides and nothing is sent);
+ * 'hidden' otherwise. Nobody else is shown the value at all, not even read-only: it is the viewer's
+ * own private plan.
  */
 export function doOnField(input: {
   isNew: boolean;

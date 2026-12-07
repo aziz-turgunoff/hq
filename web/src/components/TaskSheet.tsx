@@ -111,7 +111,7 @@ export function TaskSheet(props: TaskSheetProps) {
   }, [open]);
 
   const isNew = task === null;
-  const set =<K extends keyof TaskFormValues>(k: K, v: TaskFormValues[K]) => {
+  const set = <K extends keyof TaskFormValues>(k: K, v: TaskFormValues[K]) => {
     setDraft((d) => {
       const next = { ...d, [k]: v };
       // Personal tasks are the owner's own; moving into a project leaves the assignee as it was.

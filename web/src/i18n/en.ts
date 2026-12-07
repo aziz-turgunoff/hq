@@ -381,6 +381,7 @@ export const en = {
   'search.people': 'People',
   'search.discardTitle': 'Discard changes?',
   'search.discardConfirm': 'Discard',
+  'search.discardText': 'Your edits to this task will be lost.',
   'search.keys': '↑↓ move · Enter open · Esc close',
 
   'lang.ru': 'Русский',

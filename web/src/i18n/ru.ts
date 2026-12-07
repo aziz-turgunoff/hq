@@ -382,7 +382,8 @@ export const ru: Record<keyof typeof en, string> = {
   'search.tasks': 'Задачи',
   'search.people': 'Люди',
   'search.discardTitle': 'Отменить изменения?',
-  'search.discardConfirm': 'Отменить',
+  'search.discardConfirm': 'Сбросить',
+  'search.discardText': 'Изменения в задаче будут потеряны.',
   'search.keys': '↑↓ выбор · Enter открыть · Esc закрыть',
 
   'lang.ru': 'Русский',

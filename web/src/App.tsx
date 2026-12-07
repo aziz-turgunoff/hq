@@ -193,7 +193,7 @@ function Shell() {
         <ConfirmDialog
           open={discardOpen}
           title={t('search.discardTitle')}
-          message=""
+          message={t('search.discardText')}
           confirmLabel={t('search.discardConfirm')}
           onConfirm={() => {
             setDiscardOpen(false);
