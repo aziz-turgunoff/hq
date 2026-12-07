@@ -3,6 +3,7 @@ import type { Task } from '../../../shared/types';
 import {
   FRIEND_FIELDS,
   canCreateTask,
+  canSetDoOn,
   canRemoveMember,
   dueState,
   endPosition,
@@ -141,6 +142,9 @@ describe('do_on access', () => {
   it('cofounder_plans_only_a_task_assigned_to_him', () => {
     expect(taskAccess(task({ assignee_id: 'islom' }), ISLOM, members).fields.has('do_on')).toBe(true);
     expect(taskAccess(task({ assignee_id: 'friend' }), ISLOM, members).fields.has('do_on')).toBe(false);
+  });
+  it('nobody_signed_in_cannot_plan', () => {
+    expect(canSetDoOn(task(), null)).toBe(false);
   });
   it('friend_cannot_write_repeat_rule', () => {
     expect(restrictPatch({ repeat_rule: 'daily' }, taskAccess(task(), FRIEND, []))).toEqual({});

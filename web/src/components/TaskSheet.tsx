@@ -80,6 +80,8 @@ export function TaskSheet(props: TaskSheetProps) {
   const [titleError, setTitleError] = useState(false);
   // False while the repeat control holds an incomplete rule (weekly without a day, day out of range).
   const [repeatValid, setRepeatValid] = useState(true);
+  // Bumped in the same effect that replaces the draft, so RepeatField remounts with it (never earlier).
+  const [formEpoch, setFormEpoch] = useState(0);
   const { lang } = useLang();
 
   useEffect(() => {
@@ -91,6 +93,7 @@ export function TaskSheet(props: TaskSheetProps) {
     setError(null);
     setTitleError(false);
     setRepeatValid(true);
+    setFormEpoch((n) => n + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, task?.id]);
 
@@ -242,7 +245,7 @@ export function TaskSheet(props: TaskSheetProps) {
               </div>
             )}
             <TextField label={t('task.due')} type="date" value={draft.due_date} onChange={(e) => set('due_date', e.target.value)} />
-            <RepeatField key={`${open}-${task?.id ?? 'new'}`} value={draft.repeat_rule} onChange={(rule, valid) => { set('repeat_rule', rule); setRepeatValid(valid); }} />
+            <RepeatField key={formEpoch} value={draft.repeat_rule} onChange={(rule, valid) => { set('repeat_rule', rule); setRepeatValid(valid); }} />
             <div className="field">
               <span className="field-label">{t('task.area')}</span>
               <div className="task-areas" role="group" aria-label={t('task.area')}>
@@ -263,7 +266,7 @@ export function TaskSheet(props: TaskSheetProps) {
             <ListRow title={t('task.project')} detail={projectLabel || t('project.empty')} />
             <ListRow title={t('task.assignee')} detail={nameOf(draft.assignee_id)} />
             <ListRow title={t('task.due')} detail={draft.due_date ? shortDay(draft.due_date) : t('project.empty')} />
-            {draft.do_on && <ListRow title={t('task.doOn')} detail={shortDay(draft.do_on)} />}
+            {!showDoOn && draft.do_on && <ListRow title={t('task.doOn')} detail={shortDay(draft.do_on)} />}
             {draft.repeat_rule && <ListRow title={t('repeat.title')} detail={repeatText(draft.repeat_rule)} />}
             <ListRow title={t('task.area')} detail={areaLabel(draft.area)} />
             {draft.money_flag && <ListRow title={t('task.flagMoney')} detail="✓" />}

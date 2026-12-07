@@ -4,47 +4,9 @@
 // does not validate hand-built rules).
 import { useState } from 'react';
 import { t, useLang } from '../i18n';
-import { formatRepeat, parseRepeat, repeatLabel, type RepeatRule } from '../lib/repeat';
+import { formatRepeat, repeatLabel } from '../lib/repeat';
+import { draftOf, inRange, ruleOfDraft, type Draft, type Kind } from '../lib/repeatDraft';
 import { Chip, SegmentedControl, TextField } from '../ui';
-
-type Kind = 'none' | RepeatRule['kind'];
-
-interface Draft {
-  kind: Kind;
-  days: number[];
-  day: string;
-  n: string;
-}
-
-const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
-
-function draftOf(value: string): Draft {
-  const r = parseRepeat(value || null);
-  return {
-    kind: r?.kind ?? 'none',
-    days: r?.kind === 'weekly' ? r.days : [],
-    day: r?.kind === 'monthly' ? String(r.day) : '',
-    n: r?.kind === 'every' ? String(r.n) : '',
-  };
-}
-
-const inRange = (s: string, lo: number, hi: number) => /^\d{1,3}$/.test(s) && Number(s) >= lo && Number(s) <= hi;
-
-/** The rule a draft stands for: '' for none, null while it is incomplete or out of range. */
-export function ruleOfDraft(d: Draft): RepeatRule | '' | null {
-  switch (d.kind) {
-    case 'none':
-      return '';
-    case 'daily':
-      return { kind: 'daily' };
-    case 'weekly':
-      return d.days.length > 0 ? { kind: 'weekly', days: d.days } : null;
-    case 'monthly':
-      return inRange(d.day, 1, 31) ? { kind: 'monthly', day: Number(d.day) } : null;
-    case 'every':
-      return inRange(d.n, 1, 999) ? { kind: 'every', n: Number(d.n) } : null;
-  }
-}
 
 export interface RepeatFieldProps {
   /** Stored rule text, '' for none. Read when the field mounts; remount (key) to reset. */
@@ -52,6 +14,8 @@ export interface RepeatFieldProps {
   /** `rule` is the stored text ('' while none or invalid); `valid` is false until the rule is complete. */
   onChange: (rule: string, valid: boolean) => void;
 }
+
+const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 
 export function RepeatField({ value, onChange }: RepeatFieldProps) {
   const { lang } = useLang();
