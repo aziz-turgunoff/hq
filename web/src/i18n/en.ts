@@ -308,6 +308,18 @@ export const en = {
   'state.configTitle': 'This build is not configured',
   'state.configText': 'The Supabase key is missing from this build, so HQ360 cannot connect. Rebuild with the key set.',
 
+  'repeat.daily': 'Every day',
+  'repeat.weekly': 'Every {days}',
+  'repeat.monthly': 'Monthly on day {day}',
+  'repeat.every': 'Every {n} days',
+  'repeat.d1': 'Mon',
+  'repeat.d2': 'Tue',
+  'repeat.d3': 'Wed',
+  'repeat.d4': 'Thu',
+  'repeat.d5': 'Fri',
+  'repeat.d6': 'Sat',
+  'repeat.d7': 'Sun',
+
   'lang.ru': 'Русский',
   'lang.en': 'English',
 } as const;

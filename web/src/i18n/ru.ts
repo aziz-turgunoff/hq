@@ -310,6 +310,18 @@ export const ru: Record<keyof typeof en, string> = {
   'state.configTitle': 'Сборка не настроена',
   'state.configText': 'В этой сборке нет ключа Supabase, поэтому HQ360 не может подключиться. Пересоберите с ключом.',
 
+  'repeat.daily': 'Каждый день',
+  'repeat.weekly': 'Каждый {days}',
+  'repeat.monthly': 'Ежемесячно, {day}-го числа',
+  'repeat.every': 'Каждые {n} дн.',
+  'repeat.d1': 'пн',
+  'repeat.d2': 'вт',
+  'repeat.d3': 'ср',
+  'repeat.d4': 'чт',
+  'repeat.d5': 'пт',
+  'repeat.d6': 'сб',
+  'repeat.d7': 'вс',
+
   'lang.ru': 'Русский',
   'lang.en': 'English',
 };

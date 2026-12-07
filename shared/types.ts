@@ -87,6 +87,12 @@ export interface Task {
   updated_at: Timestamp;
   /** set by trigger when status becomes 'done', cleared when it leaves 'done' */
   done_at: Timestamp | null;
+  /** the day the task is planned for (v2); the due date stays the deadline */
+  do_on: DateString | null;
+  /** daily | weekly:1,4 | monthly:31 | every:14 (see web/src/lib/repeat.ts) */
+  repeat_rule: string | null;
+  /** shared by the occurrences of one repeating task */
+  series_id: Uuid | null;
 }
 
 export interface TaskComment {
