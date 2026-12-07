@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+
+/** Something every page header shows at the end of its bar, before its own actions (the phone search button). */
+export const HeaderExtraContext = createContext<ReactNode>(null);
 
 export interface LargeTitleHeaderProps {
   title: ReactNode;
@@ -21,6 +24,7 @@ export function LargeTitleHeader({ title, eyebrow, subtitle, actions, leading }:
   const bar = useRef<HTMLDivElement>(null);
   const big = useRef<HTMLHeadingElement>(null);
   const [collapsed, setCollapsed] = useState(false);
+  const extra = useContext(HeaderExtraContext);
 
   useEffect(() => {
     let raf = 0;
@@ -52,7 +56,10 @@ export function LargeTitleHeader({ title, eyebrow, subtitle, actions, leading }:
           <div className="navbar-title" aria-hidden={!collapsed}>
             {title}
           </div>
-          <div className="navbar-side is-end">{actions}</div>
+          <div className="navbar-side is-end">
+            {extra}
+            {actions}
+          </div>
         </div>
       </div>
       <header className="large-header">

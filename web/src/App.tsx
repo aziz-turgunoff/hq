@@ -3,7 +3,9 @@ import { t, useLang, type TKey } from './i18n';
 import { useAuth } from './lib/auth';
 import { navigate, projectOrigin, tabOf, useRoute, type Tab } from './lib/router';
 import { configError } from './lib/supabase';
-import { Avatar, Icon, Logo, useToast, type IconName } from './ui';
+import { Avatar, HeaderExtraContext, Icon, IconButton, Logo, useToast, type IconName } from './ui';
+import { SearchPalette } from './components/SearchPalette';
+import { isSearchShortcut, shortcutLabel } from './lib/search';
 import Login from './screens/Login';
 import Today from './screens/Today';
 import Board from './screens/Board';
@@ -51,6 +53,22 @@ function Shell() {
   const { me, isOwner, isCofounder, meStatus, refreshMe } = useAuth();
   const route = useRoute();
   const toast = useToast();
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  // Ctrl+K / Cmd+K opens the search palette from anywhere, also while typing in a field.
+  // Opening is idempotent: a second press while it is open changes nothing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isSearchShortcut(e)) return;
+      e.preventDefault();
+      setSearchOpen(true);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const openSearch = () => setSearchOpen(true);
+  // Phone: every page header shows this before its own actions (hidden on laptops by CSS).
+  const searchButton = <IconButton className="search-trigger" icon="search" label={t('search.open')} onClick={openSearch} />;
 
   // A failed profile refresh keeps the current profile and offers a retry (never "Not invited").
   useEffect(() => {
@@ -85,78 +103,86 @@ function Shell() {
   };
 
   return (
-    <div className="app">
-      <aside className="sidebar" aria-label={t('app.name')}>
-        <div className="sidebar-brand">
-          <Logo size={28} />
-          {t('app.name')}
-        </div>
-        <nav className="sidebar-nav">
-          {tabs
-            .filter((x) => x.id !== 'settings')
-            .map((x) => (
-              <button
-                key={x.id}
-                type="button"
-                className="side-item"
-                aria-current={active === x.id ? 'page' : undefined}
-                onClick={() => go(x.id)}
-              >
-                <Icon name={x.icon} size={20} />
-                {t(x.label)}
-              </button>
-            ))}
-        </nav>
-        <div className="sidebar-spacer" />
-        <nav className="sidebar-nav">
-          <button
-            type="button"
-            className="side-item"
-            aria-current={active === 'settings' ? 'page' : undefined}
-            onClick={() => go('settings')}
-          >
-            <Icon name="settings" size={20} />
-            {t('nav.settings')}
+    <HeaderExtraContext.Provider value={searchButton}>
+      <div className="app">
+        <aside className="sidebar" aria-label={t('app.name')}>
+          <div className="sidebar-brand">
+            <Logo size={28} />
+            {t('app.name')}
+          </div>
+          <button type="button" className="side-search" onClick={openSearch}>
+            <Icon name="search" size={16} />
+            <span className="side-search-label">{t('search.open')}</span>
+            <kbd className="search-kbd">{shortcutLabel()}</kbd>
           </button>
-        </nav>
-        {me && (
-          <button type="button" className="side-account" onClick={() => go('settings')}>
-            <Avatar name={me.name} size={32} />
-            <span className="side-account-text">
-              <span className="side-account-name">{me.name}</span>
-              <span className="side-account-handle">@{me.telegram_username}</span>
-            </span>
-          </button>
-        )}
-      </aside>
+          <nav className="sidebar-nav">
+            {tabs
+              .filter((x) => x.id !== 'settings')
+              .map((x) => (
+                <button
+                  key={x.id}
+                  type="button"
+                  className="side-item"
+                  aria-current={active === x.id ? 'page' : undefined}
+                  onClick={() => go(x.id)}
+                >
+                  <Icon name={x.icon} size={20} />
+                  {t(x.label)}
+                </button>
+              ))}
+          </nav>
+          <div className="sidebar-spacer" />
+          <nav className="sidebar-nav">
+            <button
+              type="button"
+              className="side-item"
+              aria-current={active === 'settings' ? 'page' : undefined}
+              onClick={() => go('settings')}
+            >
+              <Icon name="settings" size={20} />
+              {t('nav.settings')}
+            </button>
+          </nav>
+          {me && (
+            <button type="button" className="side-account" onClick={() => go('settings')}>
+              <Avatar name={me.name} size={32} />
+              <span className="side-account-text">
+                <span className="side-account-name">{me.name}</span>
+                <span className="side-account-handle">@{me.telegram_username}</span>
+              </span>
+            </button>
+          )}
+        </aside>
 
-      <main className="main">
-        {projectId ? (
-          <Project key={projectId} id={projectId} />
-        ) : Screen ? (
-          <Screen />
-        ) : (
-          <Suspense fallback={null}>
-            <Gallery />
-          </Suspense>
-        )}
-      </main>
+        <main className="main">
+          {projectId ? (
+            <Project key={projectId} id={projectId} />
+          ) : Screen ? (
+            <Screen />
+          ) : (
+            <Suspense fallback={null}>
+              <Gallery />
+            </Suspense>
+          )}
+        </main>
 
-      <nav className="tabbar" aria-label={t('app.name')}>
-        {tabs.map((x) => (
-          <button
-            key={x.id}
-            type="button"
-            className="tab"
-            aria-current={active === x.id ? 'page' : undefined}
-            onClick={() => go(x.id)}
-          >
-            <Icon name={x.icon} size={25} weight={active === x.id ? 2 : 1.7} />
-            <span className="tab-label">{t(x.label)}</span>
-          </button>
-        ))}
-      </nav>
-    </div>
+        <nav className="tabbar" aria-label={t('app.name')}>
+          {tabs.map((x) => (
+            <button
+              key={x.id}
+              type="button"
+              className="tab"
+              aria-current={active === x.id ? 'page' : undefined}
+              onClick={() => go(x.id)}
+            >
+              <Icon name={x.icon} size={25} weight={active === x.id ? 2 : 1.7} />
+              <span className="tab-label">{t(x.label)}</span>
+            </button>
+          ))}
+        </nav>
+        <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} isOwner={isOwner} />
+      </div>
+    </HeaderExtraContext.Provider>
   );
 }
 

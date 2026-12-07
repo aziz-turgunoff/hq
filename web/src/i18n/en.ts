@@ -365,6 +365,20 @@ export const en = {
   'plan.pickDateHint': 'The task shows on that day, or under Later when it is past this week.',
   'plan.move': 'Move',
 
+  'search.title': 'Search',
+  'search.open': 'Search',
+  'search.placeholder': 'Projects, tasks, people…',
+  'search.placeholderFriend': 'Projects, tasks…',
+  'search.loading': 'Loading…',
+  'search.error': 'Could not load the data to search.',
+  'search.empty': 'Nothing found for “{q}”.',
+  'search.start': 'Type to find a project, task or person.',
+  'search.startFriend': 'Type to find a project or task.',
+  'search.projects': 'Projects',
+  'search.tasks': 'Tasks',
+  'search.people': 'People',
+  'search.keys': '↑↓ move · Enter open · Esc close',
+
   'lang.ru': 'Русский',
   'lang.en': 'English',
 } as const;

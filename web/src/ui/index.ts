@@ -11,7 +11,7 @@ export { Avatar, initials } from './Avatar';
 export { EmptyState } from './EmptyState';
 export { Skeleton, SkeletonText } from './Skeleton';
 export { ToastProvider, useToast, type ToastOptions, type ToastCloseReason } from './Toast';
-export { LargeTitleHeader, PageShell } from './PageShell';
+export { LargeTitleHeader, PageShell, HeaderExtraContext } from './PageShell';
 export { Spinner } from './Spinner';
 export { Logo } from './Logo';
 export { useMediaQuery, useIsDesktop, useReducedMotion, useDelayed, DESKTOP_QUERY } from './hooks';

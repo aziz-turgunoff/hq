@@ -367,6 +367,20 @@ export const ru: Record<keyof typeof en, string> = {
   'plan.pickDateHint': 'Задача появится в этот день или в «Позже», если день после этой недели.',
   'plan.move': 'Перенести',
 
+  'search.title': 'Поиск',
+  'search.open': 'Поиск',
+  'search.placeholder': 'Проекты, задачи, люди…',
+  'search.placeholderFriend': 'Проекты, задачи…',
+  'search.loading': 'Загрузка…',
+  'search.error': 'Не удалось загрузить данные для поиска.',
+  'search.empty': 'По запросу «{q}» ничего не найдено.',
+  'search.start': 'Введите, чтобы найти проект, задачу или человека.',
+  'search.startFriend': 'Введите, чтобы найти проект или задачу.',
+  'search.projects': 'Проекты',
+  'search.tasks': 'Задачи',
+  'search.people': 'Люди',
+  'search.keys': '↑↓ выбор · Enter открыть · Esc закрыть',
+
   'lang.ru': 'Русский',
   'lang.en': 'English',
 };

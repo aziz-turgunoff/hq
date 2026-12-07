@@ -440,3 +440,35 @@
     animation-name: fade-in;
   }
 }
+
+/* ---------- Search entry points ---------- */
+.search-trigger {
+  color: var(--label-2);
+}
+@media (min-width: 900px) {
+  .search-trigger {
+    display: none; /* laptops use the sidebar entry and Ctrl K */
+  }
+}
+.side-search {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  min-height: 36px;
+  margin: 0 0 var(--s-4);
+  padding: 0 var(--s-3);
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--fill);
+  color: var(--label-2);
+  font: var(--t-subhead);
+  cursor: pointer;
+}
+.side-search:hover {
+  background: color-mix(in srgb, var(--fill) 100%, var(--fill-2));
+}
+.side-search-label {
+  flex: 1;
+  text-align: left;
+}

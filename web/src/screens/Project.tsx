@@ -34,6 +34,7 @@ import {
 } from '../lib/data';
 import { cancelPendingDelete, commitPendingDelete, schedulePendingDelete, usePendingDeletes } from '../lib/pendingDeletes';
 import { between } from '../lib/position';
+import { clearPendingTask, usePendingTask } from '../lib/openTask';
 import { PERSONAL, goBack, isUuid, projectOrigin } from '../lib/router';
 import { stageColor, stageLabel } from '../lib/stages';
 import {
@@ -209,6 +210,15 @@ export default function Project({ id }: { id: string }) {
   const projectGone = !personal && hidden.has(id);
 
   const accessOf = useCallback((task: Task) => taskAccess(task, viewer, members), [viewer?.id, viewer?.is_owner, members]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Search palette hand-off: open the asked-for task once this page has its tasks.
+  const pendingTask = usePendingTask();
+  useEffect(() => {
+    if (!pendingTask || state !== 'ready') return;
+    const x = tasks.find((y) => y.id === pendingTask);
+    if (x) setTaskSheet({ open: true, id: x.id, status: x.status });
+    clearPendingTask();
+  }, [pendingTask, state, tasks]);
 
   // The sheet keeps its last task during the exit animation.
   const sheetTask = taskSheet.id ? (byId.get(taskSheet.id) ?? null) : null;
