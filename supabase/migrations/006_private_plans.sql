@@ -24,6 +24,9 @@
 -- authenticated. hq_repeat_next() stays definer for the reason in 005's header.
 
 -- ---------------------------------------------------------------- 1. task_plans
+-- Blocks concurrent v2 writes to tasks.do_on between the copy in step 3 and the column drop in step 8.
+lock table public.tasks in share row exclusive mode;
+
 create table if not exists public.task_plans (
   task_id   uuid not null references public.tasks(id) on delete cascade,
   person_id uuid not null default public.hq_me() references public.people(id) on delete cascade,

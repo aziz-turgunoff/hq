@@ -76,12 +76,16 @@ declare
   -- private plans and the series fix (migration 006)
   t_mb1   constant uuid := 'd0000000-0000-4000-8000-000000000012';
   t_mb2   constant uuid := 'd0000000-0000-4000-8000-000000000013';
+  t_up    constant uuid := 'd0000000-0000-4000-8000-000000000014';
+  t_cas   constant uuid := 'd0000000-0000-4000-8000-000000000015';
   r        record;
   v_date   date;
   v_series uuid;
   v_next   uuid;
   v_want   date;
   v_today  constant date := (now() at time zone 'Asia/Tashkent')::date;
+  v_ts     timestamptz;
+  v_ts2    timestamptz;
 
   c_f1  constant uuid := 'f0000000-0000-4000-8000-000000000001';
 
@@ -782,6 +786,43 @@ begin
   if n <> 0 then raise exception 'FAIL % activity_log has % task_plans rows', v_check, n; end if;
   select count(*) into n from public.activity_log where before ? 'do_on' or after ? 'do_on';
   if n <> 0 then raise exception 'FAIL % activity_log still holds do_on in % rows', v_check, n; end if;
+
+  v_check := 'rls_plan_write_keeps_task_updated_at';
+  -- The tasks trigger sets updated_at := now() (the transaction's start), so the task is inserted
+  -- with an updated_at in the past: a plan write that touched tasks would move it to now().
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  insert into public.tasks (id, project_id, title, assignee_id, visibility, updated_at)
+    values (t_up, pr4, 'Plan write leaves updated_at', p_f1, 'board', now() - interval '1 day');
+  perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+  select updated_at into v_ts from public.tasks where id = t_up;
+  if v_ts is null or v_ts >= now() - interval '1 hour' then raise exception 'FAIL % setup: updated_at=%', v_check, v_ts; end if;
+  insert into public.task_plans (task_id, do_on) values (t_up, v_today + 1)
+    on conflict (task_id, person_id) do update set do_on = excluded.do_on;
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % plan insert rows=%', v_check, n; end if;
+  insert into public.task_plans (task_id, do_on) values (t_up, v_today + 2)
+    on conflict (task_id, person_id) do update set do_on = excluded.do_on;
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % plan update rows=%', v_check, n; end if;
+  select updated_at into v_ts2 from public.tasks where id = t_up;
+  if v_ts2 is distinct from v_ts then raise exception 'FAIL % tasks.updated_at moved from % to % by a plan write', v_check, v_ts, v_ts2; end if;
+
+  v_check := 'rls_plans_cascade';
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  insert into public.tasks (id, project_id, title, assignee_id, visibility)
+    values (t_cas, pr4, 'Plan goes with the task', p_f1, 'board');
+  perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+  insert into public.task_plans (task_id, do_on) values (t_cas, v_today);
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % plan rows=%', v_check, n; end if;
+  set local role service_role;
+  select count(*) into n from public.task_plans where task_id = t_cas;
+  set local role authenticated;
+  if n <> 1 then raise exception 'FAIL % setup: plans on the task=% (want 1)', v_check, n; end if;
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  delete from public.tasks where id = t_cas;
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % task delete rows=%', v_check, n; end if;
+  set local role service_role;
+  select count(*) into n from public.task_plans where task_id = t_cas;
+  set local role authenticated;
+  if n <> 0 then raise exception 'FAIL % plans left after the task was deleted (rows=%)', v_check, n; end if;
 
   v_check := 'rls_repeat_after_moved_back';
   -- Ticking an occurrence done creates the next one unless another occurrence is still open.
