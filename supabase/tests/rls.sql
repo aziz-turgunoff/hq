@@ -73,6 +73,9 @@ declare
   t_svc   constant uuid := 'd0000000-0000-4000-8000-00000000000f';
   t_ser1  constant uuid := 'd0000000-0000-4000-8000-000000000010';
   t_ser2  constant uuid := 'd0000000-0000-4000-8000-000000000011';
+  -- private plans and the series fix (migration 006)
+  t_mb1   constant uuid := 'd0000000-0000-4000-8000-000000000012';
+  t_mb2   constant uuid := 'd0000000-0000-4000-8000-000000000013';
   r        record;
   v_date   date;
   v_series uuid;
@@ -623,7 +626,6 @@ begin
   v_check := 'rls_repeat_by_friend';
   insert into public.tasks (id, project_id, title, notes, assignee_id, visibility, due_date, repeat_rule, money_flag)
     values (t_rep2, pr4, 'Friend repeats', 'keep me', p_f1, 'board', v_today, 'weekly:1,4', true);
-  update public.tasks set do_on = v_today where id = t_rep2;
   select series_id, created_by into v_series, v_uuid from public.tasks where id = t_rep2;
   if v_uuid is distinct from p_owner then raise exception 'FAIL % original created_by=% (want owner)', v_check, v_uuid; end if;
   v_date := public.hq_next_due('weekly:1,4', v_today, v_today);
@@ -633,7 +635,7 @@ begin
   select id into v_next from public.tasks where series_id = v_series and id <> t_rep2;
   if v_next is null then raise exception 'FAIL % friend cannot see the next task', v_check; end if;
   select count(*) into n from public.tasks
-    where id = v_next and assignee_id = p_f1 and status = 'todo' and due_date = v_date and do_on is null
+    where id = v_next and assignee_id = p_f1 and status = 'todo' and due_date = v_date
       and title = 'Friend repeats' and notes = 'keep me' and visibility = 'board' and money_flag
       and repeat_rule = 'weekly:1,4' and created_by is not distinct from v_uuid;
   if n <> 1 then raise exception 'FAIL % next task fields not copied as expected', v_check; end if;
@@ -653,56 +655,174 @@ begin
   end;
   if ok then raise exception 'FAIL % friend changed repeat_rule', v_check; end if;
 
-  v_check := 'rls_do_on_rules';
+  -- ============================================================ private plans (migration 006)
+  -- A plan (task_plans row) belongs to its person: nobody else reads or writes it. "Nothing was
+  -- written" is counted as service_role, which bypasses RLS, so it covers every person's rows.
+  v_check := 'plan_column_gone';
   perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  select count(*) into n from information_schema.columns
+   where table_schema = 'public' and table_name = 'tasks' and column_name = 'do_on';
+  if n <> 0 then raise exception 'FAIL % tasks.do_on still exists', v_check; end if;
+
+  v_check := 'rls_plans_private';
   insert into public.tasks (id, project_id, title, assignee_id, visibility)
     values (t_do1, pr4, 'Friend plans', p_f1, 'board');
+  -- Islom cofounds P1 only; make him a cofounder of the plan board project for this check.
+  insert into public.project_members (project_id, person_id, role) values (pr4, p_islom, 'cofounder');
+  perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+  insert into public.task_plans (task_id, do_on) values (t_do1, v_today + 1);
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % friend plan rows=%', v_check, n; end if;
+  select count(*) into n from public.task_plans;
+  if n <> 1 then raise exception 'FAIL % friend sees % plans (want 1)', v_check, n; end if;
+  select count(*) into n from public.task_plans where task_id = t_do1 and person_id = p_f1 and do_on = v_today + 1;
+  if n <> 1 then raise exception 'FAIL % plan not saved as the friend''s own', v_check; end if;
+  -- The app's upsert (on conflict task_id, person_id; person_id from the default) moves the day.
+  insert into public.task_plans (task_id, do_on) values (t_do1, v_today + 2)
+    on conflict (task_id, person_id) do update set do_on = excluded.do_on;
+  select count(*) into n from public.task_plans where task_id = t_do1 and do_on = v_today + 2;
+  if n <> 1 then raise exception 'FAIL % upsert did not move the plan', v_check; end if;
+  -- The owner and the cofounder both see the task, but not the friend's plan on it.
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  select count(*) into n from public.tasks where id = t_do1;           if n <> 1 then raise exception 'FAIL % owner cannot see the task', v_check; end if;
+  select count(*) into n from public.task_plans where task_id = t_do1; if n <> 0 then raise exception 'FAIL % owner sees the friend plan', v_check; end if;
+  perform set_config('request.jwt.claims', json_build_object('sub', u_islom, 'role', 'authenticated')::text, true);
+  select count(*) into n from public.tasks where id = t_do1;           if n <> 1 then raise exception 'FAIL % cofounder cannot see the task', v_check; end if;
+  select count(*) into n from public.task_plans where task_id = t_do1; if n <> 0 then raise exception 'FAIL % cofounder sees the friend plan', v_check; end if;
+
+  v_check := 'rls_plans_who_may_plan';
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
   insert into public.tasks (id, project_id, title, assignee_id, visibility)
     values (t_do2, pr4, 'Owner plans', p_owner, 'board');
-  -- A friend sets do_on on their own task.
+  insert into public.tasks (id, project_id, title) values (t_do3, null, 'Personal plan, no assignee');
+  -- Each refused write either raises or writes 0 rows.
   perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
-  update public.tasks set do_on = v_today + 1 where id = t_do1;
-  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % friend do_on own rows=%', v_check, n; end if;
-  select do_on into v_date from public.tasks where id = t_do1;
-  if v_date is distinct from v_today + 1 then raise exception 'FAIL % friend do_on not saved (%)', v_check, v_date; end if;
-  -- do_on does not open the other columns.
   begin
-    update public.tasks set do_on = v_today, title = 'renamed' where id = t_do1;
-    ok := true;
-  exception when insufficient_privilege then ok := false;
-  end;
-  if ok then raise exception 'FAIL % friend renamed a task while setting do_on', v_check; end if;
-  -- On someone else's task: 42501 or 0 rows, and nothing changes.
-  begin
-    update public.tasks set do_on = v_today where id = t_do2;
+    insert into public.task_plans (task_id, do_on) values (t_do2, v_today);
     get diagnostics n = row_count;
     ok := n > 0;
-  exception when insufficient_privilege then ok := false;
+  exception when insufficient_privilege or check_violation then ok := false;
   end;
-  if ok then raise exception 'FAIL % friend set do_on on the owner task', v_check; end if;
+  if ok then raise exception 'FAIL % friend planned a task assigned to the owner', v_check; end if;
+  begin
+    insert into public.task_plans (task_id, person_id, do_on) values (t_do1, p_owner, v_today);
+    get diagnostics n = row_count;
+    ok := n > 0;
+  exception when insufficient_privilege or check_violation then ok := false;
+  end;
+  if ok then raise exception 'FAIL % friend wrote a plan in the owner''s name', v_check; end if;
+  begin
+    update public.task_plans set person_id = p_owner where task_id = t_do1;
+    get diagnostics n = row_count;
+    ok := n > 0;
+  exception when insufficient_privilege or check_violation then ok := false;
+  end;
+  if ok then raise exception 'FAIL % friend handed their plan to the owner', v_check; end if;
+  set local role service_role;
+  select count(*) into n from public.task_plans where task_id = t_do2;
+  set local role authenticated;
+  if n <> 0 then raise exception 'FAIL % plans on the owner task=% (want 0)', v_check, n; end if;
+  set local role service_role;
+  select count(*) into n from public.task_plans where task_id = t_do1;
+  set local role authenticated;
+  if n <> 1 then raise exception 'FAIL % plans on the friend task=% (want 1)', v_check, n; end if;
+  set local role service_role;
+  select count(*) into n from public.task_plans where task_id = t_do1 and person_id = p_f1 and do_on = v_today + 2;
+  set local role authenticated;
+  if n <> 1 then raise exception 'FAIL % the friend''s own plan changed', v_check; end if;
+  -- The owner plans his personal task with no assignee, but not a friend's project task.
   perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
-  select do_on into v_date from public.tasks where id = t_do2;
-  if v_date is not null then raise exception 'FAIL % owner task do_on=%', v_check, v_date; end if;
-  -- An edit that keeps assignee and project keeps do_on.
-  update public.tasks set title = 'Friend plans (renamed)' where id = t_do1;
-  select do_on into v_date from public.tasks where id = t_do1;
-  if v_date is distinct from v_today + 1 then raise exception 'FAIL % do_on lost on a plain edit (%)', v_check, v_date; end if;
-  -- Reassigning clears it.
+  insert into public.task_plans (task_id, do_on) values (t_do3, v_today);
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % owner personal plan rows=%', v_check, n; end if;
+  begin
+    insert into public.task_plans (task_id, do_on) values (t_do1, v_today);
+    get diagnostics n = row_count;
+    ok := n > 0;
+  exception when insufficient_privilege or check_violation then ok := false;
+  end;
+  if ok then raise exception 'FAIL % owner planned a friend''s project task', v_check; end if;
+  -- The friend can neither see, move nor delete the owner's plan.
+  perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+  select count(*) into n from public.task_plans; if n <> 1 then raise exception 'FAIL % friend sees % plans (want 1)', v_check, n; end if;
+  update public.task_plans set do_on = v_today + 3 where task_id = t_do3;
+  get diagnostics n = row_count; if n <> 0 then raise exception 'FAIL % friend moved the owner plan', v_check; end if;
+  delete from public.task_plans where task_id = t_do3;
+  get diagnostics n = row_count; if n <> 0 then raise exception 'FAIL % friend deleted the owner plan', v_check; end if;
+
+  v_check := 'rls_plans_cleared_on_move';
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  -- A title edit that resends the same assignee and project (as a full-row save does) keeps it.
+  update public.tasks set title = 'Friend plans (renamed)', assignee_id = p_f1, project_id = pr4 where id = t_do1;
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % edit rows=%', v_check, n; end if;
+  set local role service_role;
+  select count(*) into n from public.task_plans where task_id = t_do1;
+  set local role authenticated;
+  if n <> 1 then raise exception 'FAIL % plan lost on a plain edit (rows=%)', v_check, n; end if;
+  -- Reassigning deletes the friend's plan; assigning back does not bring it back.
   update public.tasks set assignee_id = p_owner where id = t_do1;
-  select do_on into v_date from public.tasks where id = t_do1;
-  if v_date is not null then raise exception 'FAIL % do_on kept after reassign (%)', v_check, v_date; end if;
-  -- Moving a personal task into a project clears it.
-  insert into public.tasks (id, project_id, title, assignee_id, do_on)
-    values (t_do3, null, 'Personal plan', p_owner, v_today);
+  set local role service_role;
+  select count(*) into n from public.task_plans where task_id = t_do1;
+  set local role authenticated;
+  if n <> 0 then raise exception 'FAIL % plan kept after reassign (rows=%)', v_check, n; end if;
+  update public.tasks set assignee_id = p_f1 where id = t_do1;
+  set local role service_role;
+  select count(*) into n from public.task_plans where task_id = t_do1;
+  set local role authenticated;
+  if n <> 0 then raise exception 'FAIL % stale plan back after assigning back (rows=%)', v_check, n; end if;
+  -- Moving the owner's planned personal task into a project deletes his plan.
   update public.tasks set project_id = pr4 where id = t_do3;
-  select do_on into v_date from public.tasks where id = t_do3;
-  if v_date is not null then raise exception 'FAIL % do_on kept after personal -> project (%)', v_check, v_date; end if;
+  set local role service_role;
+  select count(*) into n from public.task_plans where task_id = t_do3;
+  set local role authenticated;
+  if n <> 0 then raise exception 'FAIL % plan kept after personal -> project (rows=%)', v_check, n; end if;
+
+  v_check := 'rls_plans_not_logged';
+  insert into public.task_plans (task_id, do_on) values (t_do2, v_today);
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % owner plan rows=%', v_check, n; end if;
+  select count(*) into n from public.activity_log where table_name = 'task_plans';
+  if n <> 0 then raise exception 'FAIL % activity_log has % task_plans rows', v_check, n; end if;
+  select count(*) into n from public.activity_log where before ? 'do_on' or after ? 'do_on';
+  if n <> 0 then raise exception 'FAIL % activity_log still holds do_on in % rows', v_check, n; end if;
+
+  v_check := 'rls_repeat_after_moved_back';
+  -- Ticking an occurrence done creates the next one unless another occurrence is still open.
+  insert into public.tasks (id, project_id, title, assignee_id, due_date, repeat_rule)
+    values (t_mb1, pr4, 'Daily, first moved back', p_owner, v_today - 3, 'daily');
+  select series_id into v_series from public.tasks where id = t_mb1;
+  update public.tasks set status = 'done' where id = t_mb1;
+  select id into v_next from public.tasks where series_id = v_series and id <> t_mb1;
+  if v_next is null then raise exception 'FAIL % first tick created no next occurrence', v_check; end if;
+  update public.tasks set status = 'done' where id = v_next;
+  update public.tasks set status = 'todo', due_date = v_today - 5 where id = t_mb1;
+  update public.tasks set status = 'done' where id = t_mb1;
+  select count(*) into n from public.tasks where series_id = v_series and status <> 'done';
+  if n <> 1 then raise exception 'FAIL % open occurrences=% (want 1)', v_check, n; end if;
+  select count(*) into n from public.tasks
+   where series_id = v_series and status <> 'done'
+     and due_date > (select max(due_date) from public.tasks where series_id = v_series and status = 'done');
+  if n <> 1 then raise exception 'FAIL % open occurrence is not after the done ones', v_check; end if;
+  -- v2's gap: the open occurrence is moved before a done sibling, then ticked. v2 saw a later
+  -- occurrence and stopped, ending the series; stepping from that occurrence's own due date
+  -- would land on the done sibling's (series_id, due_date) and be dropped by ON CONFLICT.
+  insert into public.tasks (id, project_id, title, assignee_id, due_date, repeat_rule)
+    values (t_mb2, pr4, 'Daily, open one moved back', p_owner, v_today, 'daily');
+  select series_id into v_series from public.tasks where id = t_mb2;
+  update public.tasks set status = 'done' where id = t_mb2;
+  select id into v_next from public.tasks where series_id = v_series and id <> t_mb2;
+  if v_next is null then raise exception 'FAIL % gap: first tick created no next occurrence', v_check; end if;
+  update public.tasks set due_date = v_today - 5 where id = v_next;
+  update public.tasks set status = 'done' where id = v_next;
+  select count(*) into n from public.tasks where series_id = v_series and status <> 'done';
+  if n <> 1 then raise exception 'FAIL % gap: open occurrences=% (want 1)', v_check, n; end if;
+  select count(*) into n from public.tasks
+   where series_id = v_series and status <> 'done'
+     and due_date > (select max(due_date) from public.tasks where series_id = v_series and status = 'done');
+  if n <> 1 then raise exception 'FAIL % gap: open occurrence is not after the done ones', v_check; end if;
 
   -- ============================================================ signed in, no people row
   v_check := 'rls_uninvited_sees_nothing';
   perform set_config('request.jwt.claims', json_build_object('sub', u_none, 'role', 'authenticated')::text, true);
   foreach v_tbl in array array['people', 'people_basic', 'projects', 'project_members', 'tasks', 'task_comments',
-                               'money_entries', 'goals', 'usd_rates', 'activity_log'] loop
+                               'money_entries', 'goals', 'usd_rates', 'activity_log', 'task_plans'] loop
     execute format('select count(*) from public.%I', v_tbl) into n;
     if n <> 0 then raise exception 'FAIL % % rows=%', v_check, v_tbl, n; end if;
   end loop;
@@ -719,7 +839,7 @@ begin
   set local role anon;
   perform set_config('request.jwt.claims', json_build_object('role', 'anon')::text, true);
   foreach v_tbl in array array['people', 'people_basic', 'projects', 'project_members', 'tasks', 'task_comments',
-                               'money_entries', 'goals', 'usd_rates', 'activity_log'] loop
+                               'money_entries', 'goals', 'usd_rates', 'activity_log', 'task_plans'] loop
     begin
       execute format('select count(*) from public.%I', v_tbl) into n;
       ok := true;
