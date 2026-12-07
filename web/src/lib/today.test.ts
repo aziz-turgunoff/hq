@@ -185,6 +185,20 @@ describe('parseAmount', () => {
       expect(Number.isNaN(parseAmount(s)), s).toBe(true);
     }
   });
+  it('dot_with_three_digits_groups_thousands', () => {
+    expect(parseAmount('150.000')).toBe(150000);
+    expect(parseAmount('1.200.000')).toBe(1200000);
+    expect(parseAmount('1.200,50')).toBe(1200.5);
+  });
+  it('dot_with_one_or_two_digits_at_the_end_is_a_decimal_point', () => {
+    expect(parseAmount('2.5')).toBe(2.5);
+    expect(parseAmount('99.30')).toBe(99.3);
+  });
+  it('ambiguous_dots_are_rejected_not_guessed', () => {
+    for (const s of ['1200.000', '1.2345', '0.125', '1.200.5', '1.20.000']) {
+      expect(Number.isNaN(parseAmount(s)), s).toBe(true);
+    }
+  });
   it('empty_is_null_and_junk_is_NaN', () => {
     expect(parseAmount('  ')).toBeNull();
     expect(Number.isNaN(parseAmount('abc'))).toBe(true);
