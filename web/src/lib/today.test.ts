@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from '../../../shared/types';
-import { friendOrder, isOverdue, monthStart, parseAmount, todayLists, waitingOnOthers, waitingWho } from './today';
+import { friendOrder, isOverdue, monthStart, parseAmount, waitingOnOthers, waitingWho } from './today';
 
 let n = 0;
 const task = (extra: Partial<Task> = {}): Task => ({
@@ -101,52 +101,6 @@ describe('friendOrder', () => {
     const soon = task({ due_date: '2026-12-07' });
     const done = task({ due_date: '2026-12-01', status: 'done' });
     expect(friendOrder([noDueNew, late, done, noDueOld, soon])).toEqual([soon, late, noDueOld, noDueNew]);
-  });
-});
-
-describe('todayLists', () => {
-  const stages = new Map([
-    ['p-paying', 'paying' as const],
-    ['p-idea', 'idea' as const],
-  ]);
-  const stageOf = (id: string | null) => (id ? (stages.get(id) ?? null) : null);
-
-  it('owner_ranks_own_open_tasks_with_money_first_and_includes_personal', () => {
-    const plain = task({ assignee_id: 'me', project_id: 'p-idea', due_date: '2026-12-30' });
-    const money = task({ assignee_id: 'me', project_id: 'p-idea', money_flag: true });
-    const personal = task({ assignee_id: 'me', project_id: null, due_date: '2026-12-07' });
-    const others = task({ assignee_id: 'friend' });
-    const lists = todayLists({ tasks: [plain, others, personal, money], meId: 'me', isOwner: true, stageOf, now: NOW });
-    expect(lists.mine.map((x) => x.id)).toEqual([money.id, personal.id, plain.id]);
-  });
-
-  it('owner_stage_rule_puts_paying_projects_first_but_not_personal_tasks', () => {
-    const paying = task({ assignee_id: 'me', project_id: 'p-paying' });
-    const personal = task({ assignee_id: 'me', project_id: null, due_date: '2026-12-30' });
-    const lists = todayLists({ tasks: [personal, paying], meId: 'me', isOwner: true, stageOf, now: NOW });
-    expect(lists.mine[0].id).toBe(paying.id);
-  });
-
-  it('owner_gets_the_waiting_list_and_friend_does_not', () => {
-    const w = task({ assignee_id: 'friend' });
-    const own = task({ assignee_id: 'me' });
-    expect(todayLists({ tasks: [w, own], meId: 'me', isOwner: true, stageOf, now: NOW }).waiting).toEqual([w]);
-    const f = todayLists({ tasks: [w, own], meId: 'friend', isOwner: false, stageOf, now: NOW });
-    expect(f.waiting).toEqual([]);
-    expect(f.mine).toEqual([w]);
-  });
-
-  it('friend_orders_by_due_date', () => {
-    const late = task({ assignee_id: 'f', due_date: '2026-12-20' });
-    const soon = task({ assignee_id: 'f', due_date: '2026-12-07' });
-    const lists = todayLists({ tasks: [late, soon], meId: 'f', isOwner: false, stageOf, now: NOW });
-    expect(lists.mine).toEqual([soon, late]);
-  });
-
-  it('keeps_the_original_task_objects', () => {
-    const own = task({ assignee_id: 'me', notes: 'keep me' });
-    const lists = todayLists({ tasks: [own], meId: 'me', isOwner: true, stageOf, now: NOW });
-    expect(lists.mine[0]).toBe(own);
   });
 });
 

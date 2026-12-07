@@ -10,11 +10,11 @@ It never sends a Telegram or any other message. `hq_overdue` only returns data.
 
 | Tool | What it does |
 | --- | --- |
-| `hq_today` | Top 3 ranked open tasks for Azizbek (spec 5.4, Tashkent day) plus "waiting on others" (R20) |
+| `hq_today` | Azizbek's Today board, same as the web app (Tashkent day): `{ top, also, waiting, unassigned, days, later, none }`. See "Today board" below |
 | `hq_overdue` | Open tasks past due (Tashkent day) with assignee name. For nudge drafts. Data only |
 | `hq_list_projects`, `hq_get_project` | Read the board, one project with its tasks |
 | `hq_upsert_project`, `hq_move_project` | Create/update, or move to a stage |
-| `hq_list_tasks`, `hq_upsert_task`, `hq_move_task` | Read, create/update, move |
+| `hq_list_tasks`, `hq_upsert_task`, `hq_move_task` | Read, create/update, move. `hq_upsert_task` takes `do_on` and `repeat_rule`; `hq_move_task` takes `do_on` |
 | `hq_add_money`, `hq_money_summary` | Add an entry, totals (UZS or USD) with per-person split |
 | `hq_list_people` | People and their ids |
 | `hq_brain_search` | Second Brain search (`query`, `limit`) |
@@ -26,6 +26,43 @@ activity log shows who changed what (`claude` or `aziz-si`). New rows are author
 
 `hq_add_money` asks the `usd-rate` Edge Function for the date's rate. If that fails, the entry is
 saved with no rate and the web app's Money screen fills it in later.
+
+## Today board
+
+`hq_today` is built by the web app's own `planBoard` (owner view), so it matches the Today screen:
+
+| Key | Contents |
+| --- | --- |
+| `top` | The auto top 3 of Azizbek's open tasks (spec 5.4 ranking). A task pushed to a later day with `do_on` is not here |
+| `also` | The rest of his tasks due today or overdue |
+| `waiting` | Tasks he is waiting on others for (R20), each with `waiting_on` |
+| `unassigned` | Project tasks nobody holds (due today or overdue first, then those on later days or undated), each with its effective `day` (`do_on`, else `due_date`, else null) |
+| `days` | The next 6 days, tomorrow to today+6: `[{ date, items }]`, his tasks placed by `do_on`, else `due_date` |
+| `later` | His tasks planned beyond today+6 |
+| `none` | His tasks with no day |
+
+`days`, `later` and `none` hold only his own tasks; unassigned ones are all in `unassigned`. Every task carries
+`id, title, status, due_date, do_on, repeat_rule, project, project_id, assignee, money_flag, waiting_flag`.
+The response also has `day`, today's Tashkent date. There is no `limit` any more: `top` is always 3.
+
+## Do-on day and repeat rules
+
+- `do_on` (`YYYY-MM-DD`, or `null` to clear) is the day Azizbek plans to do a task. It is rejected unless the
+  task (after the change) is assigned to Azizbek, or is personal with no other assignee. A task moved or
+  reassigned between personal and project loses its `do_on` in the database.
+- `repeat_rule` is one of `daily`, `weekly:1,4` (ISO weekdays, 1 = Mon .. 7 = Sun), `monthly:N` (N 1..31),
+  `every:N` (N 1..999 days), or `null` to stop repeating. Anything else is an error listing these forms. The
+  connector sends the canonical form (`weekly:4,1,4` is stored as `weekly:1,4`). A repeating task with no due date
+  gets one from the database. `series_id` is managed by the database and cannot be set here.
+
+Examples:
+
+```
+hq_upsert_task { title: "Pay rent", repeat_rule: "monthly:5" }
+hq_upsert_task { id: "<task id>", do_on: "2026-12-10" }          // plan it for Thursday
+hq_upsert_task { id: "<task id>", do_on: null, repeat_rule: null }
+hq_move_task   { id: "<task id>", status: "doing", do_on: "2026-12-12" }
+```
 
 ## Environment
 

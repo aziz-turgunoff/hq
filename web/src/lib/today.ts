@@ -1,8 +1,8 @@
 // Pure rules behind the Today screen (spec 5.1, 5.4; controller ruling R20). No React, no network.
-// Ranking itself is shared/rank.ts (also used by the MCP connector); this file only prepares its
-// input and builds the "waiting on others" list.
-import { rankToday, tashkentDay, type RankTask } from '../../../shared/rank';
-import type { Stage, Task, Uuid } from '../../../shared/types';
+// Ranking itself is shared/rank.ts and the board is plan.ts; this file builds the "waiting on others"
+// and friend lists.
+import { tashkentDay } from '../../../shared/rank';
+import type { Task, Uuid } from '../../../shared/types';
 import { dueState, waitingOn } from './tasks';
 
 const byCreated = (a: Task, b: Task) => Date.parse(a.created_at) - Date.parse(b.created_at) || (a.id < b.id ? -1 : 1);
@@ -44,32 +44,6 @@ export function friendOrder(tasks: readonly Task[]): Task[] {
       }
       return byCreated(a, b);
     });
-}
-
-export interface TodayInput {
-  /** Every open task the caller can see. */
-  tasks: readonly Task[];
-  meId: Uuid;
-  isOwner: boolean;
-  /** Stage of a task's project (null for personal tasks or when the project is not visible). */
-  stageOf: (projectId: string | null) => Stage | null;
-  now: Date;
-}
-
-export interface TodayLists {
-  /** The caller's own open tasks, best first. The top 3 are `mine.slice(0, 3)`. */
-  mine: Task[];
-  /** Owner only: R20 list. */
-  waiting: Task[];
-}
-
-export function todayLists({ tasks, meId, isOwner, stageOf, now }: TodayInput): TodayLists {
-  const own = tasks.filter((t) => t.assignee_id === meId && t.status !== 'done');
-  if (!isOwner) return { mine: friendOrder(own), waiting: [] };
-  const byId = new Map(own.map((t) => [t.id, t]));
-  const ranked: RankTask[] = own.map((t) => ({ ...t, project_stage: stageOf(t.project_id) }));
-  const mine = rankToday(ranked, now, Infinity).map((r) => byId.get(r.id)!);
-  return { mine, waiting: waitingOnOthers(tasks, meId) };
 }
 
 /** First day of the current month in Asia/Tashkent (goals.month is a date on the 1st). */

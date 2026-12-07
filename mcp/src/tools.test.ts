@@ -149,10 +149,101 @@ describe('hq_today', () => {
     // tier 1 (money / paying) by oldest update: d (Nov 5) then c (Nov 10); then tier 3: overdue e.
     expect(r.top.map((t) => t.title)).toEqual(['in a paying project', 'money flag', 'overdue']);
     expect(r.top).toHaveLength(3);
-    expect(r.more_open_for_owner).toBe(2); // a, b
     expect(r.day).toBe('2026-12-06');
     // R20: created by the owner, handed to someone else, not done
-    expect(r.waiting_on_others.map((t) => [t.title, t.waiting_on])).toEqual([['for Sardor, not mine', 'Sardor']]);
+    expect(r.waiting.map((t) => [t.title, t.waiting_on])).toEqual([['for Sardor, not mine', 'Sardor']]);
+  });
+});
+
+describe('hq_today board', () => {
+  it('today_uses_plan_board', async () => {
+    const tasks = [
+      task({ id: 'm', title: 'pushed money', money_flag: true, do_on: '2026-12-08' }),
+      task({ id: 'p', title: 'plain' }),
+      task({ id: 'x', title: 'later', do_on: '2026-12-30' }),
+    ];
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks });
+    const r = await today(ctx);
+    expect([...r.top, ...r.also].map((t) => t.title)).not.toContain('pushed money');
+    expect(r.top.map((t) => t.title)).toEqual(['plain']);
+    expect(r.days).toHaveLength(6);
+    const d = r.days.find((x) => x.date === '2026-12-08')!;
+    expect(d.items.map((t) => t.title)).toEqual(['pushed money']);
+    expect(d.items[0].do_on).toBe('2026-12-08');
+    expect(r.later.map((t) => t.title)).toEqual(['later']);
+    expect(r.none).toEqual([]);
+  });
+
+  it('hq_today_returns_unassigned', async () => {
+    const tasks = [
+      task({ id: 'u1', title: 'unowned due today', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-06' }),
+      task({ id: 'u2', title: 'unowned tomorrow', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-07' }),
+      task({ id: 'u3', title: 'unowned undated', project_id: PROJ_IDEA, assignee_id: null }),
+      task({ id: 'mine', title: 'mine tomorrow', do_on: '2026-12-07' }),
+    ];
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks });
+    const r = await today(ctx);
+    expect(r.unassigned.map((t) => t.title).sort()).toEqual(['unowned due today', 'unowned tomorrow', 'unowned undated'].sort());
+    expect(r.unassigned.find((t) => t.title === 'unowned tomorrow')!.day).toBe('2026-12-07');
+    expect(r.unassigned.find((t) => t.title === 'unowned undated')!.day).toBeNull();
+    expect(r.days.flatMap((d) => d.items).map((t) => t.title)).toEqual(['mine tomorrow']);
+    expect(r.none).toEqual([]);
+  });
+});
+
+describe('do_on and repeat_rule', () => {
+  const existing = (over: Row) => {
+    const t = task(over);
+    return { t, ...ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [t] }) };
+  };
+
+  it('upsert_task_repeat_validated', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), tasks: [] });
+    await expect(upsertTask(ctx, { title: 'x', repeat_rule: 'weekly:9' })).rejects.toThrow(/daily.*weekly:1,4.*monthly:N.*every:N/);
+    await upsertTask(ctx, { title: 'x', repeat_rule: 'weekly:1,4' });
+    expect(tables.tasks[0].repeat_rule).toBe('weekly:1,4');
+    await upsertTask(ctx, { title: 'y', repeat_rule: 'weekly:4,1,4' });
+    expect(tables.tasks[1].repeat_rule).toBe('weekly:1,4'); // canonical form is sent
+  });
+
+  it('repeat_rule null clears; series_id is never written', async () => {
+    const { t, ctx, tables, calls } = existing({ repeat_rule: 'daily' });
+    await upsertTask(ctx, { id: t.id as string, repeat_rule: null });
+    expect(tables.tasks[0].repeat_rule).toBeNull();
+    await upsertTask(ctx, { id: t.id as string, repeat_rule: 'every:3', ...({ series_id: 'zzz' } as object) });
+    expect(JSON.stringify(calls.filter((c) => c.op !== 'select'))).not.toContain('series_id');
+  });
+
+  it('do_on is validated as a real date', async () => {
+    const { ctx } = ctxOf({ people: basePeople(), tasks: [] });
+    await expect(upsertTask(ctx, { title: 'x', do_on: '2026-02-31' })).rejects.toThrow(/real YYYY-MM-DD/);
+  });
+
+  it('do_on_rejected_on_friend_task', async () => {
+    const { t, ctx, tables } = existing({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    await expect(upsertTask(ctx, { id: t.id as string, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
+    expect(tables.tasks[0].do_on).toBeNull();
+    // also on create, and for an unassigned project task
+    await expect(upsertTask(ctx, { title: 'n', project_id: PROJ_PAYING, assignee_id: SARDOR, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
+    await expect(upsertTask(ctx, { title: 'n', project_id: PROJ_PAYING, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
+    await expect(moveTask(ctx, { id: t.id as string, status: 'doing', do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
+  });
+
+  it('do_on accepted on owner tasks and personal tasks; null always allowed', async () => {
+    const { t, ctx, tables } = existing({ project_id: PROJ_PAYING, assignee_id: OWNER });
+    await upsertTask(ctx, { id: t.id as string, do_on: '2026-12-10' });
+    expect(tables.tasks[0].do_on).toBe('2026-12-10');
+    await upsertTask(ctx, { title: 'personal', do_on: '2026-12-11' }); // personal -> owner
+    expect(tables.tasks[1].do_on).toBe('2026-12-11');
+    await moveTask(ctx, { id: t.id as string, status: 'doing', do_on: null });
+    expect(tables.tasks[0].do_on).toBeNull();
+    await moveTask(ctx, { id: t.id as string, status: 'doing', do_on: '2026-12-12' });
+    expect(tables.tasks[0].do_on).toBe('2026-12-12');
+  });
+
+  it('do_on is judged on the task after the change (reassign in the same call)', async () => {
+    const { t, ctx } = existing({ project_id: PROJ_PAYING, assignee_id: OWNER });
+    await expect(upsertTask(ctx, { id: t.id as string, assignee_id: SARDOR, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
   });
 });
 

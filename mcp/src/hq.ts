@@ -24,8 +24,10 @@ import {
   type Stage,
   type Task,
 } from '../../shared/types';
-import { todayLists, waitingWho } from '../../web/src/lib/today';
-import { dueState } from '../../web/src/lib/tasks';
+import { waitingWho } from '../../web/src/lib/today';
+import { canSetDoOn, dueState } from '../../web/src/lib/tasks';
+import { effectiveDay, planBoard, type BoardItem } from '../../web/src/lib/plan';
+import { formatRepeat, parseRepeat } from '../../web/src/lib/repeat';
 
 export const ACTORS = ['claude', 'aziz-si'] as const;
 export type Actor = (typeof ACTORS)[number];
@@ -160,6 +162,8 @@ function brief(t: Task, names: Map<string, string>, projects: Map<string, string
     assignee: t.assignee_id ? (names.get(t.assignee_id) ?? null) : null,
     money_flag: t.money_flag,
     waiting_flag: t.waiting_flag,
+    do_on: t.do_on ?? null,
+    repeat_rule: t.repeat_rule ?? null,
   };
 }
 
@@ -180,20 +184,30 @@ async function openTasks(ctx: HqContext): Promise<Task[]> {
   return (data ?? []) as Task[];
 }
 
-/** The owner's Today: top 3 (spec 5.4) plus the R20 waiting-on-others list. */
-export async function today(ctx: HqContext, input: { limit?: number } = {}) {
+/**
+ * The owner's Today board, built by the same planBoard the web app uses (owner view):
+ * top (auto top 3) / also (rest due today or overdue) / waiting (R20) / unassigned (project tasks
+ * nobody holds, each with its effective `day`) / the next 6 days / later / none. A task pushed to a
+ * later day with do_on sits in `days`, not in top.
+ */
+export async function today(ctx: HqContext) {
   const now = ctx.now();
-  const limit = input.limit ?? 3;
   const [me, tasks, lk] = await Promise.all([ownerId(ctx), openTasks(ctx), lookups(ctx)]);
-  const lists = todayLists({ tasks, meId: me, isOwner: true, stageOf: (pid) => (pid ? (lk.stages.get(pid) ?? null) : null), now });
+  const board = planBoard({ tasks, meId: me, isOwner: true, stageOf: (pid) => (pid ? (lk.stages.get(pid) ?? null) : null), now });
+  const b = (t: Task) => brief(t, lk.names, lk.projectNames);
+  const withDay = (t: Task) => ({ ...b(t), day: effectiveDay(t) });
+  const mineOf = (items: BoardItem[]) => items.filter((i) => i.kind === 'mine').map((i) => b(i.task));
+  const unassignedOf = (items: BoardItem[]) => items.filter((i) => i.kind === 'unassigned').map((i) => withDay(i.task));
+  const all = [...board.days.flatMap((d) => d.items), ...board.later, ...board.none];
   return {
     day: tashkentDay(now),
-    top: lists.mine.slice(0, limit).map((t) => brief(t, lk.names, lk.projectNames)),
-    more_open_for_owner: Math.max(0, lists.mine.length - limit),
-    waiting_on_others: lists.waiting.map((t) => ({
-      ...brief(t, lk.names, lk.projectNames),
-      waiting_on: waitingWho(t, lk.names),
-    })),
+    top: board.today.top.map(b),
+    also: board.today.also.map(b),
+    waiting: board.today.waiting.map((t) => ({ ...b(t), waiting_on: waitingWho(t, lk.names) })),
+    unassigned: [...board.today.unassigned.map(withDay), ...unassignedOf(all)],
+    days: board.days.map((d) => ({ date: d.date, items: mineOf(d.items) })),
+    later: mineOf(board.later),
+    none: mineOf(board.none),
   };
 }
 
@@ -313,14 +327,42 @@ export interface TaskInput {
   assignee_id?: string | null;
   visibility?: Task['visibility'];
   due_date?: string | null;
+  /** The day the assignee plans to do it (YYYY-MM-DD), or null. Only for the owner's own or personal tasks. */
+  do_on?: string | null;
+  /** daily | weekly:1,4 (ISO 1=Mon..7=Sun) | monthly:N (1..31) | every:N (1..999), or null to stop repeating. */
+  repeat_rule?: string | null;
   money_flag?: boolean;
   waiting_flag?: boolean;
   position?: number;
 }
 
+const REPEAT_FORMS = 'daily, weekly:1,4 (ISO weekdays 1=Mon..7=Sun), monthly:N (N 1..31), every:N (N 1..999)';
+
+/** do_on needs the task (after the change) to be the owner's own, or personal with nobody else on it. */
+function checkDoOn(task: { project_id: string | null; assignee_id: string | null }, owner: string) {
+  const ok =
+    canSetDoOn(task, { id: owner, is_owner: true }) &&
+    (task.assignee_id === null ? task.project_id === null : task.assignee_id === owner);
+  if (!ok) fail(null, 'task: do_on can only be set on a task assigned to the owner, or a personal task with no other assignee', 'bad_input');
+}
+
 export async function upsertTask(ctx: HqContext, input: TaskInput) {
-  const { id: inId, ...rest } = input;
+  // series_id is DB-managed: never copied from the input.
+  const { id: inId, ...rest } = input as TaskInput & { series_id?: unknown };
+  delete rest.series_id;
   const body: Record<string, unknown> = { ...rest };
+  if (rest.repeat_rule !== undefined) {
+    if (rest.repeat_rule === null) body.repeat_rule = null;
+    else {
+      const r = parseRepeat(rest.repeat_rule);
+      if (!r) fail(null, `task: repeat_rule must be one of ${REPEAT_FORMS}, or null to clear`, 'bad_input');
+      body.repeat_rule = formatRepeat(r);
+    }
+  }
+  if (rest.do_on !== undefined) {
+    if (rest.do_on !== null && !validDay(rest.do_on)) fail(null, 'task: do_on must be a real YYYY-MM-DD date, or null', 'bad_input');
+    body.do_on = rest.do_on;
+  }
   if (rest.title !== undefined) {
     body.title = rest.title.trim();
     if (!body.title) fail(null, 'task: title cannot be empty', 'bad_input');
@@ -334,6 +376,17 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
   // reaches Today. An assignee given explicitly wins.
   if (rest.assignee_id === undefined && (inId === undefined ? !rest.project_id : rest.project_id === null)) {
     body.assignee_id = await ownerId(ctx);
+  }
+  if (typeof body.do_on === 'string') {
+    const owner = await ownerId(ctx);
+    let project_id = (body.project_id as string | null | undefined) ?? null;
+    let assignee_id = (body.assignee_id as string | null | undefined) ?? null;
+    if (inId !== undefined && (body.project_id === undefined || body.assignee_id === undefined)) {
+      const cur = await oneRow<Task>(ctx, 'tasks', requireId(inId, 'update task'), 'read task');
+      if (body.project_id === undefined) project_id = cur.project_id;
+      if (body.assignee_id === undefined) assignee_id = cur.assignee_id;
+    }
+    checkDoOn({ project_id, assignee_id }, owner);
   }
   if (inId !== undefined) {
     const id = requireId(inId, 'update task');
@@ -349,13 +402,29 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
   return oneRow<Task>(ctx, 'tasks', id, 'read task');
 }
 
-export async function moveTask(ctx: HqContext, input: { id: string; status: Task['status']; position?: number; project_id?: string | null }) {
+export async function moveTask(
+  ctx: HqContext,
+  input: { id: string; status: Task['status']; position?: number; project_id?: string | null; do_on?: string | null },
+) {
   const id = requireId(input.id, 'move task');
+  if (input.do_on !== undefined && input.do_on !== null && !validDay(input.do_on)) fail(null, 'task: do_on must be a real YYYY-MM-DD date, or null', 'bad_input');
   const position = input.position ?? (await endPosition(ctx, 'tasks', 'status', input.status, 'move task'));
   const body: Record<string, unknown> = { status: input.status, position };
   if (input.project_id !== undefined) body.project_id = input.project_id;
   // A task moved to personal goes to the owner: a friend assignee could no longer see it.
   if (input.project_id === null) body.assignee_id = await ownerId(ctx);
+  if (typeof input.do_on === 'string') {
+    const owner = await ownerId(ctx);
+    const cur = await oneRow<Task>(ctx, 'tasks', id, 'read task');
+    checkDoOn(
+      {
+        project_id: input.project_id === undefined ? cur.project_id : input.project_id,
+        assignee_id: input.project_id === null ? owner : cur.assignee_id,
+      },
+      owner,
+    );
+  }
+  if (input.do_on !== undefined) body.do_on = input.do_on;
   await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'move task');
   return { id, status: input.status, position };
 }
@@ -474,8 +543,8 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'hq_today',
     description:
-      "Azizbek's Today: top 3 open tasks assigned to him, ranked per spec 5.4 (money/paying/scaling, waiting, due within 3 days or overdue, the rest), plus the tasks he is waiting on others for. Tashkent day.",
-    schema: { limit: z.number().int().min(1).max(20).optional().describe('ranked tasks to return, default 3') },
+      "Azizbek's Today board (same as the web app), Tashkent day. Returns { top, also, waiting, unassigned, days, later, none }. top = auto top 3 of his open tasks ranked per spec 5.4; also = the rest due today or overdue; waiting = tasks he waits on others for (with waiting_on); unassigned = project tasks nobody holds, each with its planned day; days = the next 6 days (his tasks by do_on, else due date); later = beyond that; none = no day. A task pushed to a later day with do_on is not in top. Tasks carry do_on and repeat_rule.",
+    schema: {},
     readOnly: true,
     run: today,
   },
@@ -538,6 +607,8 @@ export const TOOLS: ToolDef[] = [
       assignee_id: uid('assignee').nullable().optional(),
       visibility: z.enum(VISIBILITIES).optional(),
       due_date: day.nullable().optional().describe('YYYY-MM-DD'),
+      do_on: day.nullable().optional().describe('YYYY-MM-DD day Azizbek plans to do it; null clears. Only for tasks assigned to him or personal'),
+      repeat_rule: z.string().nullable().optional().describe('daily | weekly:1,4 (ISO 1=Mon..7=Sun) | monthly:N (1..31) | every:N (1..999); null stops repeating. A repeating task with no due date gets one from the database'),
       money_flag: z.boolean().optional(),
       waiting_flag: z.boolean().optional(),
       position: z.number().optional(),
@@ -547,8 +618,9 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'hq_move_task',
-    description: 'Move a task to a status column (and optionally another project). Without position it goes to the end of that column.',
-    schema: { id: uid('task'), status: z.enum(TASK_STATUSES), position: z.number().optional(), project_id: uid('project').nullable().optional() },
+    description:
+      'Move a task to a status column (and optionally another project, and set or clear its do_on day). Without position it goes to the end of that column. Moving between personal and project clears do_on in the database.',
+    schema: { id: uid('task'), status: z.enum(TASK_STATUSES), position: z.number().optional(), project_id: uid('project').nullable().optional(), do_on: day.nullable().optional().describe('YYYY-MM-DD or null') },
     readOnly: false,
     run: moveTask,
   },
