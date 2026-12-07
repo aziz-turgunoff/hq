@@ -69,6 +69,7 @@ declare
   t_do1   constant uuid := 'd0000000-0000-4000-8000-00000000000b';
   t_do2   constant uuid := 'd0000000-0000-4000-8000-00000000000c';
   t_do3   constant uuid := 'd0000000-0000-4000-8000-00000000000d';
+  t_rep3  constant uuid := 'd0000000-0000-4000-8000-00000000000e';
   r        record;
   v_date   date;
   v_series uuid;
@@ -558,6 +559,22 @@ begin
   select count(*) into n from public.tasks where series_id = v_series and status <> 'done';
   if n <> 1 then raise exception 'FAIL % open tasks in series=% (want 1)', v_check, n; end if;
 
+  v_check := 'rls_repeat_cross_day_no_duplicate';
+  -- A re-tick on another day would compute a different next due date, so the unique index alone
+  -- cannot catch it. Simulate it: push the generated next task past what a re-tick would give.
+  insert into public.tasks (id, project_id, title, assignee_id, due_date, repeat_rule)
+    values (t_rep3, pr4, 'Daily cross-day', p_owner, v_today - 3, 'daily');
+  select series_id into v_series from public.tasks where id = t_rep3;
+  update public.tasks set status = 'done' where id = t_rep3;
+  update public.tasks set due_date = v_today + 1 where series_id = v_series and id <> t_rep3;
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % moved next rows=%', v_check, n; end if;
+  update public.tasks set status = 'todo' where id = t_rep3;
+  update public.tasks set status = 'done' where id = t_rep3;
+  select count(*) into n from public.tasks where series_id = v_series;
+  if n <> 2 then raise exception 'FAIL % rows in series=% (want 2)', v_check, n; end if;
+  select count(*) into n from public.tasks where series_id = v_series and status <> 'done';
+  if n <> 1 then raise exception 'FAIL % open tasks in series=% (want 1)', v_check, n; end if;
+
   v_check := 'rls_repeat_by_friend';
   insert into public.tasks (id, project_id, title, notes, assignee_id, visibility, due_date, repeat_rule, money_flag)
     values (t_rep2, pr4, 'Friend repeats', 'keep me', p_f1, 'board', v_today, 'weekly:1,4', true);
@@ -669,7 +686,7 @@ begin
                                 'public.hq_can_see_board(null)', 'public.hq_can_create_projects()',
                                 'public.hq_is_my_task_in(null, null)', 'public.hq_my_task_projects()',
                                 'public.hq_set_my_language(''en'')',
-                                'public.hq_next_due(''daily'', null, null)'] loop
+                                'public.hq_next_due(''daily'', current_date, current_date)'] loop
     begin
       -- Select the value itself: an unused stable call can be planned away, skipping the check.
       execute 'select (' || v_text || ')::text' into v_tbl;

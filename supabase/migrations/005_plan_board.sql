@@ -125,6 +125,14 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_today date := (now() at time zone 'Asia/Tashkent')::date;
 begin
+  -- Re-ticking an older task of the series (reopened, possibly on a later day) must not add a
+  -- second open task: if a later occurrence already exists, stop. The unique index and
+  -- ON CONFLICT below stay as the race guard.
+  if exists (select 1 from public.tasks t
+             where t.series_id = new.series_id
+               and t.due_date > coalesce(new.due_date, v_today - 1)) then
+    return null;
+  end if;
   insert into public.tasks (project_id, title, notes, area, status, assignee_id, visibility,
                             due_date, money_flag, waiting_flag, created_by, repeat_rule, series_id)
   values (new.project_id, new.title, new.notes, new.area, 'todo', new.assignee_id, new.visibility,
@@ -159,7 +167,7 @@ begin
     return new;
   end if;
   if old.assignee_id = public.hq_me() then
-    v_free := v_free || 'do_on';
+    v_free := array_append(v_free, 'do_on');
   end if;
   if (to_jsonb(new) - v_free) is distinct from (to_jsonb(old) - v_free) then
     raise exception 'not allowed' using errcode = '42501';
