@@ -96,21 +96,25 @@ export default function Today() {
     else void b.moveTo(task, key);
   }
 
-  const card = (task: Task, kind: CardKind, extra: { rank?: number } = {}) => (
-    <PlanCard
-      key={task.id}
-      task={task}
-      kind={kind}
-      now={data!.now}
-      project={b.projectName(task.project_id)}
-      who={kind === 'waiting' ? waitingWho(task, b.names) : undefined}
-      rank={extra.rank}
-      canDrag={kind === 'mine' && b.canDrag(task)}
-      onOpen={(x) => b.openTask(x.id)}
-      onTake={kind === 'unassigned' ? (x) => void b.take(x) : undefined}
-      suppressClick={suppressClick}
-    />
-  );
+  const card = (task: Task, kind: CardKind, extra: { rank?: number } = {}) => {
+    const canDrag = kind === 'mine' && b.canDrag(task);
+    return (
+      <PlanCard
+        key={task.id}
+        task={task}
+        kind={kind}
+        now={data!.now}
+        project={b.projectName(task.project_id)}
+        who={kind === 'waiting' ? waitingWho(task, b.names) : undefined}
+        rank={extra.rank}
+        canDrag={canDrag}
+        onOpen={(x) => b.openTask(x.id)}
+        onTake={kind === 'unassigned' ? (x) => void b.take(x) : undefined}
+        onMoveKey={canDrag ? (dir) => void b.moveByKey(task, dir) : undefined}
+        suppressClick={suppressClick}
+      />
+    );
+  };
   const items = (list: BoardItem[]) => list.map((i) => card(i.task, i.kind));
 
   function itemsOf(k: ColKey): BoardItem[] {

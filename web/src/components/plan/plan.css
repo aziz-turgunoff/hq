@@ -222,6 +222,24 @@
 .plan-card-title.is-overdue {
   color: var(--pb-red);
 }
+/* The title as a button (unassigned cards): looks like the plain title text. */
+.plan-card-title-btn {
+  flex: 1;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: var(--t-subhead);
+  line-height: 1.3;
+  color: var(--pb-text);
+  text-align: left;
+  cursor: pointer;
+}
+.plan-card-title-btn:focus-visible {
+  outline: 2px solid var(--pb-accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
 .plan-meta {
   display: flex;
   flex-wrap: wrap;

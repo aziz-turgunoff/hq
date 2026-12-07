@@ -33,6 +33,18 @@ export function colKeys(board: PlanBoard): ColKey[] {
   return [TODAY, ...board.days.map((d) => d.date), LATER, NONE];
 }
 
+/**
+ * The day column one step `dir` from `from`, over the day strip only (Today and the dated columns,
+ * in colKeys order). Null past either end, and for Later, No date or no source column.
+ */
+export function neighbourDay(keys: ColKey[], from: ColKey | null, dir: -1 | 1): ColKey | null {
+  if (from === null || from === LATER || from === NONE) return null;
+  const days = keys.filter((k) => k !== LATER && k !== NONE);
+  const i = days.indexOf(from);
+  if (i < 0) return null;
+  return days[i + dir] ?? null;
+}
+
 /** Where task `id` is shown, or null when it is not on the board. */
 export function placeOf(board: PlanBoard, id: string): Placement | null {
   for (const section of ['top', 'also', 'unassigned', 'waiting'] as const) {

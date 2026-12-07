@@ -29,7 +29,7 @@ import { canSetDoOn, endPosition, groupByStatus, restrictPatch, taskAccess, type
 import { haptic } from '../../lib/telegram';
 import { monthStart } from '../../lib/today';
 import { useToast } from '../../ui';
-import { LATER, NONE, TODAY, colName, dayOf, dropKeepsPlace, placeOf, type ColKey } from './columns';
+import { LATER, NONE, TODAY, colKeys, colName, dayOf, dropKeepsPlace, neighbourDay, placeOf, type ColKey } from './columns';
 
 /** Tasks fetched per query: far above what one person holds, and a bound on the response. */
 const TASK_CAP = 500;
@@ -222,6 +222,13 @@ export function useBoard() {
     }
   }
 
+  /** Alt+Arrow on a card: one day earlier or later. Past the ends of the day strip it does nothing. */
+  async function moveByKey(task: Task, dir: -1 | 1) {
+    if (!board) return;
+    const key = neighbourDay(colKeys(board), placeOf(board, task.id)?.col ?? null, dir);
+    if (key) await moveTo(task, key);
+  }
+
   /** "Take it": the unassigned project task becomes mine and behaves like my other tasks. */
   async function take(task: Task) {
     if (!meId) return;
@@ -330,6 +337,7 @@ export function useBoard() {
     load,
     mutate,
     moveTo,
+    moveByKey,
     take,
     sheet,
     shownTask,

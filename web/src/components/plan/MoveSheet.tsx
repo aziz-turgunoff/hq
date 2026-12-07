@@ -47,12 +47,12 @@ export function MoveSheet({ open, mode, taskTitle, targets, current, minDate, de
     <Sheet open={open} onClose={onClose} title={step === 'date' ? t('plan.pickDate') : t('plan.moveTo')} closeLabel={t('common.close')} footer={footer}>
       <p className="plan-move-task">{taskTitle}</p>
       {step === 'targets' ? (
-        <div className="plan-move-list" role="list">
+        <div className="plan-move-list" role="menu" aria-label={t('plan.moveTo')}>
           {targets.map((x) => (
             <button
               key={x.key}
               type="button"
-              role="listitem"
+              role="menuitem"
               className={x.key === current ? 'plan-move-row is-current' : 'plan-move-row'}
               data-target={x.key}
               onClick={() => (x.key === 'later' ? setStep('date') : onPick(x.key))}

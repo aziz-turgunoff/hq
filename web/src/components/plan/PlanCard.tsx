@@ -28,7 +28,7 @@ export interface PlanCardProps {
 }
 
 /** The card's face (also used for the drag overlay). */
-export function PlanCardFace({ task, kind, now, project, who, rank, overlay, onTake }: PlanCardProps & { onTake?: () => void }) {
+export function PlanCardFace({ task, kind, now, project, who, rank, overlay, onTake, onOpenTitle }: PlanCardProps & { onTake?: () => void; onOpenTitle?: () => void }) {
   const { lang } = useLang();
   const due = cardDueChip(task, kind, now);
   const rule = parseRepeat(task.repeat_rule);
@@ -41,7 +41,13 @@ export function PlanCardFace({ task, kind, now, project, who, rank, overlay, onT
             {rank}
           </span>
         )}
-        <span className={kind === 'waiting' && overdue ? 'plan-card-title is-overdue' : 'plan-card-title'}>{task.title}</span>
+        {onOpenTitle ? (
+          <button type="button" className="plan-card-title plan-card-title-btn" onClick={onOpenTitle}>
+            {task.title}
+          </button>
+        ) : (
+          <span className={kind === 'waiting' && overdue ? 'plan-card-title is-overdue' : 'plan-card-title'}>{task.title}</span>
+        )}
       </div>
       <div className="plan-meta">
         {kind === 'waiting' && <span className="plan-tag plan-tag-waiting">{who ? t('tasks.waitingOn', { name: who }) : t('tasks.waiting')}</span>}
@@ -76,11 +82,13 @@ export interface DraggablePlanCardProps extends PlanCardProps {
   canDrag: boolean;
   onOpen: (task: Task) => void;
   onTake?: (task: Task) => void;
+  /** Alt+ArrowLeft / Alt+ArrowRight on the focused card: one day earlier / later. Passed only for draggable cards. */
+  onMoveKey?: (dir: -1 | 1) => void;
   /** True for a moment after a drag, so the drop's click does not open the sheet. */
   suppressClick: () => boolean;
 }
 
-export function PlanCard({ canDrag, onOpen, onTake, suppressClick, ...face }: DraggablePlanCardProps) {
+export function PlanCard({ canDrag, onOpen, onTake, onMoveKey, suppressClick, ...face }: DraggablePlanCardProps) {
   const { task } = face;
   const { setNodeRef, attributes, listeners, isDragging } = useDraggable({ id: task.id, disabled: !canDrag });
   // A card that cannot be dragged still opens (and may hold "Take it"): never aria-disabled.
@@ -94,15 +102,42 @@ export function PlanCard({ canDrag, onOpen, onTake, suppressClick, ...face }: Dr
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget) return;
+    if (onMoveKey && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      onMoveKey(e.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       onOpen(task);
     }
   };
+  const className = ['plan-card', `is-${face.kind}`, canDrag && 'is-draggable', isDragging && 'is-dragging'].filter(Boolean).join(' ');
+  // An unassigned card holds the "Take it" button, so it cannot itself be a button: it is a group
+  // with the title button and "Take it" side by side. Such cards are never draggable.
+  if (face.kind === 'unassigned') {
+    return (
+      <div
+        ref={setNodeRef}
+        className={className}
+        data-id={task.id}
+        data-draggable="false"
+        role="group"
+        aria-label={task.title}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest('button')) return;
+          open(e);
+        }}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <PlanCardFace {...face} onOpenTitle={() => onOpen(task)} onTake={onTake ? () => onTake(task) : undefined} />
+      </div>
+    );
+  }
   return (
     <div
       ref={setNodeRef}
-      className={['plan-card', `is-${face.kind}`, canDrag && 'is-draggable', isDragging && 'is-dragging'].filter(Boolean).join(' ')}
+      className={className}
       data-id={task.id}
       data-draggable={canDrag ? 'true' : 'false'}
       {...dragAttributes}

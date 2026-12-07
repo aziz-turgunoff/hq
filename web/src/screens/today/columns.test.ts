@@ -3,7 +3,7 @@ import type { Task } from '../../../../shared/types';
 import { getLang, setLang } from '../../i18n';
 import type { Language } from '../../../../shared/types';
 import { planBoard } from '../../lib/plan';
-import { cardDueChip, colKeys, colName, colSub, dayOf, dropKeepsPlace, dueChip, placeOf } from './columns';
+import { LATER, NONE, TODAY, cardDueChip, colKeys, colName, colSub, dayOf, dropKeepsPlace, dueChip, neighbourDay, placeOf } from './columns';
 
 // Mon 7 Dec 2026, 10:00 in Tashkent.
 const NOW = new Date('2026-12-07T05:00:00Z');
@@ -128,5 +128,25 @@ describe('board columns', () => {
     expect(dueChip({ due_date: '2026-12-08', do_on: '2026-12-10' }, NOW)).toEqual({ text: 'due Tue', overdue: false, moved: true });
     expect(dueChip({ due_date: '2026-12-24', do_on: '2026-12-09' }, NOW)).toEqual({ text: 'due 24 Dec', overdue: false, moved: true });
     expect(dueChip({ due_date: '2026-12-07', do_on: '2026-12-09' }, NOW)?.text).toBe('due today');
+  });
+
+  it('neighbour_day_steps_within_the_day_strip', () => {
+    const keys = colKeys(planBoard({ tasks: [], meId: ME, isOwner: true, stageOf: () => null, now: NOW }));
+    expect(neighbourDay(keys, TODAY, 1)).toBe('2026-12-08');
+    expect(neighbourDay(keys, '2026-12-08', -1)).toBe(TODAY);
+    expect(neighbourDay(keys, '2026-12-10', 1)).toBe('2026-12-11');
+  });
+
+  it('neighbour_day_stops_at_the_ends', () => {
+    const keys = colKeys(planBoard({ tasks: [], meId: ME, isOwner: true, stageOf: () => null, now: NOW }));
+    expect(neighbourDay(keys, TODAY, -1)).toBeNull();
+    expect(neighbourDay(keys, '2026-12-13', 1)).toBeNull();
+  });
+
+  it('neighbour_day_ignores_later_and_no_date', () => {
+    const keys = colKeys(planBoard({ tasks: [], meId: ME, isOwner: true, stageOf: () => null, now: NOW }));
+    expect(neighbourDay(keys, LATER, -1)).toBeNull();
+    expect(neighbourDay(keys, NONE, 1)).toBeNull();
+    expect(neighbourDay(keys, null, 1)).toBeNull();
   });
 });
