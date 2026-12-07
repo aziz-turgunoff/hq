@@ -145,6 +145,14 @@ async function oneRow<T>(ctx: HqContext, table: string, id: string, what: string
   return data as T;
 }
 
+/** A task that is not there is a plain not-found (not "saved but not readable": nothing was saved). */
+async function taskOrNotFound(ctx: HqContext, id: string, what: string): Promise<Task> {
+  const { data, error } = await ctx.db.from('tasks').select('*').eq('id', id).maybeSingle();
+  if (error) fail(error, what);
+  if (!data) fail(null, `${what}: no task with id ${id}`, 'not_found');
+  return data as Task;
+}
+
 /** A write that touched 0 rows is an error (same rule as the web data layer). */
 async function touched(q: PromiseLike<{ data: unknown; error: PgError }>, what: string): Promise<void> {
   const { data, error } = await q;
@@ -430,12 +438,16 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
   if (rest.assignee_id === undefined && (inId === undefined ? !rest.project_id : rest.project_id === null)) {
     body.assignee_id = await ownerId(ctx);
   }
+  // A plan-only update writes no tasks row, so read the task first: an unknown id is a not-found,
+  // not a save that cannot be read back.
+  const planOnly = inId !== undefined && rest.do_on !== undefined && Object.keys(body).length === 0;
+  const existing = planOnly ? await taskOrNotFound(ctx, requireId(inId, 'update task'), 'update task') : null;
   if (typeof rest.do_on === 'string') {
     const owner = await ownerId(ctx);
     let project_id = (body.project_id as string | null | undefined) ?? null;
     let assignee_id = (body.assignee_id as string | null | undefined) ?? null;
     if (inId !== undefined && (body.project_id === undefined || body.assignee_id === undefined)) {
-      const cur = await oneRow<Task>(ctx, 'tasks', requireId(inId, 'update task'), 'read task');
+      const cur = existing ?? (await oneRow<Task>(ctx, 'tasks', requireId(inId, 'update task'), 'read task'));
       if (body.project_id === undefined) project_id = cur.project_id;
       if (body.assignee_id === undefined) assignee_id = cur.assignee_id;
     }
@@ -449,7 +461,7 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
     // The DB trigger deletes a task's plans when assignee_id or project_id changes, so the plan
     // always goes in after the task write (R-v2-11).
     if (rest.do_on !== undefined) await (hasBody ? writeOwnerPlanAfterSave : writeOwnerPlan)(ctx, id, rest.do_on);
-    const [saved] = await withOwnerPlans(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
+    const [saved] = await withOwnerPlans(ctx, [existing ?? (await oneRow<Task>(ctx, 'tasks', id, 'read task'))]);
     return saved;
   }
   if (!body.title) fail(null, 'create task: title is required', 'bad_input');

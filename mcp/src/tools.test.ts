@@ -4,6 +4,7 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { createBrainSearch, safeEnv, type BrainClientLike } from './brain';
 import {
   TOOLS,
+  HqError,
   addMoney,
   configFromEnv,
   createHqClient,
@@ -329,6 +330,22 @@ describe('do_on and repeat_rule', () => {
     expect(writeOrder(calls)).toEqual(['task_plans:upsert']);
     expect(plansOf(tables)[t.id as string]).toBe('2026-12-10');
     await expect(upsertTask(ctx, { id: t.id as string })).rejects.toThrow(/nothing to change/);
+  });
+
+  it('a plan-only update of an unknown task is not_found, and writes nothing', async () => {
+    const { ctx, calls } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [], task_plans: [] });
+    const unknown = '00000000-0000-4000-8000-0000000000ee';
+    for (const do_on of [null, '2026-12-10']) {
+      const err = await upsertTask(ctx, { id: unknown, do_on }).then(
+        () => null,
+        (e: unknown) => e as HqError,
+      );
+      expect(err).toBeInstanceOf(HqError);
+      expect(err?.code).toBe('not_found');
+      expect(err?.message).toMatch(/no task with id/);
+      expect(err?.message).not.toMatch(/saved but not readable/);
+    }
+    expect(calls.filter((c) => c.op !== 'select')).toEqual([]);
   });
 
   it('a new task with do_on is inserted first, then planned', async () => {
