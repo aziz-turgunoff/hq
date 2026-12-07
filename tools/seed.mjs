@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Seed HQ360 with Azizbek's starting projects and tasks (v1 data.json + seed-brain.json).
 // Both data files are local only and never committed.
 // Usage: node tools/seed.mjs [--dry-run]
