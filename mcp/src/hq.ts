@@ -4,7 +4,9 @@
 // - Today, the Tashkent day and R20 "waiting on others" come from web/src/lib/today.ts and
 //   tasks.ts, ranking from shared/rank.ts, money maths from shared/money.ts (not forked);
 // - the service role bypasses RLS and the authorship trigger (003_authorship.sql), so created_by
-//   is set explicitly to the owner (people.is_owner).
+//   is set explicitly to the owner (people.is_owner);
+// - do_on is the assignee's own plan (spec §6.1): every task the connector returns shows do_on only
+//   when the owner may plan it (his own or personal, canSetDoOn); on tasks others hold it is null.
 // The connector only reads and edits data. It never sends a message of any kind.
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -159,6 +161,18 @@ async function touched(q: PromiseLike<{ data: unknown; error: PgError }>, what: 
   if (!Array.isArray(data) || data.length === 0) fail(null, `${what}: not found (0 rows)`, 'not_found');
 }
 
+/** The owner's view of a task: do_on is null unless he may plan it (his own or personal task). */
+function ownerView<T extends Pick<Task, 'project_id' | 'assignee_id' | 'do_on'>>(t: T, owner: string): T {
+  return t.do_on == null || canSetDoOn(t, { id: owner, is_owner: true }) ? t : { ...t, do_on: null };
+}
+
+/** ownerView over rows; resolves the owner only when some row carries a do_on to judge. */
+async function ownerViewAll<T extends Pick<Task, 'project_id' | 'assignee_id' | 'do_on'>>(ctx: HqContext, rows: T[]): Promise<T[]> {
+  if (!rows.some((r) => r.do_on != null)) return rows;
+  const owner = await ownerId(ctx);
+  return rows.map((r) => ownerView(r, owner));
+}
+
 // ---------------------------------------------------------------- reading
 
 function brief(t: Task, names: Map<string, string>, projects: Map<string, string>) {
@@ -202,7 +216,9 @@ async function openTasks(ctx: HqContext): Promise<Task[]> {
  */
 export async function today(ctx: HqContext) {
   const now = ctx.now();
-  const [me, tasks, lk] = await Promise.all([ownerId(ctx), openTasks(ctx), lookups(ctx)]);
+  const [me, raw, lk] = await Promise.all([ownerId(ctx), openTasks(ctx), lookups(ctx)]);
+  // Others' do_on is not a plan of his: hidden before placement, so it moves no card and never shows.
+  const tasks = raw.map((t) => ownerView(t, me));
   const board = planBoard({ tasks, meId: me, isOwner: true, stageOf: (pid) => (pid ? (lk.stages.get(pid) ?? null) : null), now });
   const b = (t: Task) => brief(t, lk.names, lk.projectNames);
   const withDay = (t: Task) => ({ ...b(t), day: effectiveDay(t) });
@@ -224,13 +240,13 @@ export async function today(ctx: HqContext) {
 /** Open tasks past their due date (Tashkent day), with assignee name. Data only, nothing is sent. */
 export async function overdue(ctx: HqContext) {
   const now = ctx.now();
-  const [tasks, lk] = await Promise.all([openTasks(ctx), lookups(ctx)]);
+  const [me, tasks, lk] = await Promise.all([ownerId(ctx), openTasks(ctx), lookups(ctx)]);
   return {
     day: tashkentDay(now),
     overdue: tasks
       .filter((t) => dueState(t.due_date, now) === 'overdue')
       .sort((a, b) => (a.due_date! < b.due_date! ? -1 : a.due_date! > b.due_date! ? 1 : 0))
-      .map((t) => brief(t, lk.names, lk.projectNames)),
+      .map((t) => brief(ownerView(t, me), lk.names, lk.projectNames)),
   };
 }
 
@@ -249,7 +265,7 @@ export async function getProject(ctx: HqContext, input: { id: string }) {
   if (!data) fail(null, 'get project: not found', 'not_found');
   const { data: tasks, error: te } = await ctx.db.from('tasks').select('*').eq('project_id', id).order('position');
   if (te) fail(te, 'get project tasks');
-  return { project: data, tasks: tasks ?? [] };
+  return { project: data, tasks: await ownerViewAll(ctx, (tasks ?? []) as Task[]) };
 }
 
 export interface ProjectInput {
@@ -324,7 +340,7 @@ export async function listTasks(ctx: HqContext, input: TaskQueryInput = {}) {
   if (input.open) q = q.neq('status', 'done');
   const { data, error } = await q.order('position').limit(input.limit ?? 200);
   if (error) fail(error, 'list tasks');
-  return data ?? [];
+  return ownerViewAll(ctx, (data ?? []) as Task[]);
 }
 
 export interface TaskInput {
@@ -407,14 +423,15 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
     if (later !== null) delete body.do_on;
     if (Object.keys(body).length > 0) await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'update task');
     if (later !== null) await setDoOnAfter(ctx, id, later);
-    return oneRow<Task>(ctx, 'tasks', id, 'read task');
+    const [saved] = await ownerViewAll(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
+    return saved;
   }
   if (!body.title) fail(null, 'create task: title is required', 'bad_input');
   const created_by = await ownerId(ctx);
   const id = crypto.randomUUID();
   const { error } = await ctx.db.from('tasks').insert({ id, created_by, ...body });
   if (error) fail(error, 'create task');
-  return oneRow<Task>(ctx, 'tasks', id, 'read task');
+  return ownerView(await oneRow<Task>(ctx, 'tasks', id, 'read task'), created_by);
 }
 
 export async function moveTask(
@@ -444,7 +461,7 @@ export async function moveTask(
   if (input.do_on !== undefined && later === null) body.do_on = input.do_on;
   await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'move task');
   if (later !== null) await setDoOnAfter(ctx, id, later);
-  const row = await oneRow<Task>(ctx, 'tasks', id, 'read task');
+  const [row] = await ownerViewAll(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
   return { id, status: input.status, position, do_on: row.do_on ?? null };
 }
 
@@ -562,7 +579,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'hq_today',
     description:
-      "Azizbek's Today board (same as the web app), Tashkent day. Returns { top, also, waiting, unassigned, days, later, none }. top = auto top 3 of his open tasks ranked per spec 5.4; also = the rest due today or overdue; waiting = tasks he waits on others for (with waiting_on); unassigned = project tasks nobody holds, each with its planned day; days = the next 6 days (his tasks by do_on, else due date); later = beyond that; none = no day. A task pushed to a later day with do_on is not in top. Tasks carry do_on and repeat_rule.",
+      "Azizbek's Today board (same as the web app), Tashkent day. Returns { top, also, waiting, unassigned, days, later, none }. top = auto top 3 of his open tasks ranked per spec 5.4; also = the rest due today or overdue; waiting = tasks he waits on others for (with waiting_on); unassigned = project tasks nobody holds, each with its day (due date); days = the next 6 days (his tasks by do_on, else due date); later = beyond that; none = no day. A task pushed to a later day with do_on is not in top. Tasks carry do_on and repeat_rule; do_on is his own plan, so it is null on tasks someone else holds (waiting) or nobody holds.",
     schema: {},
     readOnly: true,
     run: today,
@@ -601,7 +618,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'hq_list_tasks',
-    description: 'List tasks in position order. Filters combine (AND). Default limit 200.',
+    description: "List tasks in position order. Filters combine (AND). Default limit 200. do_on is shown only on Azizbek's own or personal tasks (null on tasks others hold).",
     schema: {
       project_id: uid('project').optional(),
       personal: z.boolean().optional().describe('only personal tasks (no project)'),

@@ -10,7 +10,9 @@ import {
   deleteMoney,
   deleteProject,
   deleteTask,
+  getProject,
   listPeople,
+  listTasks,
   makeRateFetcher,
   upsertProject,
   moneySummary,
@@ -326,6 +328,64 @@ describe('do_on survives the DB plan trigger (R-v2-11)', () => {
     const { t, ctx, calls } = setup({ project_id: PROJ_PAYING, assignee_id: OWNER });
     await expect(upsertTask(ctx, { id: t.id as string, assignee_id: SARDOR, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
     expect(writes(calls)).toHaveLength(0);
+  });
+});
+
+describe("friends' do_on is never shown to the owner (spec 6.1)", () => {
+  // Sardor holds w (owner made it: waiting) and planned it for the 8th; u is unassigned with a stale
+  // do_on; m is the owner's own, p his personal one, both planned.
+  const rows = () => [
+    task({ id: 'w', title: 'held by Sardor', project_id: PROJ_PAYING, assignee_id: SARDOR, due_date: '2026-12-01', do_on: '2026-12-08' }),
+    task({ id: 'u', title: 'nobody holds it', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-09', do_on: '2027-03-03' }),
+    task({ id: 'm', title: 'mine', project_id: PROJ_IDEA, assignee_id: OWNER, due_date: '2026-12-05', do_on: '2026-12-08' }),
+    task({ id: 'p', title: 'personal', project_id: null, assignee_id: OWNER, do_on: '2026-12-10' }),
+  ];
+  const doOnOf = (list: { id: unknown; do_on?: unknown }[], id: string) => list.find((t) => t.id === id)?.do_on;
+
+  it('hq_today: waiting and unassigned carry no do_on and are not placed by it', async () => {
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: rows() });
+    const r = await today(ctx);
+    expect(r.waiting.map((t) => [t.title, t.do_on])).toEqual([['held by Sardor', null]]);
+    const u = r.unassigned.find((t) => t.title === 'nobody holds it')!;
+    expect(u.do_on).toBeNull();
+    expect(u.day).toBe('2026-12-09'); // its due date, not the stale plan
+    const mine = r.days.flatMap((d) => d.items);
+    expect(doOnOf(mine, 'm')).toBe('2026-12-08');
+    expect(doOnOf(mine, 'p')).toBe('2026-12-10');
+    expect(JSON.stringify(r)).not.toContain('2027-03-03'); // the stale unassigned do_on appears nowhere
+  });
+
+  it('hq_overdue hides the holder plan', async () => {
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: rows() });
+    const r = await overdue(ctx);
+    expect(r.overdue.map((t) => [t.id, t.do_on])).toEqual([['w', null], ['m', '2026-12-08']]);
+  });
+
+  it('hq_list_tasks and hq_get_project hide it on tasks others hold', async () => {
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: rows() });
+    const all = (await listTasks(ctx, {})) as { id: string; do_on: string | null }[];
+    expect(Object.fromEntries(all.map((t) => [t.id, t.do_on]))).toEqual({ w: null, u: null, m: '2026-12-08', p: '2026-12-10' });
+    const proj = await getProject(ctx, { id: PROJ_PAYING });
+    expect((proj.tasks as { id: string; do_on: string | null }[]).map((t) => [t.id, t.do_on])).toEqual([['w', null]]);
+  });
+
+  it('upsert and move return the row without the holder plan, and do not clear it', async () => {
+    const w = task({ id: '00000000-0000-4000-8000-0000000000a1', project_id: PROJ_PAYING, assignee_id: SARDOR, do_on: '2026-12-08' });
+    const { ctx, tables, calls } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [w] });
+    const r = (await upsertTask(ctx, { id: w.id as string, title: 'renamed' })) as Row;
+    expect(r.title).toBe('renamed');
+    expect(r.do_on).toBeNull();
+    const m = await moveTask(ctx, { id: w.id as string, status: 'doing' });
+    expect(m.do_on).toBeNull();
+    // Sardor's plan itself is untouched: nothing wrote do_on
+    expect(tables.tasks[0].do_on).toBe('2026-12-08');
+    expect(JSON.stringify(calls.filter((c) => c.op === 'update').map((c) => c.values))).not.toContain('do_on');
+  });
+
+  it('a list with no do_on anywhere needs no owner lookup', async () => {
+    const { ctx, calls } = ctxOf({ tasks: [task({ id: 'x' })] });
+    expect(await listTasks(ctx, {})).toHaveLength(1);
+    expect(calls.map((c) => c.table)).toEqual(['tasks']);
   });
 });
 
