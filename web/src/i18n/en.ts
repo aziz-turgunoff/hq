@@ -173,6 +173,7 @@ export const en = {
   'task.create': 'Add task',
   'task.delete': 'Delete task',
   'task.saveFailed': 'Could not save. Your changes are still here.',
+  'task.savedNoDay': 'Saved, but the day could not be set.',
   'task.gone': 'This task was deleted or you can no longer change it. Nothing was saved.',
   'task.friendNote': 'You can change the status and notes. Azizbek changes the rest.',
   'task.readOnly': 'Only Azizbek and the project’s co-founder can change this task.',

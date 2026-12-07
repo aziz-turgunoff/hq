@@ -10,6 +10,7 @@ import { t } from '../../i18n';
 import { useAuth } from '../../lib/auth';
 import { canEditProject } from '../../lib/board';
 import {
+  allowPartial,
   createTask,
   getGoal,
   listMyTaskProjects,
@@ -263,24 +264,28 @@ export function useBoard() {
       // do_on only when the new task is one I may plan (mine, or my personal one).
       const plannable = canSetDoOn({ project_id: draft.project_id, assignee_id: assignee }, viewer);
       const position = await endIn(draft.project_id, draft.status, null);
-      const saved = await mutate(() =>
-        createTask({
-          project_id: draft.project_id,
-          title: draft.title,
-          notes: draft.notes,
-          area: draft.area,
-          status: draft.status,
-          assignee_id: assignee,
-          visibility: draft.visibility,
-          due_date: draft.due_date || null,
-          do_on: plannable ? draft.do_on || null : null,
-          repeat_rule: draft.repeat_rule || null,
-          money_flag: draft.money_flag,
-          waiting_flag: draft.waiting_flag,
-          position,
-        }),
+      // A 'partial' result means the task is saved but its day was refused: keep it, say so.
+      const { saved, partial } = await allowPartial(
+        mutate(() =>
+          createTask({
+            project_id: draft.project_id,
+            title: draft.title,
+            notes: draft.notes,
+            area: draft.area,
+            status: draft.status,
+            assignee_id: assignee,
+            visibility: draft.visibility,
+            due_date: draft.due_date || null,
+            do_on: plannable ? draft.do_on || null : null,
+            repeat_rule: draft.repeat_rule || null,
+            money_flag: draft.money_flag,
+            waiting_flag: draft.waiting_flag,
+            position,
+          }),
+        ),
       );
-      setData((d) => (d ? { ...d, tasks: [...d.tasks, saved] } : d));
+      if (partial) toast.show({ message: t('task.savedNoDay'), icon: 'alert' });
+      if (saved) setData((d) => (d ? { ...d, tasks: [...d.tasks, saved] } : d)); // else mutate()'s reload brings it
       haptic('success');
       closeSheet();
       return;
@@ -299,8 +304,9 @@ export function useBoard() {
     } else if (patch.status) {
       patch.position = await endIn(task.project_id, patch.status, task.id);
     }
-    const saved = await mutate(() => updateTask(task.id, patch));
-    setData((d) => (d ? { ...d, tasks: d.tasks.map((x) => (x.id === saved.id ? saved : x)) } : d));
+    const { saved, partial } = await allowPartial(mutate(() => updateTask(task.id, patch)));
+    if (partial) toast.show({ message: t('task.savedNoDay'), icon: 'alert' });
+    if (saved) setData((d) => (d ? { ...d, tasks: d.tasks.map((x) => (x.id === saved.id ? saved : x)) } : d));
     haptic('success');
     closeSheet();
   }

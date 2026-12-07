@@ -45,6 +45,7 @@ const {
   DataError,
   listTasks,
   listAllTasks,
+  allowPartial,
   listMyPlans,
   getGoal,
   createGoal,
@@ -387,6 +388,53 @@ describe('tasks', () => {
     const planOps = calls.filter((c) => c.table === 'task_plans').flatMap(ops);
     expect(planOps).not.toContain('upsert');
     expect(planOps).not.toContain('delete');
+  });
+
+  it('create_task_whose_plan_is_refused_is_partial_and_carries_the_saved_task', async () => {
+    replies.tasks = [{ data: null, error: null }, { data: { id: 'x', title: 'Call Sardor' }, error: null }];
+    replies.task_plans = [{ data: null, error: { message: 'denied', code: '42501' } }];
+    const err = await createTask({ ...TASK_INPUT, do_on: '2026-12-11' }).catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(err.code).toBe('partial');
+    expect(err.causeCode).toBe('42501');
+    expect(err.saved).toMatchObject({ id: 'x', do_on: null });
+    expect(calls[0].table).toBe('tasks');
+    expect(ops(calls[0])).toEqual(['insert']); // the task was written, once
+    expect(calls.filter((c) => c.table === 'tasks' && ops(c).includes('insert'))).toHaveLength(1);
+  });
+
+  it('update_task_whose_plan_is_refused_is_partial_after_the_task_write', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1', title: 'X' }, error: null }];
+    replies.task_plans = [{ data: null, error: { message: 'denied', code: '42501' } }];
+    const err = await updateTask('t1', { title: 'X', do_on: '2026-12-11' }).catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(err.code).toBe('partial');
+    expect(err.causeCode).toBe('42501');
+    expect(err.saved).toMatchObject({ id: 't1', title: 'X' });
+    expect(calls[0].ops[0]).toEqual(['update', [{ title: 'X' }]]);
+  });
+
+  it('partial_still_resolves_the_caller_when_the_read_back_fails_too', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: null, error: { message: 'boom', code: '500' } }];
+    replies.task_plans = [{ data: null, error: { message: 'denied', code: '42501' } }];
+    const r = await allowPartial(updateTask('t1', { title: 'X', do_on: '2026-12-11' }));
+    expect(r).toEqual({ saved: null, partial: true });
+  });
+
+  it('allow_partial_passes_a_clean_save_and_rethrows_other_errors', async () => {
+    replies.tasks = [{ data: [{ id: 't1' }], error: null }, { data: { id: 't1' }, error: null }];
+    const ok = await allowPartial(updateTask('t1', { title: 'X' }));
+    expect(ok.partial).toBe(false);
+    expect(ok.saved).toMatchObject({ id: 't1' });
+    replies.tasks = [{ data: [], error: null }];
+    await expect(allowPartial(updateTask('t1', { title: 'X' }))).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('update_task_with_only_do_on_refused_stays_a_plain_error', async () => {
+    replies.task_plans = [{ data: null, error: { message: 'denied', code: '42501' } }];
+    const err = await updateTask('t1', { do_on: '2026-12-11' }).catch((e) => e);
+    expect(err).toBeInstanceOf(DataError);
+    expect(err.code).toBe('42501');
   });
 
   it('list_all_tasks_pages_past_1000', async () => {

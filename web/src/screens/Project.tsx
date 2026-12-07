@@ -15,6 +15,7 @@ import { t } from '../i18n';
 import { useAuth } from '../lib/auth';
 import { canEditProject, type ChangedFields } from '../lib/board';
 import {
+  allowPartial,
   createTask,
   deleteProject,
   deleteTask,
@@ -287,25 +288,32 @@ export default function Project({ id }: { id: string }) {
     const sid = taskSheet.id;
     if (sid === null) {
       const position = await endIn(draft.project_id, draft.status);
-      const saved = await mutate(() =>
-        createTask({
-          project_id: draft.project_id,
-          title: draft.title,
-          notes: draft.notes,
-          area: draft.area,
-          status: draft.status,
-          assignee_id: draft.project_id === null ? (me?.id ?? null) : draft.assignee_id,
-          visibility: draft.visibility,
-          due_date: draft.due_date || null,
-          do_on: draft.do_on || null,
-          repeat_rule: draft.repeat_rule || null,
-          money_flag: draft.money_flag,
-          waiting_flag: draft.waiting_flag,
-          position,
-        }),
+      // A 'partial' result means the task is saved but its day was refused: keep it, say so.
+      const { saved, partial } = await allowPartial(
+        mutate(() =>
+          createTask({
+            project_id: draft.project_id,
+            title: draft.title,
+            notes: draft.notes,
+            area: draft.area,
+            status: draft.status,
+            assignee_id: draft.project_id === null ? (me?.id ?? null) : draft.assignee_id,
+            visibility: draft.visibility,
+            due_date: draft.due_date || null,
+            do_on: draft.do_on || null,
+            repeat_rule: draft.repeat_rule || null,
+            money_flag: draft.money_flag,
+            waiting_flag: draft.waiting_flag,
+            position,
+          }),
+        ),
       );
-      if (saved.project_id === here) setTasks((ts) => [...ts, saved]);
-      else toast.show({ message: t('tasks.movedTo', { name: projectNameOf(saved.project_id) }), icon: 'check' });
+      if (partial) toast.show({ message: t('task.savedNoDay'), icon: 'alert' });
+      if (saved) {
+        // (when the read-back failed too, mutate()'s reload brings the task in)
+        if (saved.project_id === here) setTasks((ts) => [...ts, saved]);
+        else if (!partial) toast.show({ message: t('tasks.movedTo', { name: projectNameOf(saved.project_id) }), icon: 'check' });
+      }
       haptic('success');
       closeTaskSheet();
       return;
@@ -324,12 +332,15 @@ export default function Project({ id }: { id: string }) {
     } else if (patch.status) {
       patch.position = await endIn(here, patch.status, sid);
     }
-    const saved = await mutate(() => updateTask(sid, patch));
-    if (saved.project_id !== here) {
-      setTasks((ts) => ts.filter((x) => x.id !== sid));
-      toast.show({ message: t('tasks.movedTo', { name: projectNameOf(saved.project_id) }), icon: 'check' });
-    } else {
-      setTasks((ts) => ts.map((x) => (x.id === sid ? saved : x)));
+    const { saved, partial } = await allowPartial(mutate(() => updateTask(sid, patch)));
+    if (partial) toast.show({ message: t('task.savedNoDay'), icon: 'alert' });
+    if (saved) {
+      if (saved.project_id !== here) {
+        setTasks((ts) => ts.filter((x) => x.id !== sid));
+        if (!partial) toast.show({ message: t('tasks.movedTo', { name: projectNameOf(saved.project_id) }), icon: 'check' });
+      } else {
+        setTasks((ts) => ts.map((x) => (x.id === sid ? saved : x)));
+      }
     }
     haptic('success');
     closeTaskSheet();

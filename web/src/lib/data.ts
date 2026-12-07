@@ -98,12 +98,27 @@ export class DataError extends Error {
     message: string,
     /**
      * PostgREST/Postgres code, 'not_found' when RLS or a missing row left 0 rows, or 'partial'
-     * when a two-step write stopped half way (setMember: old role removed, not restored).
+     * when a two-step write stopped half way (setMember: old role removed, not restored;
+     * createTask / updateTask: the task is saved, its plan was not).
      */
     readonly code?: string,
+    /** For 'partial': the code of the failure of the second step (42501 = refused by RLS). */
+    readonly causeCode?: string,
+    /** For a task 'partial': the task as saved, so a caller keeps it and never retries a create. */
+    readonly saved?: Task | null,
   ) {
     super(message);
     this.name = 'DataError';
+  }
+}
+
+/** Runs a task save; a 'partial' failure (task saved, plan not) resolves with partial = true. */
+export async function allowPartial(save: Promise<Task>): Promise<{ saved: Task | null; partial: boolean }> {
+  try {
+    return { saved: await save, partial: false };
+  } catch (e) {
+    if (e instanceof DataError && e.code === 'partial') return { saved: e.saved ?? null, partial: true };
+    throw e;
   }
 }
 
@@ -409,6 +424,21 @@ export async function getTask(id: Uuid): Promise<Task | null> {
   return { ...(data as Task), do_on: (plan as { do_on: DateString } | null)?.do_on ?? null };
 }
 
+/**
+ * The plan write that follows a successful tasks write. If it fails, the task is already saved:
+ * report 'partial' (with the saved task and the original code) rather than a plain failure, so a
+ * caller never treats the task as unsaved and a retried create never makes a duplicate.
+ */
+async function writePlanAfterTask(id: Uuid, day: DateString | null, what: string): Promise<void> {
+  try {
+    await writePlan(id, day);
+  } catch (e) {
+    if (!(e instanceof DataError)) throw e;
+    const saved = await getTask(id).catch(() => null);
+    throw new DataError(`${what}: saved, but the plan was not: ${e.message}`, 'partial', e.code, saved);
+  }
+}
+
 /** My plan for a task: a day upserts my task_plans row (person_id is the column default), null deletes it. */
 async function writePlan(id: Uuid, day: DateString | null): Promise<void> {
   if (day) {
@@ -426,7 +456,7 @@ export async function createTask(input: TaskInput): Promise<Task> {
   const { body, day } = cleanTask(input);
   const { error } = await supabase.from('tasks').insert({ id, ...body });
   if (error) fail(error, 'create task');
-  if (day) await writePlan(id, day);
+  if (day) await writePlanAfterTask(id, day, 'create task');
   const saved = await getTask(id);
   if (!saved) fail(null, 'task created but not visible', 'not_found');
   return saved;
@@ -439,12 +469,17 @@ export async function createTask(input: TaskInput): Promise<Task> {
  */
 export async function updateTask(id: Uuid, patch: TaskPatch): Promise<Task> {
   const { body, day } = cleanTask(patch);
-  if (Object.keys(body).length > 0) {
+  const wroteTask = Object.keys(body).length > 0;
+  if (wroteTask) {
     const { data, error } = await supabase.from('tasks').update(body).eq('id', id).select('id');
     if (error) fail(error, 'update task');
     if (!data?.length) fail(null, 'update task: not allowed or not found', 'not_found');
   }
-  if (day !== undefined) await writePlan(id, day);
+  if (day !== undefined) {
+    // Nothing written to tasks yet (a do_on-only patch): a refused plan is a plain failure.
+    if (wroteTask) await writePlanAfterTask(id, day, 'update task');
+    else await writePlan(id, day);
+  }
   const saved = await getTask(id);
   if (!saved) fail(null, 'task updated but not visible', 'not_found');
   return saved;
