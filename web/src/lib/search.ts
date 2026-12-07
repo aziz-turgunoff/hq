@@ -1,9 +1,9 @@
 // Search palette core (Ctrl+K / Cmd+K): pure matching over data the viewer can already read.
-import type { Task, Uuid } from "../../../shared/types";
-import type { BoardProject } from "./data";
+import type { Task, Uuid } from '../../../shared/types';
+import type { BoardProject } from './data';
 
 export interface SearchHit {
-  kind: "project" | "task" | "person";
+  kind: 'project' | 'task' | 'person';
   id: Uuid;
   title: string;
   /** Project name for a task, "@username" for a person. */
@@ -39,10 +39,10 @@ export const SEARCH_LIMIT = 24;
 export function normalize(s: string): string {
   return s
     .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .replace(/['ʻʼ’‘`]/g, "")
-    .replace(/ё/g, "е");
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/['ʻʼ’‘`]/g, '')
+    .replace(/ё/g, 'е');
 }
 
 const KIND_ORDER = { project: 0, task: 1, person: 2 } as const;
@@ -52,24 +52,16 @@ const KIND_ORDER = { project: 0, task: 1, person: 2 } as const;
  * Within a group, a title/name that starts with the whole query comes before one that only
  * contains it; ties keep the input order. Groups run project, task, person. An empty query gives [].
  */
-export function searchAll(
-  q: string,
-  data: SearchData,
-  limit: number = SEARCH_LIMIT,
-): SearchHit[] {
+export function searchAll(q: string, data: SearchData, limit: number = SEARCH_LIMIT): SearchHit[] {
   const nq = normalize(q).trim();
   if (!nq) return [];
   const tokens = nq.split(/\s+/);
   const names = new Map(data.projects.map((p) => [p.id, p.name]));
   const scored: { hit: SearchHit; rank: number; seq: number }[] = [];
   let seq = 0;
-  const consider = (
-    hit: SearchHit,
-    title: string,
-    extra: (string | null | undefined)[],
-  ) => {
+  const consider = (hit: SearchHit, title: string, extra: (string | null | undefined)[]) => {
     const nt = normalize(title);
-    const hay = [nt, ...extra.map((x) => normalize(x ?? ""))].join("\n");
+    const hay = [nt, ...extra.map((x) => normalize(x ?? ''))].join('\n');
     if (!tokens.every((tok) => hay.includes(tok))) return;
     scored.push({
       hit,
@@ -77,20 +69,17 @@ export function searchAll(
       seq: seq++,
     });
   };
-  for (const p of data.projects)
-    consider({ kind: "project", id: p.id, title: p.name }, p.name, [
-      p.next_step,
-    ]);
+  for (const p of data.projects) consider({ kind: 'project', id: p.id, title: p.name }, p.name, [p.description, p.next_step]);
   for (const x of data.tasks) {
     const project = x.project_id ? (names.get(x.project_id) ?? null) : null;
     consider(
       {
-        kind: "task",
+        kind: 'task',
         id: x.id,
         title: x.title,
         sub: project ?? undefined,
         projectId: x.project_id,
-        done: x.status === "done",
+        done: x.status === 'done',
       },
       x.title,
       [x.notes, project],
@@ -98,14 +87,8 @@ export function searchAll(
   }
   if (data.isOwner) {
     for (const p of data.people) {
-      const handle = p.telegram_username
-        ? `@${p.telegram_username}`
-        : undefined;
-      consider(
-        { kind: "person", id: p.id, title: p.name, sub: handle },
-        p.name,
-        [p.telegram_username],
-      );
+      const handle = p.telegram_username ? `@${p.telegram_username}` : undefined;
+      consider({ kind: 'person', id: p.id, title: p.name, sub: handle }, p.name, [p.telegram_username]);
     }
   }
   scored.sort((a, b) => a.rank - b.rank || a.seq - b.seq);
@@ -123,30 +106,18 @@ export function isApplePlatform(
     | undefined,
 ): boolean {
   if (!nav) return false;
-  const p = nav.userAgentData?.platform || nav.platform || nav.userAgent || "";
+  const p = nav.userAgentData?.platform || nav.platform || nav.userAgent || '';
   return /mac|iphone|ipad|ipod/i.test(p);
 }
 
 /** The key combo shown next to the search entry points. */
 export function shortcutLabel(
-  nav: Parameters<typeof isApplePlatform>[0] = typeof navigator !== "undefined"
-    ? navigator
-    : undefined,
+  nav: Parameters<typeof isApplePlatform>[0] = typeof navigator !== 'undefined' ? navigator : undefined,
 ): string {
-  return isApplePlatform(nav) ? "\u2318K" : "Ctrl K";
+  return isApplePlatform(nav) ? '\u2318K' : 'Ctrl K';
 }
 
 /** The palette shortcut: Ctrl/Cmd + K (also on a Cyrillic layout, where e.key is not "k"). */
-export function isSearchShortcut(e: {
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey?: boolean;
-  key: string;
-  code?: string;
-}): boolean {
-  return (
-    (e.ctrlKey || e.metaKey) &&
-    !e.altKey &&
-    (e.key.toLowerCase() === "k" || e.code === "KeyK")
-  );
+export function isSearchShortcut(e: { ctrlKey: boolean; metaKey: boolean; altKey?: boolean; key: string; code?: string }): boolean {
+  return (e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 'k' || e.code === 'KeyK');
 }

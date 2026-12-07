@@ -214,11 +214,12 @@ export default function Project({ id }: { id: string }) {
   // Search palette hand-off: open the asked-for task once this page has its tasks.
   const pendingTask = usePendingTask();
   useEffect(() => {
-    if (!pendingTask || state !== 'ready') return;
-    const x = tasks.find((y) => y.id === pendingTask);
+    // Only the page the hit belongs to consumes it; another project page leaves it alone.
+    if (!pendingTask || pendingTask.projectKey !== id || state !== 'ready') return;
+    const x = tasks.find((y) => y.id === pendingTask.taskId);
     if (x) setTaskSheet({ open: true, id: x.id, status: x.status });
     clearPendingTask();
-  }, [pendingTask, state, tasks]);
+  }, [pendingTask, state, tasks, id]);
 
   // The sheet keeps its last task during the exit animation.
   const sheetTask = taskSheet.id ? (byId.get(taskSheet.id) ?? null) : null;
