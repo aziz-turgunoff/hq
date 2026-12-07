@@ -19,8 +19,8 @@ export interface TaskSheetProps {
   open: boolean;
   /** null = a new task. */
   task: Task | null;
-  /** For a new task: where it goes. */
-  defaults: { project_id: Uuid | null; status: TaskStatus };
+  /** For a new task: where it goes (and, from a Today board column, the day it is planned for). */
+  defaults: { project_id: Uuid | null; status: TaskStatus; do_on?: string };
   access: TaskAccess;
   /** Memberships of the task's current project. */
   members: MemberRef[];
@@ -49,7 +49,7 @@ function blank(d: TaskSheetProps['defaults'], meId: Uuid): TaskFormValues {
     assignee_id: d.project_id === null ? meId : null,
     visibility: 'task',
     due_date: '',
-    do_on: '',
+    do_on: d.do_on ?? '',
     repeat_rule: '',
     area: 'other',
     status: d.status,

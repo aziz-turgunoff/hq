@@ -313,6 +313,8 @@ export interface TaskQuery {
   /** true = tasks without a project (the owner's personal bucket). */
   personal?: boolean;
   assignee?: Uuid;
+  /** true = tasks nobody holds (assignee_id is null). */
+  unassigned?: boolean;
   createdBy?: Uuid;
   /** true = status is not done. */
   open?: boolean;
@@ -335,6 +337,7 @@ export async function listTasks(q: TaskQuery = {}): Promise<Task[]> {
   if (q.projectId !== undefined) query = query.eq('project_id', q.projectId);
   if (q.personal) query = query.is('project_id', null);
   if (q.assignee !== undefined) query = query.eq('assignee_id', q.assignee);
+  if (q.unassigned) query = query.is('assignee_id', null);
   if (q.createdBy !== undefined) query = query.eq('created_by', q.createdBy);
   if (q.open) query = query.neq('status', 'done');
   query = query.order('position');

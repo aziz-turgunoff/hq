@@ -155,6 +155,17 @@ describe('tasks', () => {
     expect(calls[0].ops).toContainEqual(['eq', ['assignee_id', 'friend']]);
   });
 
+  it('list_unassigned_open_with_limit', async () => {
+    await listTasks({ unassigned: true, open: true, limit: 500 });
+    expect(calls[0].ops).toEqual([
+      ['select', ['*']],
+      ['is', ['assignee_id', null]],
+      ['neq', ['status', 'done']],
+      ['order', ['position']],
+      ['limit', [500]],
+    ]);
+  });
+
   it('list_filters_compose_created_by_open_and_limit', async () => {
     await listTasks({ createdBy: 'me', open: true, limit: 500 });
     expect(calls[0].ops).toEqual([
