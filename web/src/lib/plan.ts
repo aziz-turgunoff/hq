@@ -11,8 +11,8 @@ export interface BoardItem {
   kind: BoardKind;
 }
 export interface PlanBoard {
-  /** top and waiting are empty for non-owners. */
-  today: { top: Task[]; also: Task[]; waiting: Task[] };
+  /** top, waiting and unassigned are empty for non-owners. */
+  today: { top: Task[]; also: Task[]; waiting: Task[]; unassigned: Task[] };
   /** Tomorrow .. today+6 (Asia/Tashkent), always 6 entries. */
   days: { date: DateString; items: BoardItem[] }[];
   /** effectiveDay beyond today+6. */
@@ -102,14 +102,19 @@ export function planBoard({ tasks, meId, isOwner, stageOf, now }: PlanInput): Pl
     const d = effectiveDay(item.task);
     if (d === null) none.push(item);
     else if (d > lastDay) later.push(item);
-    // An unassigned task already due today or earlier has no Today list: it opens the first day.
-    else days[Math.max(0, days.findIndex((x) => x.date >= d))].items.push(item);
+    else days[days.findIndex((x) => x.date === d)].items.push(item);
   };
   rest.forEach((task) => place({ task, kind: 'mine' }));
-  unassigned.forEach((task) => place({ task, kind: 'unassigned' }));
+  const todayUnassigned: BoardItem[] = [];
+  unassigned.forEach((task) => {
+    const d = effectiveDay(task);
+    if (d !== null && d <= today) todayUnassigned.push({ task, kind: 'unassigned' });
+    else place({ task, kind: 'unassigned' });
+  });
+  todayUnassigned.sort(byDueThenCreated);
 
   days.forEach((d) => d.items.sort(byDueThenCreated));
   later.sort(byDueThenCreated);
   none.sort(byDueThenCreated);
-  return { today: { top, also, waiting }, days, later, none };
+  return { today: { top, also, waiting, unassigned: todayUnassigned.map((i) => i.task) }, days, later, none };
 }

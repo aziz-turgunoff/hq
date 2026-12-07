@@ -37,6 +37,7 @@ const allIds = (b: PlanBoard): string[] => [
   ...ids(b.today.top),
   ...ids(b.today.also),
   ...ids(b.today.waiting),
+  ...ids(b.today.unassigned),
   ...b.days.flatMap((d) => d.items.map((i) => i.task.id)),
   ...b.later.map((i) => i.task.id),
   ...b.none.map((i) => i.task.id),
@@ -108,10 +109,15 @@ describe('planBoard', () => {
     expect(allIds(friend)).toEqual([]);
   });
 
-  it('plan_unassigned_already_due_opens_the_first_day', () => {
-    const u = task({ due_date: '2026-12-03' });
-    const board = plan([u]);
-    expect(board.days[0].items).toEqual([{ task: u, kind: 'unassigned' }]);
+  it('plan_unassigned_due_today_in_today', () => {
+    const overdue = task({ due_date: '2026-12-03' });
+    const dueToday = task({ due_date: '2026-12-07' });
+    const dueTomorrow = task({ due_date: '2026-12-08' });
+    const board = plan([dueToday, dueTomorrow, overdue]);
+    expect(ids(board.today.unassigned)).toEqual([overdue.id, dueToday.id]);
+    expect(board.days[0].items).toEqual([{ task: dueTomorrow, kind: 'unassigned' }]);
+    expect(ids(board.today.top)).toEqual([]);
+    expect(plan([overdue], { isOwner: false, meId: 'friend' }).today.unassigned).toEqual([]);
   });
 
   it('plan_personal_null_assignee_is_mine', () => {
@@ -181,6 +187,8 @@ describe('planBoard', () => {
       task({ project_id: null, assignee_id: null, do_on: '2026-12-10' }),
       task({ project_id: null, assignee_id: null, do_on: '2026-12-07' }),
       task({ due_date: '2026-12-08' }),
+      task({ due_date: '2026-12-07' }),
+      task({ due_date: '2026-12-02' }),
       task({ due_date: '2026-12-25' }),
       task({}),
       task({ assignee_id: 'friend', created_by: 'me' }),
