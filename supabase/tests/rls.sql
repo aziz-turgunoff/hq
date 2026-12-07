@@ -61,6 +61,20 @@ declare
   t_auth  constant uuid := 'd0000000-0000-4000-8000-000000000007';
   t_noise constant uuid := 'd0000000-0000-4000-8000-0000000000ff';
 
+  -- plan board (migration 005)
+  pr4     constant uuid := 'c0000000-0000-4000-8000-000000000004';
+  t_fill  constant uuid := 'd0000000-0000-4000-8000-000000000008';
+  t_rep1  constant uuid := 'd0000000-0000-4000-8000-000000000009';
+  t_rep2  constant uuid := 'd0000000-0000-4000-8000-00000000000a';
+  t_do1   constant uuid := 'd0000000-0000-4000-8000-00000000000b';
+  t_do2   constant uuid := 'd0000000-0000-4000-8000-00000000000c';
+  t_do3   constant uuid := 'd0000000-0000-4000-8000-00000000000d';
+  r        record;
+  v_date   date;
+  v_series uuid;
+  v_next   uuid;
+  v_today  constant date := (now() at time zone 'Asia/Tashkent')::date;
+
   c_f1  constant uuid := 'f0000000-0000-4000-8000-000000000001';
 
   -- Fixture rows use far-off dates and fixed ids; owner counts are scoped to them so the suite
@@ -478,6 +492,150 @@ begin
   end;
   if ok then raise exception 'FAIL % uninvited user saved a language', v_check; end if;
 
+  -- ============================================================ plan board (migration 005)
+  -- Own project and tasks (ids above); expected dates come from hq_next_due or from today in
+  -- Tashkent, never from literals, so the suite does not rot. Only the pure hq_next_due cases
+  -- use literal dates, because they pass today explicitly.
+  set local role authenticated;
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+
+  v_check := 'plan_next_due';
+  for r in select * from (values
+      ('daily',      '2026-12-06', '2026-12-07', '2026-12-07'),
+      ('every:3',    '2026-12-01', '2026-12-07', '2026-12-07'),
+      ('weekly:1,4', '2026-12-07', '2026-12-07', '2026-12-10'),  -- Monday -> Thursday
+      ('monthly:31', '2027-01-31', '2027-01-01', '2027-02-28'),
+      ('monthly:31', '2027-02-28', '2027-01-01', '2027-03-31'),
+      ('monthly:31', '2028-01-31', '2028-01-01', '2028-02-29'),  -- leap year
+      ('monthly:5',  '2026-09-05', '2026-12-07', '2027-01-05')   -- catch-up
+    ) as c(rule, prev, today, want) loop
+    v_date := public.hq_next_due(r.rule, r.prev::date, r.today::date);
+    if v_date is distinct from r.want::date then
+      raise exception 'FAIL % % from % today % = % (want %)', v_check, r.rule, r.prev, r.today, v_date, r.want;
+    end if;
+  end loop;
+  -- More than 1000 steps from today raises instead of looping on.
+  begin
+    perform public.hq_next_due('daily', '2000-01-01', '2026-12-07');
+    ok := true;
+  exception when program_limit_exceeded then ok := false;
+  end;
+  if ok then raise exception 'FAIL % 1000-step cap did not raise', v_check; end if;
+
+  v_check := 'plan_repeat_rule_check';
+  insert into public.projects (id, name, stage) values (pr4, 'RLS plan board', 'building');
+  foreach v_text in array array['weekly:9', 'weekly:0', 'weekly:1,', 'monthly:0', 'monthly:32', 'every:0', 'every:1000', 'hourly', 'daily '] loop
+    begin
+      insert into public.tasks (project_id, title, assignee_id, due_date, repeat_rule)
+        values (pr4, 'bad rule', p_owner, v_today, v_text);
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % rule % was accepted', v_check, v_text; end if;
+  end loop;
+
+  v_check := 'plan_repeat_fill';
+  insert into public.tasks (id, project_id, title, assignee_id, repeat_rule)
+    values (t_fill, pr4, 'Fill rule', p_owner, 'daily');
+  select due_date, series_id into v_date, v_series from public.tasks where id = t_fill;
+  if v_date is distinct from v_today then raise exception 'FAIL % due_date=% (want today %)', v_check, v_date, v_today; end if;
+  if v_series is null then raise exception 'FAIL % series_id is null', v_check; end if;
+
+  v_check := 'rls_repeat_no_duplicate';
+  insert into public.tasks (id, project_id, title, assignee_id, due_date)
+    values (t_rep1, pr4, 'Monthly on the 5th', p_owner, v_today - 2);
+  update public.tasks set repeat_rule = 'monthly:5' where id = t_rep1;
+  select series_id into v_series from public.tasks where id = t_rep1;
+  if v_series is null then raise exception 'FAIL % series_id not set on update', v_check; end if;
+  v_date := public.hq_next_due('monthly:5', v_today - 2, v_today);
+  update public.tasks set status = 'done' where id = t_rep1;
+  update public.tasks set status = 'todo' where id = t_rep1;
+  update public.tasks set status = 'done' where id = t_rep1;
+  select count(*) into n from public.tasks where series_id = v_series;
+  if n <> 2 then raise exception 'FAIL % rows in series=% (want 2)', v_check, n; end if;
+  select count(*) into n from public.tasks where series_id = v_series and status <> 'done' and due_date = v_date;
+  if n <> 1 then raise exception 'FAIL % open next tasks due %=% (want 1)', v_check, v_date, n; end if;
+  select count(*) into n from public.tasks where series_id = v_series and status <> 'done';
+  if n <> 1 then raise exception 'FAIL % open tasks in series=% (want 1)', v_check, n; end if;
+
+  v_check := 'rls_repeat_by_friend';
+  insert into public.tasks (id, project_id, title, notes, assignee_id, visibility, due_date, repeat_rule, money_flag)
+    values (t_rep2, pr4, 'Friend repeats', 'keep me', p_f1, 'board', v_today, 'weekly:1,4', true);
+  update public.tasks set do_on = v_today where id = t_rep2;
+  select series_id, created_by into v_series, v_uuid from public.tasks where id = t_rep2;
+  if v_uuid is distinct from p_owner then raise exception 'FAIL % original created_by=% (want owner)', v_check, v_uuid; end if;
+  v_date := public.hq_next_due('weekly:1,4', v_today, v_today);
+  perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+  update public.tasks set status = 'done' where id = t_rep2;
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % friend tick rows=%', v_check, n; end if;
+  select id into v_next from public.tasks where series_id = v_series and id <> t_rep2;
+  if v_next is null then raise exception 'FAIL % friend cannot see the next task', v_check; end if;
+  select count(*) into n from public.tasks
+    where id = v_next and assignee_id = p_f1 and status = 'todo' and due_date = v_date and do_on is null
+      and title = 'Friend repeats' and notes = 'keep me' and visibility = 'board' and money_flag
+      and repeat_rule = 'weekly:1,4' and created_by is not distinct from v_uuid;
+  if n <> 1 then raise exception 'FAIL % next task fields not copied as expected', v_check; end if;
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  select actor into v_text from public.activity_log
+    where table_name = 'tasks' and row_id = v_next and action = 'insert';
+  if v_text is distinct from p_f1::text then raise exception 'FAIL % insert actor=% (want friend %)', v_check, v_text, p_f1; end if;
+  select actor into v_text from public.activity_log
+    where table_name = 'tasks' and row_id = t_rep2 and action = 'update' and after ->> 'status' = 'done';
+  if v_text is distinct from p_f1::text then raise exception 'FAIL % tick actor=% (want friend %)', v_check, v_text, p_f1; end if;
+  -- The friend still cannot change the rule themselves.
+  perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+  begin
+    update public.tasks set repeat_rule = 'daily' where id = v_next;
+    ok := true;
+  exception when insufficient_privilege then ok := false;
+  end;
+  if ok then raise exception 'FAIL % friend changed repeat_rule', v_check; end if;
+
+  v_check := 'rls_do_on_rules';
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  insert into public.tasks (id, project_id, title, assignee_id, visibility)
+    values (t_do1, pr4, 'Friend plans', p_f1, 'board');
+  insert into public.tasks (id, project_id, title, assignee_id, visibility)
+    values (t_do2, pr4, 'Owner plans', p_owner, 'board');
+  -- A friend sets do_on on their own task.
+  perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+  update public.tasks set do_on = v_today + 1 where id = t_do1;
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % friend do_on own rows=%', v_check, n; end if;
+  select do_on into v_date from public.tasks where id = t_do1;
+  if v_date is distinct from v_today + 1 then raise exception 'FAIL % friend do_on not saved (%)', v_check, v_date; end if;
+  -- do_on does not open the other columns.
+  begin
+    update public.tasks set do_on = v_today, title = 'renamed' where id = t_do1;
+    ok := true;
+  exception when insufficient_privilege then ok := false;
+  end;
+  if ok then raise exception 'FAIL % friend renamed a task while setting do_on', v_check; end if;
+  -- On someone else's task: 42501 or 0 rows, and nothing changes.
+  begin
+    update public.tasks set do_on = v_today where id = t_do2;
+    get diagnostics n = row_count;
+    ok := n > 0;
+  exception when insufficient_privilege then ok := false;
+  end;
+  if ok then raise exception 'FAIL % friend set do_on on the owner task', v_check; end if;
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  select do_on into v_date from public.tasks where id = t_do2;
+  if v_date is not null then raise exception 'FAIL % owner task do_on=%', v_check, v_date; end if;
+  -- An edit that keeps assignee and project keeps do_on.
+  update public.tasks set title = 'Friend plans (renamed)' where id = t_do1;
+  select do_on into v_date from public.tasks where id = t_do1;
+  if v_date is distinct from v_today + 1 then raise exception 'FAIL % do_on lost on a plain edit (%)', v_check, v_date; end if;
+  -- Reassigning clears it.
+  update public.tasks set assignee_id = p_owner where id = t_do1;
+  select do_on into v_date from public.tasks where id = t_do1;
+  if v_date is not null then raise exception 'FAIL % do_on kept after reassign (%)', v_check, v_date; end if;
+  -- Moving a personal task into a project clears it.
+  insert into public.tasks (id, project_id, title, assignee_id, do_on)
+    values (t_do3, null, 'Personal plan', p_owner, v_today);
+  update public.tasks set project_id = pr4 where id = t_do3;
+  select do_on into v_date from public.tasks where id = t_do3;
+  if v_date is not null then raise exception 'FAIL % do_on kept after personal -> project (%)', v_check, v_date; end if;
+
   -- ============================================================ signed in, no people row
   v_check := 'rls_uninvited_sees_nothing';
   perform set_config('request.jwt.claims', json_build_object('sub', u_none, 'role', 'authenticated')::text, true);
@@ -510,7 +668,8 @@ begin
   foreach v_text in array array['public.hq_me()', 'public.hq_is_owner()', 'public.hq_is_cofounder(null)',
                                 'public.hq_can_see_board(null)', 'public.hq_can_create_projects()',
                                 'public.hq_is_my_task_in(null, null)', 'public.hq_my_task_projects()',
-                                'public.hq_set_my_language(''en'')'] loop
+                                'public.hq_set_my_language(''en'')',
+                                'public.hq_next_due(''daily'', null, null)'] loop
     begin
       -- Select the value itself: an unused stable call can be planned away, skipping the check.
       execute 'select (' || v_text || ')::text' into v_tbl;

@@ -2,7 +2,10 @@
 // Run supabase/tests/rls.sql against the HQ360 Supabase project via the Management API.
 // The SQL ends with `raise exception 'TESTS_OK'`, so a passing run is an HTTP error whose
 // Postgres message is exactly TESTS_OK, and every row the test wrote is rolled back.
-// Exit 0 only in that case. Usage: node tools/test-rls.mjs
+// Exit 0 only in that case. Usage: node tools/test-rls.mjs [--with <file.sql>]
+// --with prepends that SQL file (plus a newline) to rls.sql in the same query, so one implicit
+// transaction holds both and the TESTS_OK exception rolls the file's changes back too (a dry run
+// of a migration). The file must contain no begin/commit/rollback.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -17,11 +20,25 @@ function finish(code, msg) {
   process.exitCode = code;
 }
 
+function withPath() {
+  const i = process.argv.indexOf('--with');
+  if (i === -1) return null;
+  const path = process.argv[i + 1];
+  if (!path || path.startsWith('--')) throw new Error('--with needs a SQL file path');
+  return path;
+}
+
 async function main() {
   const token = process.env.SUPABASE_ACCESS_TOKEN;
   if (!token) return finish(1, 'SUPABASE_ACCESS_TOKEN is not set.');
 
-  const query = readFileSync(SQL_FILE, 'utf8');
+  let query = readFileSync(SQL_FILE, 'utf8');
+  try {
+    const path = withPath();
+    if (path) query = `${readFileSync(path, 'utf8')}\n${query}`;
+  } catch (e) {
+    return finish(1, e.message);
+  }
   let res;
   try {
     res = await fetch(API_URL, {
