@@ -1,7 +1,9 @@
 -- HQ360 v2 plan board: "do on" day, repeating tasks, assignee allowance in the task guard.
 -- Re-runnable: columns/indexes use IF NOT EXISTS, functions and triggers use CREATE OR REPLACE.
--- Tests: supabase/tests/rls.sql (plan_next_due, rls_repeat_no_duplicate, rls_repeat_by_friend,
--- rls_do_on_rules, plan_repeat_fill). No transaction statements here on purpose: the dry run
+-- Tests: supabase/tests/rls.sql (plan_next_due, plan_repeat_rule_check, plan_repeat_fill,
+-- plan_repeat_fill_service_role, plan_series_id_db_managed, rls_repeat_no_duplicate,
+-- rls_repeat_cross_day_no_duplicate, rls_repeat_by_friend, rls_do_on_rules, and hq_next_due in
+-- rls_anon_denied). No transaction statements here on purpose: the dry run
 -- (node tools/test-rls.mjs --with supabase/migrations/005_plan_board.sql) sends this file and the
 -- tests as one query, so the TESTS_OK exception rolls the migration back too.
 --
@@ -9,9 +11,10 @@
 -- hq_repeat_next() is definer because the person who ticks a repeating task done may be a friend
 -- with no insert right on tasks. It runs only as the AFTER UPDATE OF status trigger below, inserts
 -- exactly one row (the next task of the same series, copied from the task just completed), and
--- changes nothing else. Because current_user is then the owner role, the authorship trigger and
--- hq_tasks_guard stand aside and the copied created_by is kept; the activity log still records the
--- real actor, since hq_log_activity reads the caller from the JWT claims, not from current_user.
+-- changes nothing else. Because current_user is then the owner role, the authorship trigger,
+-- hq_tasks_guard and the series_id rule of hq_tasks_plan_before stand aside, so the copied
+-- created_by and series_id are kept; the activity log still records the real actor, since
+-- hq_log_activity reads the caller from the JWT claims, not from current_user.
 -- It is trigger-only: execute is revoked from public, anon and authenticated.
 
 -- ---------------------------------------------------------------- columns and index
@@ -80,11 +83,17 @@ begin
 end;
 $$;
 
+-- service_role too (002 convention): tasks_plan_before is not definer, so it calls this as the
+-- caller, and the connector creates repeating tasks without a due date.
 revoke execute on function public.hq_next_due(text, date, date) from public, anon;
-grant execute on function public.hq_next_due(text, date, date) to authenticated;
+grant execute on function public.hq_next_due(text, date, date) to authenticated, service_role;
 
 -- ---------------------------------------------------------------- before insert/update
 -- A repeating task always has a series_id and a due date (a missing one becomes today, Tashkent).
+-- series_id belongs to the database for API end users (authenticated/anon): an insert never
+-- brings its own and an update keeps the stored one, so nobody can join, split or end a series by
+-- writing it; only the fill below sets a new one. Privileged roles keep what they send: the
+-- hq_repeat_next insert runs as the definer's owner role and copies the series_id on purpose.
 -- Reassigning a task, or moving it between personal and a project, clears "do on": it was the
 -- previous assignee's plan. Name sorts after tasks_guard, so the guard sees the client's change.
 create or replace function public.hq_tasks_plan_before() returns trigger
@@ -92,6 +101,13 @@ language plpgsql set search_path = public, pg_temp as $$
 declare
   v_today date := (now() at time zone 'Asia/Tashkent')::date;
 begin
+  if current_user in ('authenticated', 'anon') then
+    if tg_op = 'INSERT' then
+      new.series_id := null;
+    else
+      new.series_id := old.series_id;
+    end if;
+  end if;
   if new.repeat_rule is not null then
     if new.series_id is null then
       new.series_id := gen_random_uuid();

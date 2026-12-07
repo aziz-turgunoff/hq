@@ -70,10 +70,14 @@ declare
   t_do2   constant uuid := 'd0000000-0000-4000-8000-00000000000c';
   t_do3   constant uuid := 'd0000000-0000-4000-8000-00000000000d';
   t_rep3  constant uuid := 'd0000000-0000-4000-8000-00000000000e';
+  t_svc   constant uuid := 'd0000000-0000-4000-8000-00000000000f';
+  t_ser1  constant uuid := 'd0000000-0000-4000-8000-000000000010';
+  t_ser2  constant uuid := 'd0000000-0000-4000-8000-000000000011';
   r        record;
   v_date   date;
   v_series uuid;
   v_next   uuid;
+  v_want   date;
   v_today  constant date := (now() at time zone 'Asia/Tashkent')::date;
 
   c_f1  constant uuid := 'f0000000-0000-4000-8000-000000000001';
@@ -541,6 +545,47 @@ begin
   select due_date, series_id into v_date, v_series from public.tasks where id = t_fill;
   if v_date is distinct from v_today then raise exception 'FAIL % due_date=% (want today %)', v_check, v_date, v_today; end if;
   if v_series is null then raise exception 'FAIL % series_id is null', v_check; end if;
+
+  v_check := 'plan_repeat_fill_service_role';
+  -- The connector (service_role) creates a repeating task with no due date. tasks_plan_before is
+  -- not definer, so it calls hq_next_due as service_role: that role needs EXECUTE on it.
+  set local role service_role;
+  perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+  perform set_config('request.headers', json_build_object('x-hq-actor', 'claude')::text, true);
+  insert into public.tasks (id, project_id, title, assignee_id, repeat_rule, created_by)
+    values (t_svc, pr4, 'Connector monthly', p_owner, 'monthly:5', p_owner);
+  select due_date, series_id into v_date, v_series from public.tasks where id = t_svc;
+  v_want := public.hq_next_due('monthly:5', v_today - 1, v_today);
+  if v_date is distinct from v_want then raise exception 'FAIL % due_date=% (want %)', v_check, v_date, v_want; end if;
+  if v_series is null then raise exception 'FAIL % series_id is null', v_check; end if;
+  perform set_config('request.headers', '', true);
+  set local role authenticated;
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+
+  v_check := 'plan_series_id_db_managed';
+  -- A signed-in user never writes series_id. The forged one below names t_fill's series on the
+  -- same due date, so keeping it would also collide on tasks_series_due_uidx. (The definer insert
+  -- of the next task still copies series_id: rls_repeat_no_duplicate and rls_repeat_by_friend.)
+  select series_id into v_series from public.tasks where id = t_fill;
+  insert into public.tasks (id, project_id, title, assignee_id, due_date, repeat_rule, series_id)
+    values (t_ser1, pr4, 'Forged series', p_owner, v_today, 'daily', v_series);
+  select series_id into v_uuid from public.tasks where id = t_ser1;
+  if v_uuid is null then raise exception 'FAIL % repeating insert got no series_id', v_check; end if;
+  if v_uuid = v_series then raise exception 'FAIL % insert kept the forged series_id', v_check; end if;
+  insert into public.tasks (id, project_id, title, assignee_id, series_id)
+    values (t_ser2, pr4, 'Forged, not repeating', p_owner, v_series);
+  select series_id into v_next from public.tasks where id = t_ser2;
+  if v_next is not null then raise exception 'FAIL % non-repeating insert kept series_id %', v_check, v_next; end if;
+  update public.tasks set series_id = v_series where id = t_ser1;
+  get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % update rows=%', v_check, n; end if;
+  select series_id into v_next from public.tasks where id = t_ser1;
+  if v_next is distinct from v_uuid then raise exception 'FAIL % update changed series_id to %', v_check, v_next; end if;
+  update public.tasks set series_id = null where id = t_ser1;
+  select series_id into v_next from public.tasks where id = t_ser1;
+  if v_next is distinct from v_uuid then raise exception 'FAIL % update cleared series_id (%)', v_check, v_next; end if;
+  update public.tasks set series_id = gen_random_uuid() where id = t_ser2;
+  select series_id into v_next from public.tasks where id = t_ser2;
+  if v_next is not null then raise exception 'FAIL % update set series_id on a non-repeating task (%)', v_check, v_next; end if;
 
   v_check := 'rls_repeat_no_duplicate';
   insert into public.tasks (id, project_id, title, assignee_id, due_date)
