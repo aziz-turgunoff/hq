@@ -54,7 +54,7 @@ function fakeDb(tables: Record<string, Row[]>) {
           hit.forEach((r) => {
             const moved = ('assignee_id' in v && v.assignee_id !== r.assignee_id) || ('project_id' in v && v.project_id !== r.project_id);
             Object.assign(r, v);
-            if (moved && !('do_on' in v)) r.do_on = null;
+            if (moved) r.do_on = null; // unconditional, like the real trigger
           });
           return { data: hit.map((r) => ({ id: r.id })), error: null };
         }
@@ -297,6 +297,29 @@ describe('do_on survives the DB plan trigger (R-v2-11)', () => {
     const { t, ctx } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
     const r = (await upsertTask(ctx, { id: t.id as string, project_id: null, do_on: '2026-12-10' })) as Row;
     expect(r.do_on).toBe('2026-12-10');
+  });
+
+  it('a failing second write says the change was already saved', async () => {
+    const { t, ctx, tables } = setup({ project_id: PROJ_PAYING, assignee_id: SARDOR });
+    const real = ctx.db;
+    const failing = {
+      from: (table: string) => {
+        const b = real.from(table) as unknown as Record<string, (...a: unknown[]) => unknown>;
+        return new Proxy(b, {
+          get: (target, k) =>
+            k === 'update'
+              ? (v: Row) =>
+                  Object.keys(v).join() === 'do_on'
+                    ? { eq: () => ({ select: () => Promise.resolve({ data: null, error: { message: 'boom' } }) }) }
+                    : target.update(v)
+              : target[k as string],
+        });
+      },
+    } as unknown as typeof real;
+    const c2 = { ...ctx, db: failing };
+    await expect(upsertTask(c2, { id: t.id as string, assignee_id: OWNER, do_on: '2026-12-10' })).rejects.toThrow(/the change was saved; setting do_on failed: .*boom/);
+    expect(tables.tasks[0].assignee_id).toBe(OWNER);
+    await expect(moveTask(c2, { id: t.id as string, status: 'doing', project_id: null, do_on: '2026-12-10' })).rejects.toThrow(/the change was saved; setting do_on failed/);
   });
 
   it('a rejected do_on writes nothing', async () => {

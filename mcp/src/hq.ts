@@ -142,6 +142,16 @@ async function oneRow<T>(ctx: HqContext, table: string, id: string, what: string
   return data as T;
 }
 
+/** The second, do_on-only write after a transition: a failure says the transition is already saved. */
+async function setDoOnAfter(ctx: HqContext, id: string, do_on: string): Promise<void> {
+  try {
+    await touched(ctx.db.from('tasks').update({ do_on }).eq('id', id).select('id'), 'set do_on');
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    throw new HqError(`the change was saved; setting do_on failed: ${reason}`, e instanceof HqError ? e.code : undefined);
+  }
+}
+
 /** A write that touched 0 rows is an error (same rule as the web data layer). */
 async function touched(q: PromiseLike<{ data: unknown; error: PgError }>, what: string): Promise<void> {
   const { data, error } = await q;
@@ -396,7 +406,7 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
     const later = typeof body.do_on === 'string' && ('assignee_id' in body || 'project_id' in body) ? (body.do_on as string) : null;
     if (later !== null) delete body.do_on;
     if (Object.keys(body).length > 0) await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'update task');
-    if (later !== null) await touched(ctx.db.from('tasks').update({ do_on: later }).eq('id', id).select('id'), 'update task do_on');
+    if (later !== null) await setDoOnAfter(ctx, id, later);
     return oneRow<Task>(ctx, 'tasks', id, 'read task');
   }
   if (!body.title) fail(null, 'create task: title is required', 'bad_input');
@@ -433,7 +443,7 @@ export async function moveTask(
   const later = typeof input.do_on === 'string' && 'project_id' in body ? input.do_on : null;
   if (input.do_on !== undefined && later === null) body.do_on = input.do_on;
   await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'move task');
-  if (later !== null) await touched(ctx.db.from('tasks').update({ do_on: later }).eq('id', id).select('id'), 'move task do_on');
+  if (later !== null) await setDoOnAfter(ctx, id, later);
   const row = await oneRow<Task>(ctx, 'tasks', id, 'read task');
   return { id, status: input.status, position, do_on: row.do_on ?? null };
 }
