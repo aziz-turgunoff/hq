@@ -386,6 +386,22 @@ export const en = {
   'search.discardText': 'Your edits to this task will be lost.',
   'search.keys': '↑↓ move · Enter open · Esc close',
 
+  'connect.title': 'Connect your AI',
+  'connect.hint': 'In your AI app (Claude, ChatGPT…) add a custom connector with this link, then sign in with Telegram and approve.',
+  'connect.copy': 'Copy',
+  'connect.copied': 'Link copied',
+  'connect.copyFailed': 'Could not copy. Select the link and copy it by hand.',
+  'connect.consentTitle': '{client} wants to use HQ360',
+  'connect.consentText': 'It will see and change only what you can in HQ360, as you.',
+  'connect.redirectsTo': 'Returns to {host}',
+  'connect.approve': 'Allow',
+  'connect.deny': 'Deny',
+  'connect.unknownApp': 'An AI app',
+  'connect.notAvailableTitle': 'Not available to you',
+  'connect.notAvailableText': 'This account is not in HQ360, so it cannot connect an AI app.',
+  'connect.errorTitle': 'Can’t open this request',
+  'connect.errorText': 'The link may have expired. Start connecting again from your AI app.',
+
   'lang.ru': 'Русский',
   'lang.en': 'English',
 } as const;

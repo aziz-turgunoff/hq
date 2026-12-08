@@ -1,24 +1,35 @@
 // Minimal hash router: #/today, #/board, ... Hash routes work on GitHub Pages without 404 tricks
 // and give the back button and deep links. #/project/<id> (or #/project/personal) is a page
-// pushed over the Board tab.
+// pushed over the Board tab. #/connect/consent?authorization_id=… is the OAuth consent screen
+// (lib/connect.ts), shown outside the tabs.
 import { useSyncExternalStore } from 'react';
 
 export const TABS = ['today', 'board', 'money', 'people', 'settings'] as const;
 export type Tab = (typeof TABS)[number];
-export type RouteName = Tab | 'gallery' | 'project';
+export type RouteName = Tab | 'gallery' | 'project' | 'connect';
 
 export interface Route {
   name: RouteName;
   /** Path segments after the route name. */
   params: string[];
+  /** The hash's own query (`#/connect/consent?authorization_id=…`), present only when it has one. */
+  query?: Record<string, string>;
 }
 
 /** The id in #/project/<id> for the personal bucket (tasks with no project). */
 export const PERSONAL = 'personal';
 
 export function parseHash(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const raw = hash.replace(/^#\/?/, '');
+  const q = raw.indexOf('?');
+  const path = q < 0 ? raw : raw.slice(0, q);
+  const search = q < 0 ? '' : raw.slice(q + 1);
+  const parts = path.split('/').filter(Boolean);
   const name = parts[0];
+  if (name === 'connect') {
+    const query = search ? Object.fromEntries(new URLSearchParams(search)) : {};
+    return Object.keys(query).length ? { name, params: parts.slice(1), query } : { name, params: parts.slice(1) };
+  }
   if (name === 'gallery') return { name, params: parts.slice(1) };
   if (name === 'project') return parts[1] ? { name, params: parts.slice(1, 2) } : { name: 'board', params: [] };
   if ((TABS as readonly string[]).includes(name)) return { name: name as Tab, params: parts.slice(1) };
@@ -26,9 +37,9 @@ export function parseHash(hash: string): Route {
   return { name: 'today', params: [] };
 }
 
-/** The tab a route highlights: a project page sits under Board. */
+/** The tab a route highlights: a project page sits under Board (the consent screen has no tabs). */
 export function tabOf(route: Route): Tab | 'gallery' {
-  return route.name === 'project' ? 'board' : route.name;
+  return route.name === 'project' ? 'board' : route.name === 'connect' ? 'settings' : route.name;
 }
 
 let current = typeof window !== 'undefined' ? parseHash(window.location.hash) : { name: 'today' as const, params: [] };

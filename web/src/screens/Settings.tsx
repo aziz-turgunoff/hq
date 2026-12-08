@@ -2,10 +2,10 @@ import { useState } from 'react';
 import type { Language } from '../../../shared/types';
 import { t, useLang } from '../i18n';
 import { useAuth } from '../lib/auth';
+import { MCP_URL } from '../lib/connect';
 import { promptInstall, useInstall } from '../lib/install';
 import { inTelegram } from '../lib/telegram';
-import { Avatar, ListGroup, ListRow, Logo, PageShell, SegmentedControl, Sheet, useToast } from '../ui';
-
+import { Avatar, Button, ListGroup, ListRow, Logo, PageShell, SegmentedControl, Sheet, useToast } from '../ui';
 
 function buildDate(lang: Language): string {
   return new Intl.DateTimeFormat(lang === 'ru' ? 'ru-RU' : 'en-GB', {
@@ -40,6 +40,15 @@ export default function Settings() {
   const { canInstall, installed } = useInstall();
   const toast = useToast();
   const [about, setAbout] = useState(false);
+
+  async function copyMcpUrl() {
+    try {
+      await navigator.clipboard.writeText(MCP_URL);
+      toast.show({ message: t('connect.copied'), icon: 'check' });
+    } catch {
+      toast.show({ message: t('connect.copyFailed'), tone: 'error', icon: 'alert' });
+    }
+  }
 
   async function pick(l: Language) {
     const ok = await setLang(l);
@@ -84,6 +93,18 @@ export default function Settings() {
                 block
               />
             </span>
+          }
+        />
+      </ListGroup>
+
+      {/* Hosted MCP connector: everyone in HQ can add it to their own AI app (lib/connect.ts). */}
+      <ListGroup header={t('connect.title')} footer={t('connect.hint')}>
+        <ListRow
+          title={<span className="connect-url">{MCP_URL}</span>}
+          trailing={
+            <Button variant="secondary" size="sm" onClick={() => void copyMcpUrl()}>
+              {t('connect.copy')}
+            </Button>
           }
         />
       </ListGroup>

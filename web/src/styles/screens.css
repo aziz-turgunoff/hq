@@ -1192,3 +1192,11 @@
 .person-tasks .row-title {
   white-space: normal;
 }
+
+/* ---------- Connect your AI (Settings) ---------- */
+.connect-url {
+  font: var(--t-footnote);
+  font-family: var(--font-mono);
+  word-break: break-all;
+  user-select: all;
+}

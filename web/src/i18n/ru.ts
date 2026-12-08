@@ -388,6 +388,22 @@ export const ru: Record<keyof typeof en, string> = {
   'search.discardText': 'Изменения в задаче будут потеряны.',
   'search.keys': '↑↓ выбор · Enter открыть · Esc закрыть',
 
+  'connect.title': 'Подключите свой ИИ',
+  'connect.hint': 'В приложении ИИ (Claude, ChatGPT…) добавьте свой коннектор с этой ссылкой, затем войдите через Telegram и разрешите доступ.',
+  'connect.copy': 'Копировать',
+  'connect.copied': 'Ссылка скопирована',
+  'connect.copyFailed': 'Не удалось скопировать. Выделите ссылку и скопируйте вручную.',
+  'connect.consentTitle': '{client} хочет пользоваться HQ360',
+  'connect.consentText': 'Он увидит и сможет изменить только то, что можете вы в HQ360, от вашего имени.',
+  'connect.redirectsTo': 'Вернёт в {host}',
+  'connect.approve': 'Разрешить',
+  'connect.deny': 'Отклонить',
+  'connect.unknownApp': 'Приложение ИИ',
+  'connect.notAvailableTitle': 'Недоступно для вас',
+  'connect.notAvailableText': 'Этого аккаунта нет в HQ360, поэтому подключить ИИ нельзя.',
+  'connect.errorTitle': 'Не удалось открыть запрос',
+  'connect.errorText': 'Ссылка могла устареть. Начните подключение заново в приложении ИИ.',
+
   'lang.ru': 'Русский',
   'lang.en': 'English',
 };

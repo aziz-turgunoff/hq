@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="no-referrer" />
+    <title>HQ360</title>
+    <!--
+      OAuth consent entry for the hosted MCP connector. Supabase Auth sends the browser here
+      (authorization path /hq/oauth/consent) with ?authorization_id=…; GitHub Pages serves only static
+      files, so this page forwards to the app's hash route, carrying only that id. Kept out of the
+      service worker cache (public/sw.js).
+    -->
+    <script>
+      (function (l) {
+        var id = new URLSearchParams(l.search).get('authorization_id') || '';
+        l.replace('/hq/#/connect/consent' + (id ? '?authorization_id=' + encodeURIComponent(id) : ''));
+      })(window.location);
+    </script>
+  </head>
+  <body>
+    <noscript>HQ360 needs JavaScript to finish connecting your AI app.</noscript>
+  </body>
+</html>

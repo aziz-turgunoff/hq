@@ -86,6 +86,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || !url.pathname.startsWith(BASE)) return;
   if (url.pathname === BASE + 'sw.js') return;
+  // The OAuth consent forwarder must always come from the network, never from a cache.
+  if (url.pathname.startsWith(BASE + 'oauth/')) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(navigation(event, url));

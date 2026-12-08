@@ -15,6 +15,7 @@ import Project from './screens/Project';
 import Money from './screens/Money';
 import People from './screens/People';
 import Settings from './screens/Settings';
+import Consent, { ConsentNotAvailable } from './screens/Consent';
 import { ConfigError, Launch, NotInvited, ProfileError } from './screens/States';
 
 const Gallery = lazy(() => import('./screens/Gallery'));
@@ -212,13 +213,16 @@ export default function App() {
   useLang(); // re-render on language change
   const { session, me, loading, meStatus } = useAuth();
   const online = useOnline();
+  // The OAuth consent screen (hosted MCP connector) sits outside the tabs; the hash keeps it
+  // through the Telegram login.
+  const consent = useRoute().name === 'connect';
 
   if (configError) return <ConfigError />;
   if (loading) return <Launch />;
   let screen;
   if (!session) screen = <Login />;
-  else if (!me) screen = meStatus === 'error' ? <ProfileError /> : <NotInvited />; // ready + no row
-  else screen = <Shell />;
+  else if (!me) screen = meStatus === 'error' ? <ProfileError /> : consent ? <ConsentNotAvailable /> : <NotInvited />; // ready + no row
+  else screen = consent ? <Consent /> : <Shell />;
   return (
     <>
       {!online && <OfflinePill />}

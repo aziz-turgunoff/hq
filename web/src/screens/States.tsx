@@ -17,7 +17,7 @@ export function Launch() {
   );
 }
 
-function StateScreen({
+export function StateScreen({
   icon,
   warning,
   title,
