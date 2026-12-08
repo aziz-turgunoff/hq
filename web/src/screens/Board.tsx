@@ -20,7 +20,7 @@ import {
   canEditProject,
   groupByStage,
   matchesFilter,
-  sharedCofounder,
+  cardPeople,
   topCofounder,
   visibleStages,
   type BoardFilter,
@@ -276,8 +276,9 @@ export default function Board() {
   const topName = top ? firstName(names.get(top)) : '';
   const sharedWith = (p: BoardProject): string | null => {
     if (!ownerId) return null;
-    const c = sharedCofounder(p, ownerId);
-    return c === null ? null : firstName(names.get(c));
+    const people = cardPeople(p, ownerId);
+    if (people.length === 0) return null;
+    return people.map((id) => firstName(names.get(id))).filter(Boolean).join(', ');
   };
   const canCreate = !!me && (me.is_owner || me.can_create_projects);
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardProject } from './data';
-import { canEditProject, changedFields, groupByStage, matchesFilter, sharedCofounder, topCofounder, visibleStages } from './board';
+import { canEditProject, cardPeople, changedFields, groupByStage, matchesFilter, sharedCofounder, topCofounder, visibleStages } from './board';
 
 const OWNER = 'owner';
 const ISLOM = 'islom';
@@ -41,6 +41,20 @@ describe('board filters', () => {
     expect(all.filter((p) => matchesFilter(p, 'all', OWNER)).map((p) => p.id)).toEqual(['solo', 'shared', 'friend', 'self']);
     expect(all.filter((p) => matchesFilter(p, 'shared', OWNER)).map((p) => p.id)).toEqual(['shared']);
     expect(all.filter((p) => matchesFilter(p, 'mine', OWNER)).map((p) => p.id)).toEqual(['solo', 'friend', 'self']);
+  });
+
+  it('card_people_lists_every_non_owner_member_cofounders_first', () => {
+    const mixed = proj('m', {
+      members: [
+        { person_id: FRIEND, role: 'member' },
+        { person_id: OWNER, role: 'cofounder' },
+        { person_id: ISLOM, role: 'cofounder' },
+      ],
+    });
+    expect(cardPeople(mixed, OWNER)).toEqual([ISLOM, FRIEND]);
+    expect(cardPeople(withFriend, OWNER)).toEqual([FRIEND]);
+    expect(cardPeople(solo, OWNER)).toEqual([]);
+    expect(cardPeople(ownerAsCofounder, OWNER)).toEqual([]);
   });
 
   it('top_cofounder_is_the_most_frequent', () => {

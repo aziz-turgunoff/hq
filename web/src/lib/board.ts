@@ -10,6 +10,12 @@ export function sharedCofounder(p: BoardProject, ownerId: Uuid): Uuid | null {
   return p.members.find((m) => m.role === 'cofounder' && m.person_id !== ownerId)?.person_id ?? null;
 }
 
+/** Everyone on the project except the owner, co-founders first: the names a board card shows. */
+export function cardPeople(p: BoardProject, ownerId: Uuid): Uuid[] {
+  const others = p.members.filter((m) => m.person_id !== ownerId);
+  return [...others.filter((m) => m.role === 'cofounder'), ...others.filter((m) => m.role !== 'cofounder')].map((m) => m.person_id);
+}
+
 /** "Shared with Islom" = has a non-owner cofounder; "Mine only" = everything else. */
 export function matchesFilter(p: BoardProject, filter: BoardFilter, ownerId: Uuid): boolean {
   if (filter === 'all') return true;

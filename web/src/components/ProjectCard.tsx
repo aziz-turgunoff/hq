@@ -6,7 +6,7 @@ import { Icon } from '../ui';
 
 export interface ProjectCardProps {
   project: BoardProject;
-  /** Name of the co-founder it is shared with; '' when shared but the name is unknown; null when not shared. */
+  /** Names of everyone else on the project, co-founders first; '' when the names are unknown; null when nobody else is on it. */
   sharedWith: string | null;
   /** The floating copy under the finger while dragging. */
   overlay?: boolean;
