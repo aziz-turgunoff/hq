@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Generates the HQ360 app icons from the single mark definition in web/src/ui/mark.ts.
 // Usage: node tools/make-icons.mjs [--preview <dir>]
-//   icon-192.png, icon-512.png   purpose "any": rounded amber tile, glyph with even padding
+//   icon-192.png, icon-512.png   purpose "any": rounded dark tile, petals with even padding
 //   maskable-512.png             purpose "maskable": full bleed, glyph inside the central 80 % circle
 //   apple-touch-icon.png (180)   full bleed, opaque (iOS rounds the corners itself)
 //   favicon.svg                  vector tile for browser tabs
@@ -11,18 +11,18 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { markSvg } from '../web/src/ui/mark.ts';
+import { markSvg, MARK_TILE } from '../web/src/ui/mark.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'web/public/icons');
 await mkdir(out, { recursive: true });
 
-const ANY = 0.6; // glyph width / tile: even ~20 % padding left and right
-const MASKABLE = 0.56; // keeps the glyph's half-diagonal at ~0.33 of the size (< 0.40 safe radius)
+const ANY = 0.56; // glyph width / tile: even ~22 % padding on every side
+const MASKABLE = 0.5; // square glyph: half-diagonal ~0.35 of the size (< 0.40 safe radius)
 
 async function png(file, size, glyph, shape, opaque = false) {
   let img = sharp(Buffer.from(markSvg({ size, glyph, shape })), { density: 72 });
-  if (opaque) img = img.flatten({ background: '#f5ad00' });
+  if (opaque) img = img.flatten({ background: MARK_TILE });
   await img.png({ compressionLevel: 9 }).toFile(join(out, file));
   console.log(`${file} ${size}x${size}`);
 }
@@ -31,7 +31,7 @@ await png('icon-192.png', 192, ANY, 'rounded');
 await png('icon-512.png', 512, ANY, 'rounded');
 await png('maskable-512.png', 512, MASKABLE, 'square');
 await png('apple-touch-icon.png', 180, ANY, 'square', true);
-await writeFile(join(out, 'favicon.svg'), markSvg({ size: 64, glyph: 0.66, shape: 'rounded' }) + '\n');
+await writeFile(join(out, 'favicon.svg'), markSvg({ size: 64, glyph: 0.6, shape: 'rounded' }) + '\n');
 console.log('favicon.svg');
 
 const previewAt = process.argv.indexOf('--preview');
@@ -60,7 +60,7 @@ if (previewAt > 0 && process.argv[previewAt + 1]) {
       .composite([{ input: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240" rx="54"/></svg>'), blend: 'dest-in' }])
       .png()
       .toBuffer(),
-    await sharp(Buffer.from(markSvg({ size: 32, glyph: 0.66, shape: 'rounded' }))).png().toBuffer(),
+    await sharp(Buffer.from(markSvg({ size: 32, glyph: 0.6, shape: 'rounded' }))).png().toBuffer(),
   ];
   await sharp({ create: { width: W, height: 280, channels: 4, background: '#e9e9ee' } })
     .composite(tiles.map((input, i) => ({ input, left: 20 + i * 260 + (i === 3 ? 104 : 0), top: i === 3 ? 124 : 20 })))

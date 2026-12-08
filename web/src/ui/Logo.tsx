@@ -8,7 +8,7 @@ export function Logo({ size = 64, className }: { size?: number; className?: stri
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const svg = useMemo(
     () =>
-      markSvg({ size: 100, glyph: 0.62, shape: 'rounded' })
+      markSvg({ size: 100, glyph: 0.56, shape: 'rounded' })
         .replace('width="100" height="100"', 'width="100%" height="100%"')
         .replace(/hq-g/g, `hq-g-${uid}`),
     [uid],
