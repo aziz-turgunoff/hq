@@ -16,6 +16,7 @@ It never sends a Telegram or any other message. `hq_overdue` only returns data.
 | `hq_upsert_project`, `hq_move_project` | Create/update, or move to a stage |
 | `hq_list_tasks`, `hq_upsert_task`, `hq_move_task` | Read, create/update, move. `hq_upsert_task` takes `do_on` and `repeat_rule`; `hq_move_task` takes `do_on` |
 | `hq_add_money`, `hq_money_summary` | Add an entry, totals (UZS or USD) with per-person split |
+| `hq_add_comment` | Comment on a task (`task_id`, `body`), authored by the owner |
 | `hq_list_people` | People and their ids |
 | `hq_brain_search` | Second Brain search (`query`, `limit`) |
 | `hq_delete_project`, `hq_delete_task`, `hq_delete_money` | PERMANENT delete, explicit id required. The activity log keeps the deleted project/task/money row (a project delete also logs its cascaded tasks and money; members and comments are not logged). Ask Azizbek first |
@@ -26,6 +27,10 @@ activity log shows who changed what (`claude` or `aziz-si`). New rows are author
 
 `hq_add_money` asks the `usd-rate` Edge Function for the date's rate. If that fails, the entry is
 saved with no rate and the web app's Money screen fills it in later.
+
+The same tool code also serves the hosted connector (Edge Function `mcp`, see "Hosted connector"
+below) with `viewer: { kind: 'person' }`; this local connector always runs with
+`viewer: { kind: 'service-owner' }` and behaves as described here.
 
 ## Today board
 

@@ -9,6 +9,13 @@
 //   writes only the owner's row (person_id = owner, always explicit: the service role has no
 //   hq_me()), so every task it returns shows the owner's plan or null, never anyone else's.
 // The connector only reads and edits data. It never sends a message of any kind.
+//
+// Two viewers (HqContext.viewer):
+// - 'service-owner' (the local stdio connector): the service role, acting as the owner, exactly as
+//   described above;
+// - 'person' (the hosted connector): the caller's own token, so RLS decides. "Me" is the caller,
+//   created_by is left to the authorship trigger, do_on is the caller's own task_plans row, and a
+//   refusal (Postgres 42501, a 0-row write, a row that RLS hides) answers "not available to you".
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { tashkentDay } from '../../shared/rank';
@@ -70,8 +77,12 @@ export function createHqClient(cfg: HqConfig, fetchImpl?: typeof fetch): Supabas
   });
 }
 
+/** Who the tools act for: the owner through the service role (local), or a signed-in person (hosted). */
+export type Viewer = { kind: 'service-owner' } | { kind: 'person'; personId: string; isOwner: boolean };
+
 export interface HqContext {
   db: SupabaseClient;
+  viewer: Viewer;
   now: () => Date;
   /** CBU UZS-per-USD for a past/today date, or null when it cannot be had (R3). */
   rate: (date: string) => Promise<number | null>;
@@ -106,8 +117,19 @@ export function makeRateFetcher(cfg: HqConfig, fetchImpl: typeof fetch = fetch):
 
 type PgError = { message: string; code?: string } | null;
 
+export const NOT_AVAILABLE = 'not available to you';
+
 function fail(error: PgError, what: string, code?: string): never {
+  // 42501: RLS or tasks_guard refused the caller. Never pass the raw database wording on.
+  if (error?.code === '42501') throw new HqError(`${what}: ${NOT_AVAILABLE}`, 'forbidden');
   throw new HqError(error ? `${what}: ${error.message}` : what, error?.code ?? code);
+}
+
+const isPerson = (ctx: HqContext): ctx is HqContext & { viewer: Extract<Viewer, { kind: 'person' }> } => ctx.viewer.kind === 'person';
+
+/** A row the caller cannot see (or that is not there; RLS makes them look the same) in person mode. */
+function notAvailable(what: string): never {
+  throw new HqError(`${what}: ${NOT_AVAILABLE}`, 'forbidden');
 }
 
 const UUID = z.string().uuid();
@@ -132,8 +154,20 @@ async function ownerId(ctx: HqContext): Promise<string> {
   return id;
 }
 
+/** "Me": the owner for the local connector, the caller for the hosted one. */
+async function meId(ctx: HqContext): Promise<string> {
+  return isPerson(ctx) ? ctx.viewer.personId : ownerId(ctx);
+}
+
+const viewerIsOwner = (ctx: HqContext) => !isPerson(ctx) || ctx.viewer.isOwner;
+
+/**
+ * Everyone in HQ. A person who is not the owner may read only their own people row (002), so they
+ * get names from people_basic (id, name, language) instead.
+ */
 async function allPeople(ctx: HqContext): Promise<Person[]> {
-  const { data, error } = await ctx.db.from('people').select('*').order('name');
+  const table = viewerIsOwner(ctx) ? 'people' : 'people_basic';
+  const { data, error } = await ctx.db.from(table).select('*').order('name');
   if (error) fail(error, 'list people');
   return (data ?? []) as Person[];
 }
@@ -141,7 +175,10 @@ async function allPeople(ctx: HqContext): Promise<Person[]> {
 async function oneRow<T>(ctx: HqContext, table: string, id: string, what: string): Promise<T> {
   const { data, error } = await ctx.db.from(table).select('*').eq('id', id).maybeSingle();
   if (error) fail(error, what);
-  if (!data) fail(null, `${what}: saved but not readable`, 'not_found');
+  if (!data) {
+    if (isPerson(ctx)) notAvailable(what);
+    fail(null, `${what}: saved but not readable`, 'not_found');
+  }
   return data as T;
 }
 
@@ -149,28 +186,39 @@ async function oneRow<T>(ctx: HqContext, table: string, id: string, what: string
 async function taskOrNotFound(ctx: HqContext, id: string, what: string): Promise<Task> {
   const { data, error } = await ctx.db.from('tasks').select('*').eq('id', id).maybeSingle();
   if (error) fail(error, what);
-  if (!data) fail(null, `${what}: no task with id ${id}`, 'not_found');
+  if (!data) {
+    if (isPerson(ctx)) notAvailable(what);
+    fail(null, `${what}: no task with id ${id}`, 'not_found');
+  }
   return data as Task;
 }
 
-/** A write that touched 0 rows is an error (same rule as the web data layer). */
-async function touched(q: PromiseLike<{ data: unknown; error: PgError }>, what: string): Promise<void> {
+/** A write that touched 0 rows is an error (same rule as the web data layer). For a person, RLS hid it. */
+async function touched(ctx: HqContext, q: PromiseLike<{ data: unknown; error: PgError }>, what: string): Promise<void> {
   const { data, error } = await q;
   if (error) fail(error, what);
-  if (!Array.isArray(data) || data.length === 0) fail(null, `${what}: not found (0 rows)`, 'not_found');
+  if (!Array.isArray(data) || data.length === 0) {
+    if (isPerson(ctx)) notAvailable(what);
+    fail(null, `${what}: not found (0 rows)`, 'not_found');
+  }
+}
+
+/** created_by for an insert: explicit owner for the service role; the authorship trigger sets it for a person. */
+async function authorship(ctx: HqContext): Promise<{ created_by?: string }> {
+  return isPerson(ctx) ? {} : { created_by: await ownerId(ctx) };
 }
 
 const PLAN_PAGE = 1000;
 
-/** The owner's own task_plans rows (person_id = owner, explicit), paged: task id -> planned day. */
-async function ownerPlans(ctx: HqContext): Promise<Map<string, string>> {
-  const owner = await ownerId(ctx);
+/** My own task_plans rows (person_id = me, explicit), paged: task id -> planned day. */
+async function myPlans(ctx: HqContext): Promise<Map<string, string>> {
+  const me = await meId(ctx);
   const plans = new Map<string, string>();
   for (let from = 0; ; from += PLAN_PAGE) {
     const { data, error } = await ctx.db
       .from('task_plans')
       .select('task_id, do_on')
-      .eq('person_id', owner)
+      .eq('person_id', me)
       .order('task_id')
       .range(from, from + PLAN_PAGE - 1);
     if (error) fail(error, 'list plans');
@@ -180,29 +228,29 @@ async function ownerPlans(ctx: HqContext): Promise<Map<string, string>> {
   }
 }
 
-/** Tasks with do_on set from the owner's plans (null when he has none); nobody else's plan is read. */
-async function withOwnerPlans(ctx: HqContext, rows: Task[]): Promise<Task[]> {
+/** Tasks with do_on set from my plans (null when I have none); nobody else's plan is read. */
+async function withMyPlans(ctx: HqContext, rows: Task[]): Promise<Task[]> {
   if (rows.length === 0) return rows;
-  const plans = await ownerPlans(ctx);
+  const plans = await myPlans(ctx);
   return rows.map((t) => ({ ...t, do_on: plans.get(t.id) ?? null }));
 }
 
-/** The owner's plan for a task: a day upserts his row, null deletes only his row (none to delete is fine). */
-async function writeOwnerPlan(ctx: HqContext, id: string, day: string | null): Promise<void> {
-  const owner = await ownerId(ctx);
+/** My plan for a task: a day upserts my row, null deletes only my row (none to delete is fine). */
+async function writeMyPlan(ctx: HqContext, id: string, day: string | null): Promise<void> {
+  const me = await meId(ctx);
   if (day === null) {
-    const { error } = await ctx.db.from('task_plans').delete().eq('task_id', id).eq('person_id', owner);
+    const { error } = await ctx.db.from('task_plans').delete().eq('task_id', id).eq('person_id', me);
     if (error) fail(error, 'clear do_on');
     return;
   }
-  const { error } = await ctx.db.from('task_plans').upsert({ task_id: id, person_id: owner, do_on: day }, { onConflict: 'task_id,person_id' });
+  const { error } = await ctx.db.from('task_plans').upsert({ task_id: id, person_id: me, do_on: day }, { onConflict: 'task_id,person_id' });
   if (error) fail(error, 'set do_on');
 }
 
 /** The plan write that follows a saved task write: a failure says the change is already saved. */
-async function writeOwnerPlanAfterSave(ctx: HqContext, id: string, day: string | null): Promise<void> {
+async function writeMyPlanAfterSave(ctx: HqContext, id: string, day: string | null): Promise<void> {
   try {
-    await writeOwnerPlan(ctx, id, day);
+    await writeMyPlan(ctx, id, day);
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     throw new HqError(`the change was saved; setting do_on failed: ${reason}`, e instanceof HqError ? e.code : undefined);
@@ -230,7 +278,15 @@ function brief(t: Task, names: Map<string, string>, projects: Map<string, string
 async function lookups(ctx: HqContext) {
   const [people, projRes] = await Promise.all([allPeople(ctx), ctx.db.from('projects').select('id, name, stage')]);
   if (projRes.error) fail(projRes.error, 'list projects');
-  const projects = (projRes.data ?? []) as Pick<Project, 'id' | 'name' | 'stage'>[];
+  const projects = (projRes.data ?? []) as { id: string; name: string; stage: Stage | null }[];
+  // A task-only friend cannot read the board, only the names of their own tasks' projects (002).
+  if (!viewerIsOwner(ctx)) {
+    const { data, error } = await ctx.db.rpc('hq_my_task_projects');
+    if (error) fail(error, 'list projects');
+    for (const p of (data ?? []) as { id: string; name: string }[]) {
+      if (!projects.some((x) => x.id === p.id)) projects.push({ id: p.id, name: p.name, stage: null });
+    }
+  }
   return {
     names: new Map(people.map((p) => [p.id, p.name])),
     projectNames: new Map(projects.map((p) => [p.id, p.name])),
@@ -245,17 +301,18 @@ async function openTasks(ctx: HqContext): Promise<Task[]> {
 }
 
 /**
- * The owner's Today board, built by the same planBoard the web app uses (owner view):
+ * My Today board (the owner's for the local connector, the caller's for the hosted one), built by
+ * the same planBoard the web app uses (owner view for the owner, friend view otherwise):
  * top (auto top 3) / also (rest due today or overdue) / waiting (R20) / unassigned (project tasks
  * nobody holds, each with its effective `day`) / the next 6 days / later / none. A task pushed to a
  * later day with do_on sits in `days`, not in top.
  */
 export async function today(ctx: HqContext) {
   const now = ctx.now();
-  const [me, raw, lk] = await Promise.all([ownerId(ctx), openTasks(ctx), lookups(ctx)]);
-  // Only his own plans place a card; anyone else's never reach the board.
-  const tasks = await withOwnerPlans(ctx, raw);
-  const board = planBoard({ tasks, meId: me, isOwner: true, stageOf: (pid) => (pid ? (lk.stages.get(pid) ?? null) : null), now });
+  const [me, raw, lk] = await Promise.all([meId(ctx), openTasks(ctx), lookups(ctx)]);
+  // Only my own plans place a card; anyone else's never reach the board.
+  const tasks = await withMyPlans(ctx, raw);
+  const board = planBoard({ tasks, meId: me, isOwner: viewerIsOwner(ctx), stageOf: (pid) => (pid ? (lk.stages.get(pid) ?? null) : null), now });
   const b = (t: Task) => brief(t, lk.names, lk.projectNames);
   const withDay = (t: Task) => ({ ...b(t), day: effectiveDay(t) });
   const mineOf = (items: BoardItem[]) => items.filter((i) => i.kind === 'mine').map((i) => b(i.task));
@@ -282,7 +339,7 @@ export async function overdue(ctx: HqContext) {
     .sort((a, b) => (a.due_date! < b.due_date! ? -1 : a.due_date! > b.due_date! ? 1 : 0));
   return {
     day: tashkentDay(now),
-    overdue: (await withOwnerPlans(ctx, late)).map((t) => brief(t, lk.names, lk.projectNames)),
+    overdue: (await withMyPlans(ctx, late)).map((t) => brief(t, lk.names, lk.projectNames)),
   };
 }
 
@@ -298,10 +355,13 @@ export async function getProject(ctx: HqContext, input: { id: string }) {
   const id = requireId(input.id, 'get project');
   const { data, error } = await ctx.db.from('projects').select('*, members:project_members(person_id, role)').eq('id', id).maybeSingle();
   if (error) fail(error, 'get project');
-  if (!data) fail(null, 'get project: not found', 'not_found');
+  if (!data) {
+    if (isPerson(ctx)) notAvailable('get project');
+    fail(null, 'get project: not found', 'not_found');
+  }
   const { data: tasks, error: te } = await ctx.db.from('tasks').select('*').eq('project_id', id).order('position');
   if (te) fail(te, 'get project tasks');
-  return { project: data, tasks: await withOwnerPlans(ctx, (tasks ?? []) as Task[]) };
+  return { project: data, tasks: await withMyPlans(ctx, (tasks ?? []) as Task[]) };
 }
 
 export interface ProjectInput {
@@ -326,13 +386,12 @@ export async function upsertProject(ctx: HqContext, input: ProjectInput) {
   if (input.id !== undefined) {
     const id = requireId(input.id, 'update project');
     if (Object.keys(body).length === 0) fail(null, 'update project: nothing to change', 'empty');
-    await touched(ctx.db.from('projects').update(body).eq('id', id).select('id'), 'update project');
+    await touched(ctx, ctx.db.from('projects').update(body).eq('id', id).select('id'), 'update project');
     return oneRow<Project>(ctx, 'projects', id, 'read project');
   }
   if (!body.name) fail(null, 'create project: name is required', 'bad_input');
-  const created_by = await ownerId(ctx);
   const id = crypto.randomUUID();
-  const { error } = await ctx.db.from('projects').insert({ id, created_by, ...body });
+  const { error } = await ctx.db.from('projects').insert({ id, ...(await authorship(ctx)), ...body });
   if (error) fail(error, 'create project');
   return oneRow<Project>(ctx, 'projects', id, 'read project');
 }
@@ -347,14 +406,14 @@ async function endPosition(ctx: HqContext, table: 'projects' | 'tasks', col: 'st
 export async function moveProject(ctx: HqContext, input: { id: string; stage: Stage; position?: number }) {
   const id = requireId(input.id, 'move project');
   const position = input.position ?? (await endPosition(ctx, 'projects', 'stage', input.stage, 'move project'));
-  await touched(ctx.db.from('projects').update({ stage: input.stage, position }).eq('id', id).select('id'), 'move project');
+  await touched(ctx, ctx.db.from('projects').update({ stage: input.stage, position }).eq('id', id).select('id'), 'move project');
   return { id, stage: input.stage, position };
 }
 
 /** Permanent. Members, tasks and money of the project cascade. The activity log keeps the deleted project row. */
 export async function deleteProject(ctx: HqContext, input: { id: string }) {
   const id = requireId(input.id, 'delete project');
-  await touched(ctx.db.from('projects').delete().eq('id', id).select('id'), 'delete project');
+  await touched(ctx, ctx.db.from('projects').delete().eq('id', id).select('id'), 'delete project');
   return { deleted: id };
 }
 
@@ -376,7 +435,7 @@ export async function listTasks(ctx: HqContext, input: TaskQueryInput = {}) {
   if (input.open) q = q.neq('status', 'done');
   const { data, error } = await q.order('position').limit(input.limit ?? 200);
   if (error) fail(error, 'list tasks');
-  return withOwnerPlans(ctx, (data ?? []) as Task[]);
+  return withMyPlans(ctx, (data ?? []) as Task[]);
 }
 
 export interface TaskInput {
@@ -400,12 +459,19 @@ export interface TaskInput {
 
 const REPEAT_FORMS = 'daily, weekly:1,4 (ISO weekdays 1=Mon..7=Sun), monthly:N (N 1..31), every:N (N 1..999)';
 
-/** do_on needs the task (after the change) to be the owner's own, or personal with nobody else on it. */
-function checkDoOn(task: { project_id: string | null; assignee_id: string | null }, owner: string) {
+/**
+ * do_on needs the task (after the change) to be my own, or (for the owner) personal with nobody else
+ * on it. "Me" is the owner locally and the caller in the hosted connector.
+ */
+async function checkDoOn(ctx: HqContext, task: { project_id: string | null; assignee_id: string | null }) {
+  const me = await meId(ctx);
+  const isOwner = viewerIsOwner(ctx);
   const ok =
-    canSetDoOn(task, { id: owner, is_owner: true }) &&
-    (task.assignee_id === null ? task.project_id === null : task.assignee_id === owner);
-  if (!ok) fail(null, 'task: do_on can only be set on a task assigned to the owner, or a personal task with no other assignee', 'bad_input');
+    canSetDoOn(task, { id: me, is_owner: isOwner }) &&
+    (task.assignee_id === null ? task.project_id === null && isOwner : task.assignee_id === me);
+  if (ok) return;
+  if (isPerson(ctx)) fail(null, 'task: do_on can only be set on a task assigned to you' + (isOwner ? ', or a personal task with no other assignee' : ''), 'bad_input');
+  fail(null, 'task: do_on can only be set on a task assigned to the owner, or a personal task with no other assignee', 'bad_input');
 }
 
 export async function upsertTask(ctx: HqContext, input: TaskInput) {
@@ -421,7 +487,7 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
       body.repeat_rule = formatRepeat(r);
     }
   }
-  // do_on is the owner's plan (task_plans), never a tasks column: it is written after the task body.
+  // do_on is my plan (task_plans), never a tasks column: it is written after the task body.
   delete body.do_on;
   if (rest.do_on != null && !validDay(rest.do_on)) fail(null, 'task: do_on must be a real YYYY-MM-DD date, or null', 'bad_input');
   if (rest.title !== undefined) {
@@ -436,14 +502,13 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
   // Personal tasks (no project) belong to the owner, as in the web app: an unassigned one never
   // reaches Today. An assignee given explicitly wins.
   if (rest.assignee_id === undefined && (inId === undefined ? !rest.project_id : rest.project_id === null)) {
-    body.assignee_id = await ownerId(ctx);
+    body.assignee_id = await meId(ctx);
   }
   // A plan-only update writes no tasks row, so read the task first: an unknown id is a not-found,
   // not a save that cannot be read back.
   const planOnly = inId !== undefined && rest.do_on !== undefined && Object.keys(body).length === 0;
   const existing = planOnly ? await taskOrNotFound(ctx, requireId(inId, 'update task'), 'update task') : null;
   if (typeof rest.do_on === 'string') {
-    const owner = await ownerId(ctx);
     let project_id = (body.project_id as string | null | undefined) ?? null;
     let assignee_id = (body.assignee_id as string | null | undefined) ?? null;
     if (inId !== undefined && (body.project_id === undefined || body.assignee_id === undefined)) {
@@ -451,26 +516,25 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
       if (body.project_id === undefined) project_id = cur.project_id;
       if (body.assignee_id === undefined) assignee_id = cur.assignee_id;
     }
-    checkDoOn({ project_id, assignee_id }, owner);
+    await checkDoOn(ctx, { project_id, assignee_id });
   }
   if (inId !== undefined) {
     const id = requireId(inId, 'update task');
     const hasBody = Object.keys(body).length > 0;
     if (!hasBody && rest.do_on === undefined) fail(null, 'update task: nothing to change', 'empty');
-    if (hasBody) await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'update task');
+    if (hasBody) await touched(ctx, ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'update task');
     // The DB trigger deletes a task's plans when assignee_id or project_id changes, so the plan
     // always goes in after the task write (R-v2-11).
-    if (rest.do_on !== undefined) await (hasBody ? writeOwnerPlanAfterSave : writeOwnerPlan)(ctx, id, rest.do_on);
-    const [saved] = await withOwnerPlans(ctx, [existing ?? (await oneRow<Task>(ctx, 'tasks', id, 'read task'))]);
+    if (rest.do_on !== undefined) await (hasBody ? writeMyPlanAfterSave : writeMyPlan)(ctx, id, rest.do_on);
+    const [saved] = await withMyPlans(ctx, [existing ?? (await oneRow<Task>(ctx, 'tasks', id, 'read task'))]);
     return saved;
   }
   if (!body.title) fail(null, 'create task: title is required', 'bad_input');
-  const created_by = await ownerId(ctx);
   const id = crypto.randomUUID();
-  const { error } = await ctx.db.from('tasks').insert({ id, created_by, ...body });
+  const { error } = await ctx.db.from('tasks').insert({ id, ...(await authorship(ctx)), ...body });
   if (error) fail(error, 'create task');
-  if (typeof rest.do_on === 'string') await writeOwnerPlanAfterSave(ctx, id, rest.do_on);
-  const [created] = await withOwnerPlans(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
+  if (typeof rest.do_on === 'string') await writeMyPlanAfterSave(ctx, id, rest.do_on);
+  const [created] = await withMyPlans(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
   return created;
 }
 
@@ -484,29 +548,25 @@ export async function moveTask(
   const body: Record<string, unknown> = { status: input.status, position };
   if (input.project_id !== undefined) body.project_id = input.project_id;
   // A task moved to personal goes to the owner: a friend assignee could no longer see it.
-  if (input.project_id === null) body.assignee_id = await ownerId(ctx);
+  if (input.project_id === null) body.assignee_id = await meId(ctx);
   if (typeof input.do_on === 'string') {
-    const owner = await ownerId(ctx);
     const cur = await oneRow<Task>(ctx, 'tasks', id, 'read task');
-    checkDoOn(
-      {
-        project_id: input.project_id === undefined ? cur.project_id : input.project_id,
-        assignee_id: input.project_id === null ? owner : cur.assignee_id,
-      },
-      owner,
-    );
+    await checkDoOn(ctx, {
+      project_id: input.project_id === undefined ? cur.project_id : input.project_id,
+      assignee_id: input.project_id === null ? (body.assignee_id as string) : cur.assignee_id,
+    });
   }
-  await touched(ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'move task');
+  await touched(ctx, ctx.db.from('tasks').update(body).eq('id', id).select('id'), 'move task');
   // The DB trigger deletes the plans when the project (hence assignee) changes: plan after (R-v2-11).
-  if (input.do_on !== undefined) await writeOwnerPlanAfterSave(ctx, id, input.do_on);
-  const [row] = await withOwnerPlans(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
+  if (input.do_on !== undefined) await writeMyPlanAfterSave(ctx, id, input.do_on);
+  const [row] = await withMyPlans(ctx, [await oneRow<Task>(ctx, 'tasks', id, 'read task')]);
   return { id, status: input.status, position, do_on: row.do_on ?? null };
 }
 
 /** Permanent. Comments cascade. The activity log keeps the deleted task row. */
 export async function deleteTask(ctx: HqContext, input: { id: string }) {
   const id = requireId(input.id, 'delete task');
-  await touched(ctx.db.from('tasks').delete().eq('id', id).select('id'), 'delete task');
+  await touched(ctx, ctx.db.from('tasks').delete().eq('id', id).select('id'), 'delete task');
   return { deleted: id };
 }
 
@@ -521,21 +581,34 @@ export interface MoneyInput {
   note?: string | null;
 }
 
+/**
+ * Money is the owner's, and a cofounder's for the projects they cofound (002). Anyone else, and a
+ * cofounder asking for personal money or another project, gets "not available to you" rather than
+ * the empty answer RLS would give. `project_id` undefined means "every project I may see".
+ */
+async function checkMoney(ctx: HqContext, what: string, project_id: string | null | undefined, personal = false): Promise<void> {
+  if (!isPerson(ctx) || ctx.viewer.isOwner) return;
+  const { data, error } = await ctx.db.from('project_members').select('project_id').eq('person_id', ctx.viewer.personId).eq('role', 'cofounder');
+  if (error) fail(error, what);
+  const mine = new Set(((data ?? []) as { project_id: string }[]).map((r) => r.project_id));
+  if (mine.size === 0 || personal || project_id === null || (project_id !== undefined && !mine.has(project_id))) notAvailable(what);
+}
+
 export async function addMoney(ctx: HqContext, input: MoneyInput) {
   const day = tashkentDay(ctx.now());
   const entry_date = input.entry_date ?? day;
   if (!validDay(entry_date)) fail(null, 'add money: entry_date must be a real YYYY-MM-DD date', 'bad_input');
   if (!(input.amount > 0)) fail(null, 'add money: amount must be greater than 0', 'bad_input');
   const amount = Math.round(input.amount * 100) / 100;
+  await checkMoney(ctx, 'add money', input.project_id ?? null);
   // R3: a future date has no rate; any failure leaves usd_rate null for the web app to backfill.
   const usd_rate = entry_date > day ? null : await ctx.rate(entry_date);
-  const created_by = await ownerId(ctx);
-  // Spec 5.1: paid by defaults to the person entering it; the connector acts as the owner. Explicit null stays null.
-  const paid_by = input.paid_by === undefined ? created_by : input.paid_by;
+  // Spec 5.1: paid by defaults to the person entering it (the owner locally, the caller hosted). Explicit null stays null.
+  const paid_by = input.paid_by === undefined ? await meId(ctx) : input.paid_by;
   const id = crypto.randomUUID();
   const { error } = await ctx.db.from('money_entries').insert({
     id,
-    created_by,
+    ...(await authorship(ctx)),
     kind: input.kind,
     amount,
     currency: input.currency,
@@ -553,12 +626,13 @@ export async function addMoney(ctx: HqContext, input: MoneyInput) {
 /** Permanent. The activity log keeps the deleted row. */
 export async function deleteMoney(ctx: HqContext, input: { id: string }) {
   const id = requireId(input.id, 'delete money');
-  await touched(ctx.db.from('money_entries').delete().eq('id', id).select('id'), 'delete money');
+  await touched(ctx, ctx.db.from('money_entries').delete().eq('id', id).select('id'), 'delete money');
   return { deleted: id };
 }
 
 export async function moneySummary(ctx: HqContext, input: { currency?: Currency; month?: string; project_id?: string; personal?: boolean } = {}) {
   const currency = input.currency ?? 'UZS';
+  await checkMoney(ctx, 'money summary', input.project_id, !!input.personal);
   let q = ctx.db.from('money_entries').select('kind, amount, currency, usd_rate, paid_by, project_id, entry_date');
   if (input.project_id !== undefined) q = q.eq('project_id', input.project_id);
   if (input.personal) q = q.is('project_id', null);
@@ -590,6 +664,20 @@ export async function listPeople(ctx: HqContext) {
     is_owner: p.is_owner,
     active: p.active,
   }));
+}
+
+/**
+ * A comment on a task, authored by me (the owner locally, the caller hosted). RLS lets a friend
+ * comment only on their own tasks, the owner and cofounders on any task of their projects.
+ */
+export async function addComment(ctx: HqContext, input: { task_id: string; body: string }) {
+  const task_id = requireId(input.task_id, 'add comment');
+  const body = typeof input.body === 'string' ? input.body.trim() : '';
+  if (!body) fail(null, 'add comment: body cannot be empty', 'bad_input');
+  const id = crypto.randomUUID();
+  const { error } = await ctx.db.from('task_comments').insert({ id, task_id, author_id: await meId(ctx), body });
+  if (error) fail(error, 'add comment');
+  return oneRow<Record<string, unknown>>(ctx, 'task_comments', id, 'read comment');
 }
 
 export async function brainSearch(ctx: HqContext, input: { query: string; limit?: number }) {
@@ -753,6 +841,13 @@ export const TOOLS: ToolDef[] = [
     readOnly: true,
     run: moneySummary,
   },
+  {
+    name: 'hq_add_comment',
+    description: 'Add a comment to a task (for example "blocked on the brief"). The author is the person this connector acts for. Comments cannot be edited or deleted from here.',
+    schema: { task_id: uid('task'), body: z.string().min(1).describe('the comment text') },
+    readOnly: false,
+    run: addComment,
+  },
   { name: 'hq_list_people', description: 'Everyone in HQ with their ids (use as assignee_id / paid_by).', schema: {}, readOnly: true, run: (ctx) => listPeople(ctx) },
   {
     name: 'hq_brain_search',
@@ -762,3 +857,60 @@ export const TOOLS: ToolDef[] = [
     run: brainSearch,
   },
 ];
+
+/**
+ * The tools of the hosted connector (Edge Function `mcp`), each running as the caller under RLS.
+ * Never brain search (Azizbek's private data, his PC only) and never a permanent delete.
+ */
+export const HOSTED_TOOL_NAMES = [
+  'hq_today',
+  'hq_list_projects',
+  'hq_get_project',
+  'hq_list_tasks',
+  'hq_list_people',
+  'hq_overdue',
+  'hq_money_summary',
+  'hq_upsert_task',
+  'hq_move_task',
+  'hq_add_comment',
+  'hq_upsert_project',
+  'hq_move_project',
+  'hq_add_money',
+] as const;
+
+const hostedDoOn = day.nullable().optional().describe('YYYY-MM-DD day you plan to do it (your own private plan); null clears it. Only for tasks assigned to you');
+
+/**
+ * Hosted wording where the local text speaks of Azizbek: in the hosted connector "me" is the
+ * caller. Schema entries replace only the named fields; the rules and validation are the same.
+ */
+export const HOSTED_WORDING: Record<string, { description?: string; schema?: z.ZodRawShape }> = {
+  hq_today: {
+    description:
+      'Your Today board in HQ (same as the HQ app), Tashkent day. Returns { top, also, waiting, unassigned, days, later, none }: also = your open tasks due today or overdue (the owner also gets an auto top 3 in top, plus waiting and unassigned); days = the next 6 days (your tasks by do_on, else due date); later = beyond that; none = no day. do_on is your own private plan for a task, or null.',
+  },
+  hq_list_tasks: {
+    description: "List the tasks you can see in HQ, in position order. Filters combine (AND). Default limit 200. do_on is your own private plan for the task, or null (nobody else's plan is ever shown).",
+  },
+  hq_upsert_task: {
+    description:
+      'Create a task (title required) or, when id is given, update only the fields passed. You can change only what the HQ app lets you change; anything else answers "not available to you". do_on is your own private plan (not a task field), written after the task; null clears it. Never deletes.',
+    schema: { do_on: hostedDoOn },
+  },
+  hq_move_task: {
+    description:
+      'Move a task to a status column (and optionally another project, and set or clear your do_on day). Without position it goes to the end of that column. Returns { id, status, position, do_on } with your do_on after the writes, or null.',
+    schema: { do_on: hostedDoOn },
+  },
+  hq_overdue: {
+    description: 'Open tasks you can see that are past their due date (Tashkent day), oldest first, with assignee name and project. Data only: this connector never sends a message.',
+  },
+  hq_add_money: {
+    description:
+      'Add a money entry (owner, or a cofounder for their own project). entry_date defaults to today (Tashkent). The USD rate for the date is fetched when possible; if not, the HQ app fills it in later.',
+    schema: { paid_by: uid('person').nullable().optional().describe('who paid / received; default: you. Pass null for nobody') },
+  },
+  hq_money_summary: {
+    description: 'Money totals (spent, earned, net) in one currency plus per-person totals, for the money you can see in HQ (owner, or a cofounder for their own projects).',
+  },
+};

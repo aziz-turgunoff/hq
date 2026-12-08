@@ -20,6 +20,7 @@ try {
 const brain = createBrainSearch();
 const ctx: HqContext = {
   db,
+  viewer: { kind: 'service-owner' },
   now: () => new Date(),
   rate: makeRateFetcher(cfg),
   brainSearch: (q, n) => brain.search(q, n),

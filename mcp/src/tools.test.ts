@@ -4,7 +4,9 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { createBrainSearch, safeEnv, type BrainClientLike } from './brain';
 import {
   TOOLS,
+  HOSTED_TOOL_NAMES,
   HqError,
+  addComment,
   addMoney,
   configFromEnv,
   createHqClient,
@@ -37,9 +39,17 @@ interface Call {
   options?: { onConflict?: string };
 }
 
-function fakeDb(tables: Record<string, Row[]>) {
+/** `deny` simulates an RLS / tasks_guard refusal (Postgres 42501) for a table and write op. */
+type Deny = (table: string, op: Call['op'], values: unknown) => boolean;
+
+function fakeDb(tables: Record<string, Row[]>, deny?: Deny) {
   const calls: Call[] = [];
   const db = {
+    /** set-returning RPCs read the table `rpc:<name>` */
+    rpc(name: string) {
+      calls.push({ table: `rpc:${name}`, op: 'select', eq: {} });
+      return Promise.resolve({ data: tables[`rpc:${name}`] ?? [], error: null });
+    },
     from(table: string) {
       const filters: ((r: Row) => boolean)[] = [];
       let op: Call['op'] = 'select';
@@ -53,6 +63,9 @@ function fakeDb(tables: Record<string, Row[]>) {
       const rows = () => (tables[table] ??= []);
       const run = () => {
         calls.push({ table, op, values, eq: { ...eqs }, options });
+        if (op !== 'select' && deny?.(table, op, values)) {
+          return { data: null, error: { message: 'new row violates row-level security policy for table "x"', code: '42501' } };
+        }
         const hit = rows().filter((r) => filters.every((f) => f(r)));
         if (op === 'insert') {
           rows().push(...(Array.isArray(values) ? (values as Row[]) : [values as Row]));
@@ -148,9 +161,9 @@ const task = (over: Row): Row => ({
   ...over,
 });
 
-function ctxOf(tables: Record<string, Row[]>, now = '2026-12-06T08:00:00Z', extra: Partial<HqContext> = {}) {
-  const f = fakeDb(tables);
-  const ctx: HqContext = { db: f.db, now: () => new Date(now), rate: async () => 4200, ...extra };
+function ctxOf(tables: Record<string, Row[]>, now = '2026-12-06T08:00:00Z', extra: Partial<HqContext> = {}, deny?: Deny) {
+  const f = fakeDb(tables, deny);
+  const ctx: HqContext = { db: f.db, now: () => new Date(now), rate: async () => 4200, viewer: { kind: 'service-owner' }, ...extra };
   return { ...f, ctx };
 }
 
@@ -567,7 +580,7 @@ describe('actor header', () => {
       return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
     }) as typeof fetch;
     const db = createHqClient({ url: 'https://example.supabase.co', serviceKey: 'sb_secret_test', actor: 'aziz-si' }, fakeFetch);
-    await listPeople({ db, now: () => new Date(), rate: async () => null });
+    await listPeople({ db, now: () => new Date(), rate: async () => null, viewer: { kind: 'service-owner' } });
     await db.from('tasks').delete().eq('id', 'x').select('id');
     expect(seen.length).toBe(2);
     expect(seen.every((s) => s.actor === 'aziz-si')).toBe(true);
@@ -908,5 +921,188 @@ describe('brain child lifecycle', () => {
     expect(spawned).toBe(2);
     expect(closed).toEqual([1, 1].slice(0, closed.length)); // only the dead child is ever closed
     expect(closed.includes(2)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------- hosted: tools run as the caller
+
+describe('person viewer (hosted connector)', () => {
+  const FRIEND = '55555555-5555-4555-8555-555555555555';
+  const ISLOM = '66666666-6666-4666-8666-666666666666';
+  const friendViewer = { kind: 'person' as const, personId: FRIEND, isOwner: false };
+  const ownerViewer = { kind: 'person' as const, personId: OWNER, isOwner: true };
+  const people = () => [...basePeople(), person(FRIEND, 'Friend'), person(ISLOM, 'Islom')];
+  const T_OWNER = '00000000-0000-4000-8000-00000000f001';
+  const T_FRIEND_DUE = '00000000-0000-4000-8000-00000000f002';
+  const T_FRIEND_LATER = '00000000-0000-4000-8000-00000000f003';
+  const T_SARDOR = '00000000-0000-4000-8000-00000000f004';
+  const world = (): Record<string, Row[]> => ({
+    people: people(),
+    people_basic: people().map((p) => ({ id: p.id, name: p.name, language: p.language })),
+    projects: baseProjects(),
+    project_members: [{ project_id: PROJ_PAYING, person_id: ISLOM, role: 'cofounder' }],
+    tasks: [
+      task({ id: T_OWNER, title: 'owner money task', money_flag: true }),
+      task({ id: T_FRIEND_DUE, title: 'logo', project_id: PROJ_PAYING, assignee_id: FRIEND, due_date: '2026-12-05' }),
+      task({ id: T_FRIEND_LATER, title: 'banner', project_id: PROJ_PAYING, assignee_id: FRIEND }),
+      task({ id: T_SARDOR, title: 'sardor work', project_id: PROJ_PAYING, assignee_id: SARDOR, due_date: '2026-12-06' }),
+    ],
+    task_plans: [plan(T_FRIEND_LATER, FRIEND, '2026-12-09'), plan(T_FRIEND_LATER, OWNER, '2026-12-07'), plan(T_OWNER, OWNER, '2026-12-08')],
+    task_comments: [],
+    money_entries: [
+      { id: 'm1', kind: 'spend', amount: 100, currency: 'UZS', usd_rate: null, paid_by: OWNER, project_id: null, entry_date: '2026-12-01' },
+      { id: 'm2', kind: 'income', amount: 500, currency: 'UZS', usd_rate: null, paid_by: ISLOM, project_id: PROJ_PAYING, entry_date: '2026-12-02' },
+    ],
+  });
+  const as = (viewer: HqContext['viewer'], deny?: Deny, tables: Record<string, Row[]> = world()) => ctxOf(tables, '2026-12-06T08:00:00Z', { viewer }, deny);
+  const allTitles = (r: Awaited<ReturnType<typeof today>>) =>
+    [...r.top, ...r.also, ...r.waiting, ...r.unassigned, ...r.days.flatMap((d) => d.items), ...r.later, ...r.none].map((t) => t.title);
+
+  it("a friend's today shows only their own tasks, with their own plans", async () => {
+    const { ctx, calls } = as(friendViewer);
+    const r = await today(ctx);
+    expect(allTitles(r).sort()).toEqual(['banner', 'logo']);
+    expect(r.top).toEqual([]); // the friend view has no auto top 3
+    expect(r.also.map((t) => t.title)).toEqual(['logo']);
+    const banner = r.days.flatMap((d) => d.items).find((t) => t.title === 'banner')!;
+    expect(banner.do_on).toBe('2026-12-09'); // the friend's plan, never the owner's 2026-12-07
+    // plans are read for the caller only, and the owner is never looked up
+    const planReads = calls.filter((c) => c.table === 'task_plans' && c.op === 'select');
+    expect(planReads.length).toBeGreaterThan(0);
+    expect(planReads.every((c) => c.eq.person_id === FRIEND)).toBe(true);
+    expect(calls.some((c) => c.table === 'people' && c.eq.is_owner === true)).toBe(false);
+  });
+
+  it("the owner's hosted today keeps the owner view (waiting, his own plans)", async () => {
+    const { ctx } = as(ownerViewer);
+    const r = await today(ctx);
+    expect(r.waiting.map((t) => t.title)).toContain('logo');
+    const d8 = r.days.find((d) => d.date === '2026-12-08')!;
+    expect(d8.items.map((t) => [t.title, t.do_on])).toEqual([['owner money task', '2026-12-08']]);
+  });
+
+  it("a friend's do_on writes only their own plan row", async () => {
+    const { ctx, tables, calls } = as(friendViewer);
+    const r = (await upsertTask(ctx, { id: T_FRIEND_DUE, do_on: '2026-12-10' })) as Row;
+    expect(r.do_on).toBe('2026-12-10');
+    expect(planWrites(calls).map((c) => (c.values as Row).person_id)).toEqual([FRIEND]);
+    expect(plansOf(tables, FRIEND)).toEqual({ [T_FRIEND_LATER]: '2026-12-09', [T_FRIEND_DUE]: '2026-12-10' });
+    expect(plansOf(tables, OWNER)).toEqual({ [T_FRIEND_LATER]: '2026-12-07', [T_OWNER]: '2026-12-08' });
+
+    const m = await moveTask(ctx, { id: T_FRIEND_LATER, status: 'doing', do_on: null });
+    expect(m.do_on).toBeNull();
+    expect(plansOf(tables, FRIEND)).toEqual({ [T_FRIEND_DUE]: '2026-12-10' });
+    expect(plansOf(tables, OWNER)).toEqual({ [T_FRIEND_LATER]: '2026-12-07', [T_OWNER]: '2026-12-08' });
+  });
+
+  it('a friend cannot plan a task they do not hold', async () => {
+    const { ctx, calls } = as(friendViewer);
+    await expect(upsertTask(ctx, { id: T_SARDOR, do_on: '2026-12-10' })).rejects.toThrow(/do_on/);
+    expect(planWrites(calls)).toEqual([]);
+  });
+
+  it('a friend reading or changing money is not available to them', async () => {
+    const { ctx, tables } = as(friendViewer);
+    await expect(moneySummary(ctx, {})).rejects.toThrow(/not available to you/);
+    await expect(addMoney(ctx, { kind: 'spend', amount: 1, currency: 'UZS', project_id: PROJ_PAYING })).rejects.toThrow(/not available to you/);
+    expect(tables.money_entries).toHaveLength(2);
+  });
+
+  it("a cofounder gets money for their own project, not the owner's personal money", async () => {
+    const islom = { kind: 'person' as const, personId: ISLOM, isOwner: false };
+    const { ctx, tables } = as(islom);
+    const s = await moneySummary(ctx, { project_id: PROJ_PAYING });
+    expect(s.entries).toBe(1);
+    await expect(moneySummary(ctx, { personal: true })).rejects.toThrow(/not available to you/);
+    await expect(moneySummary(ctx, { project_id: PROJ_IDEA })).rejects.toThrow(/not available to you/);
+    await expect(addMoney(ctx, { kind: 'spend', amount: 1, currency: 'UZS' })).rejects.toThrow(/not available to you/);
+    const row = (await addMoney(ctx, { kind: 'spend', amount: 7, currency: 'UZS', project_id: PROJ_PAYING })) as Row;
+    expect(row.paid_by).toBe(ISLOM); // paid by defaults to the caller
+    expect(tables.money_entries.at(-1)).not.toHaveProperty('created_by'); // the database sets authorship
+  });
+
+  it('add comment: the caller is the author', async () => {
+    const f = as(friendViewer);
+    const c = (await addComment(f.ctx, { task_id: T_FRIEND_DUE, body: '  blocked on the brief  ' })) as Row;
+    expect(c).toMatchObject({ task_id: T_FRIEND_DUE, author_id: FRIEND, body: 'blocked on the brief' });
+    expect(f.tables.task_comments).toHaveLength(1);
+    await expect(addComment(f.ctx, { task_id: T_FRIEND_DUE, body: '   ' })).rejects.toThrow(/body/);
+
+    const o = ctxOf(world());
+    const oc = (await addComment(o.ctx, { task_id: T_OWNER, body: 'note' })) as Row;
+    expect(oc.author_id).toBe(OWNER);
+  });
+
+  it('a refused comment (RLS) is not available, never a raw database error', async () => {
+    const { ctx } = as(friendViewer, (table) => table === 'task_comments');
+    const err = (await addComment(ctx, { task_id: T_SARDOR, body: 'hi' }).catch((e: Error) => e)) as HqError;
+    expect(err.message).toMatch(/not available to you/);
+    expect(err.message).not.toMatch(/row-level security/);
+  });
+
+  it('Postgres 42501 from a write becomes "not available to you"', async () => {
+    const { ctx } = as(friendViewer, (table, op) => table === 'tasks' && op === 'update');
+    const err = (await upsertTask(ctx, { id: T_FRIEND_DUE, title: 'renamed' }).catch((e: Error) => e)) as HqError;
+    expect(err.message).toMatch(/not available to you/);
+    expect(err.message).not.toMatch(/row-level security/);
+    await expect(upsertProject(as(friendViewer, (t) => t === 'projects').ctx, { name: 'Mine' })).rejects.toThrow(/not available to you/);
+  });
+
+  it('a write or read on an id the caller cannot see is not available, not an empty success', async () => {
+    const hidden = world();
+    hidden.tasks = hidden.tasks.filter((t) => t.id !== T_SARDOR); // RLS hides it from the friend
+    hidden.projects = hidden.projects.filter((p) => p.id !== PROJ_IDEA);
+    const { ctx } = as(friendViewer, undefined, hidden);
+    await expect(moveTask(ctx, { id: T_SARDOR, status: 'done' })).rejects.toThrow(/not available to you/);
+    await expect(upsertTask(ctx, { id: T_SARDOR, title: 'x' })).rejects.toThrow(/not available to you/);
+    await expect(getProject(ctx, { id: PROJ_IDEA })).rejects.toThrow(/not available to you/);
+    // the local connector keeps its own wording
+    const local = ctxOf({ people: basePeople(), tasks: [] });
+    await expect(moveTask(local.ctx, { id: T_SARDOR, status: 'done' })).rejects.toThrow(/not found \(0 rows\)/);
+  });
+
+  it('person mode sends no created_by: the database sets authorship', async () => {
+    const { ctx, tables } = as(ownerViewer);
+    await upsertTask(ctx, { title: 'via AI' });
+    await upsertProject(ctx, { name: 'New' });
+    const t = tables.tasks.find((r) => r.title === 'via AI')!;
+    expect(t).not.toHaveProperty('created_by');
+    expect(t.assignee_id).toBe(OWNER); // a personal task is the caller's (only the owner may make one)
+    expect(tables.projects.find((r) => r.name === 'New')).not.toHaveProperty('created_by');
+  });
+
+  it('a friend sees names through people_basic and project names of their own tasks', async () => {
+    const tables = world();
+    tables.projects = []; // a task-only friend cannot read the board
+    tables['rpc:hq_my_task_projects'] = [{ id: PROJ_PAYING, name: 'Uno' }];
+    const { ctx, calls } = as(friendViewer, undefined, tables);
+    const ppl = await listPeople(ctx);
+    expect(ppl.map((p) => p.name)).toContain('Sardor');
+    expect(calls.some((c) => c.table === 'people_basic')).toBe(true);
+    expect(calls.some((c) => c.table === 'people')).toBe(false);
+    const r = await today(ctx);
+    expect(r.also[0].project).toBe('Uno');
+  });
+
+  it('HOSTED_TOOL_NAMES is exactly the hosted list, all real tools, no brain search or deletes', () => {
+    expect([...HOSTED_TOOL_NAMES].sort()).toEqual(
+      [
+        'hq_today',
+        'hq_list_projects',
+        'hq_get_project',
+        'hq_list_tasks',
+        'hq_list_people',
+        'hq_overdue',
+        'hq_money_summary',
+        'hq_upsert_task',
+        'hq_move_task',
+        'hq_add_comment',
+        'hq_upsert_project',
+        'hq_move_project',
+        'hq_add_money',
+      ].sort(),
+    );
+    const names = new Set(TOOLS.map((t) => t.name));
+    for (const n of HOSTED_TOOL_NAMES) expect(names.has(n)).toBe(true);
   });
 });
