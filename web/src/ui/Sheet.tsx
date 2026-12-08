@@ -69,6 +69,30 @@ const FOCUSABLE =
 
 let openCount = 0;
 
+/**
+ * Modal page lock shared by every overlay: the app root is inert and the page does not scroll
+ * while at least one overlay holds it. Returns the release function (safe to call twice).
+ */
+export function lockPage(): () => void {
+  const root = document.getElementById('root');
+  const html = document.documentElement;
+  openCount += 1;
+  root?.setAttribute('inert', '');
+  if (openCount === 1) html.style.setProperty('--scrollbar-comp', `${window.innerWidth - html.clientWidth}px`);
+  html.classList.add('is-scroll-locked');
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    openCount -= 1;
+    if (openCount === 0) {
+      root?.removeAttribute('inert');
+      html.classList.remove('is-scroll-locked');
+      html.style.removeProperty('--scrollbar-comp');
+    }
+  };
+}
+
 function tween(from: number, to: number, ms: number, onUpdate: (v: number) => void, onDone: () => void): () => void {
   const start = performance.now();
   let raf = 0;
@@ -168,21 +192,11 @@ function SheetPanel({
   // Modal behaviour: inert background, scroll lock, initial focus, focus return.
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    const root = document.getElementById('root');
-    openCount += 1;
-    root?.setAttribute('inert', '');
-    const html = document.documentElement;
-    if (openCount === 1) html.style.setProperty('--scrollbar-comp', `${window.innerWidth - html.clientWidth}px`);
-    html.classList.add('is-scroll-locked');
+    const release = lockPage();
     const first = panel.current?.querySelector<HTMLElement>('[data-autofocus], [autofocus]');
     (first ?? panel.current)?.focus({ preventScroll: true });
     return () => {
-      openCount -= 1;
-      if (openCount === 0) {
-        root?.removeAttribute('inert');
-        document.documentElement.classList.remove('is-scroll-locked');
-        document.documentElement.style.removeProperty('--scrollbar-comp');
-      }
+      release();
       previous?.focus?.({ preventScroll: true });
     };
   }, []);

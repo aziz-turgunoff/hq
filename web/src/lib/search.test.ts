@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from '../../../shared/types';
 import type { BoardProject } from './data';
-import { isSearchShortcut, normalize, searchAll, shortcutLabel, type SearchData } from './search';
+import { isSearchShortcut, normalize, recentProjects, searchAll, shortcutLabel, type SearchData } from './search';
 
 const project = (id: string, name: string, extra: Partial<BoardProject> = {}): BoardProject =>
   ({
@@ -143,5 +143,25 @@ describe('shortcut helpers', () => {
         code: 'KeyJ',
       }),
     ).toBe(false);
+  });
+});
+
+describe('recentProjects', () => {
+  it('lists the most recently changed active projects first, without paused or done ones', () => {
+    const list = [
+      project('a', 'Old', { updated_at: '2026-12-01T00:00:00Z', position: 1 }),
+      project('b', 'New', { updated_at: '2026-12-08T00:00:00Z', position: 2 }),
+      project('c', 'Paused', { updated_at: '2026-12-09T00:00:00Z', stage: 'paused' }),
+      project('d', 'Done', { updated_at: '2026-12-09T00:00:00Z', stage: 'done' }),
+      project('e', 'Mid', { updated_at: '2026-12-05T00:00:00Z', position: 3 }),
+    ];
+    expect(recentProjects(list).map((h) => h.id)).toEqual(['b', 'e', 'a']);
+    expect(recentProjects(list)[0]).toEqual({ kind: 'project', id: 'b', title: 'New' });
+  });
+
+  it('keeps board order on equal timestamps and respects the limit', () => {
+    const list = [project('x', 'X', { position: 2 }), project('y', 'Y', { position: 1 }), project('z', 'Z', { position: 3 })];
+    expect(recentProjects(list, 2).map((h) => h.id)).toEqual(['y', 'x']);
+    expect(recentProjects([], 6)).toEqual([]);
   });
 });

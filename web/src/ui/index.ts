@@ -3,7 +3,7 @@ export { Icon, type IconName } from './icons';
 export { Button, IconButton, type ButtonProps, type ButtonVariant, type ButtonSize } from './Button';
 export { ListGroup, ListRow, type ListRowProps } from './List';
 export { Card } from './Card';
-export { Sheet, type SheetProps } from './Sheet';
+export { Sheet, lockPage, type SheetProps } from './Sheet';
 export { SegmentedControl, type Segment } from './SegmentedControl';
 export { TextField, TextArea, Select } from './Field';
 export { Chip, Tag, type TagTone } from './Chip';

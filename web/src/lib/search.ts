@@ -121,3 +121,18 @@ export function shortcutLabel(
 export function isSearchShortcut(e: { ctrlKey: boolean; metaKey: boolean; altKey?: boolean; key: string; code?: string }): boolean {
   return (e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 'k' || e.code === 'KeyK');
 }
+
+export const RECENT_LIMIT = 6;
+
+/**
+ * Shown before anything is typed: the projects most recently changed, as one-tap rows. Paused
+ * and done projects are left out; ties keep the board order (position).
+ */
+export function recentProjects(projects: BoardProject[], limit: number = RECENT_LIMIT): SearchHit[] {
+  return projects
+    .filter((p) => p.stage !== 'done' && p.stage !== 'paused')
+    .map((p, seq) => ({ p, seq }))
+    .sort((a, b) => (b.p.updated_at > a.p.updated_at ? 1 : b.p.updated_at < a.p.updated_at ? -1 : 0) || a.p.position - b.p.position || a.seq - b.seq)
+    .slice(0, Math.max(0, limit))
+    .map(({ p }) => ({ kind: 'project' as const, id: p.id, title: p.name }));
+}

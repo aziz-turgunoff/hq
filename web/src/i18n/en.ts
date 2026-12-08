@@ -379,6 +379,8 @@ export const en = {
   'search.projects': 'Projects',
   'search.tasks': 'Tasks',
   'search.people': 'People',
+  'search.recent': 'Recent projects',
+  'search.clear': 'Clear search',
   'search.discardTitle': 'Discard changes?',
   'search.discardConfirm': 'Discard',
   'search.discardText': 'Your edits to this task will be lost.',
