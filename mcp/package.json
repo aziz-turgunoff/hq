@@ -7,7 +7,8 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json && esbuild src/index.ts --bundle --packages=external --platform=node --format=esm --target=node20 --outfile=dist/index.js",
-    "start": "node run.mjs"
+    "start": "node run.mjs",
+    "build:hosted": "node build-hosted.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.0",

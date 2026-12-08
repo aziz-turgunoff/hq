@@ -142,3 +142,22 @@ env:     HQ_SUPABASE_URL=https://svqldsxelocvsslgifpn.supabase.co
 2. For each assignee with overdue tasks, draft one short Telegram message for Azizbek: the task
    titles and due dates, one ask. Show the drafts to Azizbek.
 3. Azizbek sends them himself. Aziz SI never sends from this connector.
+
+## Hosted connector
+
+For everyone in HQ (Islom, friends who hold tasks), not only Azizbek's PC: the Edge Function `mcp`,
+URL `https://svqldsxelocvsslgifpn.supabase.co/functions/v1/mcp`. People paste it into their AI app as a
+custom connector, sign in with Telegram on the HQ consent page and approve.
+
+- Logic: `mcp/src/hosted.ts`, bundled with the shared tool code to `supabase/functions/mcp/_gen/hosted.js`
+  by `npm run build:hosted -w mcp` (commit the output; a test fails when it is stale). npm imports are
+  mapped by `supabase/functions/mcp/deno.json`.
+- Streamable HTTP, stateless, JSON responses, a fresh server per request.
+- Auth: Supabase Auth's OAuth 2.1 server. No or a bad token answers 401 with
+  `WWW-Authenticate: Bearer resource_metadata=".../functions/v1/mcp/.well-known/oauth-protected-resource"`;
+  that path returns `{ resource, authorization_servers: [".../auth/v1"] }`. The token is verified with
+  `auth.getClaims`; a user with no active `people` row gets 403 `not available to you`.
+- Every query runs with the public anon key plus the caller's token, so RLS decides. The function never
+  loads the service-role key. Tools: `HOSTED_TOOL_NAMES` in `hq.ts` (no brain search, no deletes), with
+  `HOSTED_WORDING` where the local text speaks of Azizbek. A refusal answers `not available to you`.
+- `config.toml`: `[functions.mcp] verify_jwt = false`, so discovery and the 401 challenge reach the code.

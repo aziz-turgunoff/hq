@@ -8,3 +8,8 @@ verify_jwt = false
 
 [functions.usd-rate]
 verify_jwt = true
+
+# Hosted MCP connector: discovery (/.well-known/oauth-protected-resource) and the 401 challenge
+# must reach the function without a token. It verifies every bearer token itself (getClaims).
+[functions.mcp]
+verify_jwt = false

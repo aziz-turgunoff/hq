@@ -1,0 +1,8 @@
+{
+  "imports": {
+    "@modelcontextprotocol/sdk/": "npm:/@modelcontextprotocol/sdk@1.32.2/",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.120.0",
+    "react": "npm:react@18.3.1",
+    "zod": "npm:zod@3.25.76"
+  }
+}
