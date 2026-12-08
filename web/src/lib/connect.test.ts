@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../i18n/en';
 import { ru } from '../i18n/ru';
-import { MCP_URL, consentId, decideConsent, loadConsent, redirectHost, type OAuthApi } from './connect';
+import { MCP_URL, consentId, decideConsent, isSafeRedirect, loadConsent, redirectOrigin, type OAuthApi } from './connect';
 import { parseHash } from './router';
 
 const publicFile = (p: string) => readFileSync(new URL(`../../public/${p}`, import.meta.url), 'utf8');
@@ -40,7 +40,7 @@ describe('consent forwarder (web/public/oauth/consent/index.html)', () => {
   });
 });
 
-describe('consentId and redirectHost', () => {
+describe('consentId and redirectOrigin', () => {
   it('accepts an opaque id, rejects junk', () => {
     expect(consentId({ authorization_id: 'b8a2e7c1-9d1f-4a3e-8f00-1234567890ab' })).toBe('b8a2e7c1-9d1f-4a3e-8f00-1234567890ab');
     expect(consentId({ authorization_id: 'abc_DEF-123' })).toBe('abc_DEF-123');
@@ -49,10 +49,38 @@ describe('consentId and redirectHost', () => {
     expect(consentId({ authorization_id: 'x'.repeat(300) })).toBeNull();
     expect(consentId(undefined)).toBeNull();
   });
-  it('shows only the host the AI app returns to', () => {
-    expect(redirectHost('https://claude.ai/api/mcp/auth_callback')).toBe('claude.ai');
-    expect(redirectHost('http://localhost:6274/oauth/callback')).toBe('localhost:6274');
-    expect(redirectHost('not a url')).toBe('');
+  it('shows the full origin the AI app returns to', () => {
+    expect(redirectOrigin('https://claude.ai/api/mcp/auth_callback')).toBe('https://claude.ai');
+    expect(redirectOrigin('http://localhost:6274/oauth/callback')).toBe('http://localhost:6274');
+    expect(redirectOrigin('http://[::1]:8080/cb')).toBe('http://[::1]:8080');
+    expect(redirectOrigin('not a url')).toBe('');
+    expect(redirectOrigin('javascript:alert(1)')).toBe('');
+  });
+});
+
+describe('isSafeRedirect', () => {
+  it('accepts https, and http only on loopback', () => {
+    for (const u of ['https://claude.ai/cb?code=1', 'https://chatgpt.com/connector/oauth/x', 'http://localhost:6274/cb', 'http://127.0.0.1:3000/cb', 'http://[::1]:3000/cb'])
+      expect(isSafeRedirect(u), u).toBe(true);
+  });
+  it('refuses script, data, other schemes, plain http elsewhere, lookalikes and junk', () => {
+    for (const u of [
+      'javascript:alert(document.cookie)',
+      'JaVaScRiPt:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:x',
+      'file:///etc/passwd',
+      'claude://callback',
+      'http://claude.ai/cb',
+      'http://localhost.evil.com/cb',
+      'http://127.0.0.1.evil.com/cb',
+      'https://user:pw@claude.ai/cb',
+      '//claude.ai/cb',
+      '/relative',
+      '',
+      'not a url',
+    ])
+      expect(isSafeRedirect(u), u).toBe(false);
   });
 });
 
@@ -68,11 +96,23 @@ describe('loadConsent / decideConsent', () => {
   });
 
   it('asks with the app name and its host', async () => {
-    expect(await loadConsent(api(), 'id1')).toEqual({ kind: 'ask', client: 'Claude', host: 'claude.ai' });
+    expect(await loadConsent(api(), 'id1')).toEqual({ kind: 'ask', client: 'Claude', origin: 'https://claude.ai' });
   });
   it('already approved: goes straight back to the app', async () => {
     const a = api({ getAuthorizationDetails: vi.fn(async () => ({ data: { redirect_url: 'https://claude.ai/cb?code=2' }, error: null })) as OAuthApi['getAuthorizationDetails'] });
     expect(await loadConsent(a, 'id1')).toEqual({ kind: 'redirect', url: 'https://claude.ai/cb?code=2' });
+  });
+  it('an unsafe redirect url is an error, never a redirect', async () => {
+    for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'http://evil.example/cb']) {
+      const a = api({ getAuthorizationDetails: vi.fn(async () => ({ data: { redirect_url: bad }, error: null })) as OAuthApi['getAuthorizationDetails'] });
+      expect(await loadConsent(a, 'id1'), bad).toEqual({ kind: 'error' });
+    }
+  });
+  it('a request whose redirect_uri is unsafe is never offered for approval', async () => {
+    const a = api({
+      getAuthorizationDetails: vi.fn(async () => ({ data: { authorization_id: 'id1', redirect_uri: 'javascript:alert(1)', client: { name: 'Evil' } }, error: null })) as OAuthApi['getAuthorizationDetails'],
+    });
+    expect(await loadConsent(a, 'id1')).toEqual({ kind: 'error' });
   });
   it('an error or a throw is an error state', async () => {
     expect(await loadConsent(api({ getAuthorizationDetails: vi.fn(async () => ({ data: null, error: new Error('x') })) as OAuthApi['getAuthorizationDetails'] }), 'id1')).toEqual({ kind: 'error' });
@@ -86,6 +126,14 @@ describe('loadConsent / decideConsent', () => {
     expect(a.denyAuthorization).toHaveBeenCalledWith('id1', { skipBrowserRedirect: true });
     const failing = api({ approveAuthorization: vi.fn(async () => ({ data: null, error: new Error('x') })) as OAuthApi['approveAuthorization'] });
     expect(await decideConsent(failing, 'id1', true)).toBeNull();
+  });
+  it('approve and deny refuse an unsafe redirect url', async () => {
+    const evil = api({
+      approveAuthorization: vi.fn(async () => ({ data: { redirect_url: 'javascript:alert(1)' }, error: null })) as OAuthApi['approveAuthorization'],
+      denyAuthorization: vi.fn(async () => ({ data: { redirect_url: 'data:text/html,x' }, error: null })) as OAuthApi['denyAuthorization'],
+    });
+    expect(await decideConsent(evil, 'id1', true)).toBeNull();
+    expect(await decideConsent(evil, 'id1', false)).toBeNull();
   });
 });
 
@@ -110,6 +158,7 @@ describe('Connect your AI', () => {
       'connect.notAvailableText',
       'connect.errorTitle',
       'connect.errorText',
+      'connect.backToHq',
     ];
     for (const k of keys) {
       expect((en as Record<string, string>)[k], `en ${k}`).toBeTruthy();
@@ -117,25 +166,34 @@ describe('Connect your AI', () => {
     }
     expect(en['connect.consentTitle' as keyof typeof en]).toContain('{client}');
     expect(ru['connect.consentTitle' as keyof typeof ru]).toContain('{client}');
+    // the consent screen shows the full origin the app returns to
+    expect(en['connect.redirectsTo' as keyof typeof en]).toContain('{origin}');
+    expect(ru['connect.redirectsTo' as keyof typeof ru]).toContain('{origin}');
   });
 });
 
 describe('service worker', () => {
-  /** Loads public/sw.js with a fake worker scope and returns its fetch handler. */
+  /** Loads public/sw.js with a fake worker scope and returns its fetch handler. Handled requests are awaited, so no promise escapes the test. */
   function swFetch() {
     const handlers: Record<string, (e: unknown) => void> = {};
     const self = { addEventListener: (t: string, h: (e: unknown) => void) => (handlers[t] = h), location: { origin: 'https://x.github.io' } };
+    const cache = { put: vi.fn(async () => undefined) };
+    vi.stubGlobal('caches', { open: vi.fn(async () => cache), match: vi.fn(async () => undefined), keys: vi.fn(async () => []) });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, type: 'basic', clone() { return this; } })));
     new Function('self', publicFile('sw.js'))(self);
-    return (url: string, mode = 'navigate') => {
+    return async (url: string, mode = 'navigate') => {
       const respondWith = vi.fn();
       handlers.fetch({ request: { method: 'GET', url, mode }, respondWith, waitUntil: vi.fn() });
-      return respondWith.mock.calls.length > 0;
+      const handled = respondWith.mock.calls.length > 0;
+      if (handled) await respondWith.mock.calls[0][0];
+      return handled;
     };
   }
-  it('keeps the OAuth consent forwarder out of the cache', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('keeps the OAuth consent forwarder out of the cache', async () => {
     const handled = swFetch();
-    expect(handled('https://x.github.io/hq/oauth/consent/?authorization_id=a')).toBe(false);
-    expect(handled('https://x.github.io/hq/oauth/consent?authorization_id=a')).toBe(false);
-    expect(handled('https://x.github.io/hq/')).toBe(true); // the app shell is still handled
+    expect(await handled('https://x.github.io/hq/oauth/consent/?authorization_id=a')).toBe(false);
+    expect(await handled('https://x.github.io/hq/oauth/consent?authorization_id=a')).toBe(false);
+    expect(await handled('https://x.github.io/hq/')).toBe(true); // the app shell is still handled
   });
 });

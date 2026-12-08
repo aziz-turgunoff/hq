@@ -393,7 +393,7 @@ export const en = {
   'connect.copyFailed': 'Could not copy. Select the link and copy it by hand.',
   'connect.consentTitle': '{client} wants to use HQ360',
   'connect.consentText': 'It will see and change only what you can in HQ360, as you.',
-  'connect.redirectsTo': 'Returns to {host}',
+  'connect.redirectsTo': 'Returns to {origin}',
   'connect.approve': 'Allow',
   'connect.deny': 'Deny',
   'connect.unknownApp': 'An AI app',
@@ -401,6 +401,7 @@ export const en = {
   'connect.notAvailableText': 'This account is not in HQ360, so it cannot connect an AI app.',
   'connect.errorTitle': 'Can’t open this request',
   'connect.errorText': 'The link may have expired. Start connecting again from your AI app.',
+  'connect.backToHq': 'Back to HQ',
 
   'lang.ru': 'Русский',
   'lang.en': 'English',

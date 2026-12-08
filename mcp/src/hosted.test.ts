@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { build } from 'esbuild';
-import { createHostedHandler } from './hosted';
+import { createHostedHandler, publicKeyFrom } from './hosted';
 import { HOSTED_BUNDLE_OPTIONS } from '../build-hosted.mjs';
 import { HOSTED_TOOL_NAMES } from './hq';
 
@@ -86,6 +86,31 @@ describe('hosted connector (Edge Function mcp)', () => {
     expect((await h2(post(rpc('tools/list'), expired))).status).toBe(401);
     const anonRole = await sign(good.privateKey, kid, userClaims({ role: 'anon' }));
     expect((await h2(post(rpc('tools/list'), anonRole))).status).toBe(401);
+  });
+
+  it('a plain web-app session token (no client_id claim) is refused: only tokens issued by the OAuth server pass', async () => {
+    const { good, kid } = await world();
+    const h = createHostedHandler({ url: URL_, anonKey: ANON, fetch: (async () => new Response(JSON.stringify({ keys: [good.jwk] }))) as typeof fetch });
+    const session = await sign(good.privateKey, kid, userClaims({ client_id: undefined }));
+    const res = await h(post(rpc('tools/list'), session));
+    expect(res.status).toBe(401);
+    expect(res.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${META}"`);
+    for (const bad of ['', 42, null]) {
+      const t = await sign(good.privateKey, kid, userClaims({ client_id: bad }));
+      expect((await h(post(rpc('tools/list'), t))).status, String(bad)).toBe(401);
+    }
+  });
+
+  it('a missing public key fails when the handler is built, with a clear message', () => {
+    expect(() => createHostedHandler({ url: URL_, anonKey: '' })).toThrow(/public.*key/i);
+  });
+
+  it('the public key comes from SUPABASE_PUBLISHABLE_KEY, falling back to SUPABASE_ANON_KEY', () => {
+    const env = (m: Record<string, string>) => (k: string) => m[k];
+    expect(publicKeyFrom(env({ SUPABASE_PUBLISHABLE_KEY: 'pub', SUPABASE_ANON_KEY: 'anon' }))).toBe('pub');
+    expect(publicKeyFrom(env({ SUPABASE_ANON_KEY: 'anon' }))).toBe('anon');
+    expect(publicKeyFrom(env({ SUPABASE_PUBLISHABLE_KEY: '', SUPABASE_ANON_KEY: 'anon' }))).toBe('anon');
+    expect(() => publicKeyFrom(env({}))).toThrow(/SUPABASE_PUBLISHABLE_KEY.*SUPABASE_ANON_KEY/);
   });
 
   it('serves the protected-resource metadata without a token', async () => {

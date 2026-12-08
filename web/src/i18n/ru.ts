@@ -395,7 +395,7 @@ export const ru: Record<keyof typeof en, string> = {
   'connect.copyFailed': 'Не удалось скопировать. Выделите ссылку и скопируйте вручную.',
   'connect.consentTitle': '{client} хочет пользоваться HQ360',
   'connect.consentText': 'Он увидит и сможет изменить только то, что можете вы в HQ360, от вашего имени.',
-  'connect.redirectsTo': 'Вернёт в {host}',
+  'connect.redirectsTo': 'Вернёт в {origin}',
   'connect.approve': 'Разрешить',
   'connect.deny': 'Отклонить',
   'connect.unknownApp': 'Приложение ИИ',
@@ -403,6 +403,7 @@ export const ru: Record<keyof typeof en, string> = {
   'connect.notAvailableText': 'Этого аккаунта нет в HQ360, поэтому подключить ИИ нельзя.',
   'connect.errorTitle': 'Не удалось открыть запрос',
   'connect.errorText': 'Ссылка могла устареть. Начните подключение заново в приложении ИИ.',
+  'connect.backToHq': 'Назад в HQ',
 
   'lang.ru': 'Русский',
   'lang.en': 'English',

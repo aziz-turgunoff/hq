@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { t } from '../i18n';
 import { useAuth } from '../lib/auth';
 import { consentId, decideConsent, loadConsent, type ConsentState, type OAuthApi } from '../lib/connect';
-import { useRoute } from '../lib/router';
+import { navigate, useRoute } from '../lib/router';
 import { supabase } from '../lib/supabase';
 import { Button } from '../ui';
 import { Launch, StateScreen } from './States';
@@ -20,6 +20,9 @@ function ConsentError({ onRetry }: { onRetry?: () => void }) {
           {t('common.retry')}
         </Button>
       )}
+      <Button variant={onRetry ? 'plain' : 'secondary'} size="lg" block onClick={() => navigate('/today')}>
+        {t('connect.backToHq')}
+      </Button>
     </StateScreen>
   );
 }
@@ -59,7 +62,7 @@ export default function Consent() {
     <StateScreen
       title={t('connect.consentTitle', { client: state.client || t('connect.unknownApp') })}
       message={t('connect.consentText')}
-      code={state.host ? t('connect.redirectsTo', { host: state.host }) : undefined}
+      code={t('connect.redirectsTo', { origin: state.origin })}
     >
       <Button size="lg" block loading={busy === 'approve'} disabled={busy === 'deny'} onClick={() => void decide(true)}>
         {t('connect.approve')}

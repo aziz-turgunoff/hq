@@ -156,8 +156,10 @@ custom connector, sign in with Telegram on the HQ consent page and approve.
 - Auth: Supabase Auth's OAuth 2.1 server. No or a bad token answers 401 with
   `WWW-Authenticate: Bearer resource_metadata=".../functions/v1/mcp/.well-known/oauth-protected-resource"`;
   that path returns `{ resource, authorization_servers: [".../auth/v1"] }`. The token is verified with
-  `auth.getClaims`; a user with no active `people` row gets 403 `not available to you`.
-- Every query runs with the public anon key plus the caller's token, so RLS decides. The function never
+  `auth.getClaims` and must carry a `client_id` claim (set by the OAuth server; a plain web-app session has
+  none and gets 401). A user with no active `people` row gets 403 `not available to you`.
+- Key: `SUPABASE_PUBLISHABLE_KEY`, falling back to `SUPABASE_ANON_KEY`; with neither the function stops at boot.
+- Every query runs with the public key plus the caller's token, so RLS decides. The function never
   loads the service-role key. Tools: `HOSTED_TOOL_NAMES` in `hq.ts` (no brain search, no deletes), with
   `HOSTED_WORDING` where the local text speaks of Azizbek. A refusal answers `not available to you`.
 - `config.toml`: `[functions.mcp] verify_jwt = false`, so discovery and the 401 challenge reach the code.

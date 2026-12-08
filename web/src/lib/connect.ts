@@ -23,35 +23,52 @@ export function consentId(query: Record<string, string> | undefined): string | n
   return ID_RE.test(id) ? id : null;
 }
 
-/** Host (and port) the AI app returns to, shown on the consent screen; '' when it does not parse. */
-export function redirectHost(uri: string): string {
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Where the browser may be sent back to the AI app: https, or http on this computer (loopback, for desktop
+ * apps). Anything else (javascript:, data:, plain http elsewhere, embedded credentials) is refused: with
+ * dynamic client registration an app picks its own redirect URI, and location.assign would run script on
+ * the HQ origin for a javascript: URL.
+ */
+export function isSafeRedirect(uri: string): boolean {
+  let u: URL;
   try {
-    return new URL(uri).host;
+    u = new URL(uri);
   } catch {
-    return '';
+    return false;
   }
+  if (u.username || u.password) return false;
+  if (u.protocol === 'https:') return true;
+  return u.protocol === 'http:' && LOOPBACK.has(u.hostname);
 }
 
-export type ConsentState = { kind: 'redirect'; url: string } | { kind: 'ask'; client: string; host: string } | { kind: 'error' };
+/** Full origin (scheme, host, port) the AI app returns to, shown on the consent screen; '' when unsafe or unparsable. */
+export function redirectOrigin(uri: string): string {
+  return isSafeRedirect(uri) ? new URL(uri).origin : '';
+}
+
+export type ConsentState = { kind: 'redirect'; url: string } | { kind: 'ask'; client: string; origin: string } | { kind: 'error' };
 
 /** Asks Supabase about the request: consent needed (app name and host), already approved (redirect), or an error. */
 export async function loadConsent(api: OAuthApi, id: string): Promise<ConsentState> {
   try {
     const { data, error } = await api.getAuthorizationDetails(id);
     if (error || !data) return { kind: 'error' };
-    if ('redirect_url' in data) return { kind: 'redirect', url: data.redirect_url };
-    return { kind: 'ask', client: data.client?.name?.trim() ?? '', host: redirectHost(data.redirect_uri) };
+    if ('redirect_url' in data) return isSafeRedirect(data.redirect_url) ? { kind: 'redirect', url: data.redirect_url } : { kind: 'error' };
+    const origin = redirectOrigin(data.redirect_uri);
+    return origin ? { kind: 'ask', client: data.client?.name?.trim() ?? '', origin } : { kind: 'error' };
   } catch {
     return { kind: 'error' };
   }
 }
 
-/** Approves or denies; returns the URL to send the browser back to the AI app, or null on failure. */
+/** Approves or denies; returns the URL to send the browser back to the AI app, or null on failure or an unsafe URL. */
 export async function decideConsent(api: OAuthApi, id: string, approve: boolean): Promise<string | null> {
   try {
     const opts = { skipBrowserRedirect: true };
     const { data, error } = approve ? await api.approveAuthorization(id, opts) : await api.denyAuthorization(id, opts);
-    return !error && data?.redirect_url ? data.redirect_url : null;
+    return !error && data?.redirect_url && isSafeRedirect(data.redirect_url) ? data.redirect_url : null;
   } catch {
     return null;
   }

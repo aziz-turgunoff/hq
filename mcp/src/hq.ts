@@ -655,8 +655,11 @@ export async function moneySummary(ctx: HqContext, input: { currency?: Currency;
   };
 }
 
+/** The owner reads the full people record; everyone else reads people_basic (id, name, language) and gets only that. */
 export async function listPeople(ctx: HqContext) {
-  return (await allPeople(ctx)).map((p) => ({
+  const people = await allPeople(ctx);
+  if (!viewerIsOwner(ctx)) return people.map((p) => ({ id: p.id, name: p.name, language: p.language }));
+  return people.map((p) => ({
     id: p.id,
     name: p.name,
     telegram_username: p.telegram_username,

@@ -642,7 +642,9 @@ async function moneySummary(ctx, input = {}) {
   };
 }
 async function listPeople(ctx) {
-  return (await allPeople(ctx)).map((p) => ({
+  const people = await allPeople(ctx);
+  if (!viewerIsOwner(ctx)) return people.map((p) => ({ id: p.id, name: p.name, language: p.language }));
+  return people.map((p) => ({
     id: p.id,
     name: p.name,
     telegram_username: p.telegram_username,
@@ -879,7 +881,13 @@ var bearer = (req) => {
   const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "");
   return m ? m[1] : null;
 };
+function publicKeyFrom(env) {
+  const key = env("SUPABASE_PUBLISHABLE_KEY") || env("SUPABASE_ANON_KEY");
+  if (!key) throw new Error("mcp: no public key. Set SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) for the function.");
+  return key;
+}
 function createHostedHandler(cfg) {
+  if (!cfg.anonKey) throw new Error("mcp: no public key. Pass the publishable (or anon) key as anonKey.");
   const url = cfg.url.replace(/\/+$/, "");
   const resource = `${url}/functions/v1/mcp`;
   const metadataUrl = `${resource}/.well-known/oauth-protected-resource`;
@@ -892,6 +900,7 @@ function createHostedHandler(cfg) {
       const { data, error } = await verifier.auth.getClaims(token);
       const claims = data?.claims;
       if (error || !claims || claims.role !== "authenticated" || typeof claims.sub !== "string") return null;
+      if (typeof claims.client_id !== "string" || !claims.client_id) return null;
       return claims.sub;
     } catch {
       return null;
@@ -943,7 +952,6 @@ function createHostedHandler(cfg) {
       if (req.method !== "GET") return json({ error: "method_not_allowed" }, 405, { Allow: "GET" });
       return json({ resource, authorization_servers: [`${url}/auth/v1`] }, 200);
     }
-    if (!cfg.anonKey) return json(rpcError("not configured"), 500);
     const token = bearer(req);
     const userId = token ? await userOf(token) : null;
     if (!token || !userId) return json({ error: "unauthorized" }, 401, challenge);
@@ -976,5 +984,6 @@ function createHostedHandler(cfg) {
   };
 }
 export {
-  createHostedHandler
+  createHostedHandler,
+  publicKeyFrom
 };

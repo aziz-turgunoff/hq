@@ -1084,6 +1084,19 @@ describe('person viewer (hosted connector)', () => {
     expect(r.also[0].project).toBe('Uno');
   });
 
+  it('a friend gets only the people fields they can read: id, name, language', async () => {
+    const { ctx } = as(friendViewer, undefined, world());
+    const ppl = await listPeople(ctx);
+    expect(ppl.length).toBeGreaterThan(0);
+    for (const p of ppl) expect(Object.keys(p).sort()).toEqual(['id', 'language', 'name']);
+  });
+
+  it('the owner still gets the full people record', async () => {
+    const { ctx } = as({ kind: 'service-owner' }, undefined, world());
+    const ppl = await listPeople(ctx);
+    for (const p of ppl) expect(Object.keys(p).sort()).toEqual(['active', 'id', 'is_owner', 'language', 'name', 'telegram_username']);
+  });
+
   it('HOSTED_TOOL_NAMES is exactly the hosted list, all real tools, no brain search or deletes', () => {
     expect([...HOSTED_TOOL_NAMES].sort()).toEqual(
       [

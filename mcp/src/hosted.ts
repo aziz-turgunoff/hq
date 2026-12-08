@@ -43,8 +43,19 @@ const bearer = (req: Request) => {
   return m ? m[1] : null;
 };
 
+/**
+ * The project's public key from the function's environment: SUPABASE_PUBLISHABLE_KEY (new-style
+ * sb_publishable_ key) first, SUPABASE_ANON_KEY (legacy anon JWT) as the fallback. Throws when neither is set.
+ */
+export function publicKeyFrom(env: (name: string) => string | undefined): string {
+  const key = env('SUPABASE_PUBLISHABLE_KEY') || env('SUPABASE_ANON_KEY');
+  if (!key) throw new Error('mcp: no public key. Set SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) for the function.');
+  return key;
+}
+
 /** Builds the request handler. The verifying auth client lives as long as the isolate, so the JWKS stays cached. */
 export function createHostedHandler(cfg: HostedConfig): (req: Request) => Promise<Response> {
+  if (!cfg.anonKey) throw new Error('mcp: no public key. Pass the publishable (or anon) key as anonKey.');
   const url = cfg.url.replace(/\/+$/, '');
   const resource = `${url}/functions/v1/mcp`;
   const metadataUrl = `${resource}/.well-known/oauth-protected-resource`;
@@ -53,12 +64,15 @@ export function createHostedHandler(cfg: HostedConfig): (req: Request) => Promis
   const fetchOpt = cfg.fetch ? { fetch: cfg.fetch } : {};
   const verifier = createClient(url, cfg.anonKey, { ...opts, global: { ...fetchOpt } });
 
-  /** The verified user id of an authenticated user token, or null. */
+  /** The verified user id of an access token the OAuth server issued to a client, or null. */
   async function userOf(token: string): Promise<string | null> {
     try {
       const { data, error } = await verifier.auth.getClaims(token);
-      const claims = data?.claims as { sub?: unknown; role?: unknown } | undefined;
+      const claims = data?.claims as { sub?: unknown; role?: unknown; client_id?: unknown } | undefined;
       if (error || !claims || claims.role !== 'authenticated' || typeof claims.sub !== 'string') return null;
+      // Supabase's OAuth server puts the registered client's id in `client_id` (documented for RLS as
+      // auth.jwt() ->> 'client_id'). A plain web-app session has none, so it cannot be used here.
+      if (typeof claims.client_id !== 'string' || !claims.client_id) return null;
       return claims.sub;
     } catch {
       return null;
@@ -116,7 +130,6 @@ export function createHostedHandler(cfg: HostedConfig): (req: Request) => Promis
       if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
       return json({ resource, authorization_servers: [`${url}/auth/v1`] }, 200);
     }
-    if (!cfg.anonKey) return json(rpcError('not configured'), 500);
 
     const token = bearer(req);
     const userId = token ? await userOf(token) : null;
