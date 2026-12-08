@@ -4,6 +4,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createBrainSearch } from './brain';
+import { STALE_MESSAGE, staleGuard } from './fresh';
 import { TOOLS, configFromEnv, createHqClient, makeRateFetcher, type HqConfig, type HqContext } from './hq';
 
 let cfg: HqConfig;
@@ -24,6 +25,8 @@ const ctx: HqContext = {
   brainSearch: (q, n) => brain.search(q, n),
 };
 
+const isStale = staleGuard();
+
 const server = new McpServer({ name: 'hq', version: '0.1.0' });
 for (const t of TOOLS) {
   server.registerTool(
@@ -34,6 +37,7 @@ for (const t of TOOLS) {
       annotations: { readOnlyHint: t.readOnly, destructiveHint: !!t.destructive, openWorldHint: false },
     },
     async (args: Record<string, unknown>) => {
+      if (isStale()) return { isError: true, content: [{ type: 'text' as const, text: STALE_MESSAGE }] };
       try {
         const out = await t.run(ctx, args);
         return { content: [{ type: 'text' as const, text: typeof out === 'string' ? out : JSON.stringify(out, null, 2) }] };

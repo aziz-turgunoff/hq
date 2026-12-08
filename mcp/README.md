@@ -71,6 +71,21 @@ hq_upsert_task { id: "<task id>", do_on: null, repeat_rule: null }
 hq_move_task   { id: "<task id>", status: "doing", do_on: "2026-12-12" }
 ```
 
+## Staying current
+
+Claude and Aziz SI start the connector through `mcp/run.mjs`, never `dist/index.js` directly. The
+launcher compares `dist/index.js` with the code it is bundled from (`mcp/src`, `shared`, `web/src/lib`)
+and runs `npm run build -w mcp` first when any of it is newer, so a merge can never leave a freshly
+started connector on old code. A failed build is reported on stderr and the existing build starts.
+
+A connector that is already running keeps the code it loaded. If `dist/index.js` is rebuilt while it
+runs, every later tool call returns "The HQ connector was updated on disk after this session started.
+Restart this session (or Aziz SI)…" and changes nothing, instead of writing with old code against a new
+schema. Restarting the session (or Aziz SI's listener) loads the new build.
+
+Configure it as `node C:/Users/azizbek/Desktop/claude/hq/repo/mcp/run.mjs` in `~/.claude.json` (`hq`)
+and in `dean-ai/app/.mcp.json` (`hq`).
+
 ## Environment
 
 | Variable | Value |
