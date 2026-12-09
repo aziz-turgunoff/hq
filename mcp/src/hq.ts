@@ -38,6 +38,7 @@ import { waitingWho } from '../../web/src/lib/today';
 import { canSetDoOn, dueState } from '../../web/src/lib/tasks';
 import { effectiveDay, planBoard, type BoardItem } from '../../web/src/lib/plan';
 import { formatRepeat, parseRepeat } from '../../web/src/lib/repeat';
+import type { EvidenceVerifier } from './intake';
 
 export const ACTORS = ['claude', 'aziz-si'] as const;
 export type Actor = (typeof ACTORS)[number];
@@ -88,6 +89,13 @@ export interface HqContext {
   rate: (date: string) => Promise<number | null>;
   /** Second Brain search; absent in tests that do not need it. */
   brainSearch?: (query: string, limit: number) => Promise<string>;
+  /**
+   * Local connector only (intake.ts): checks one piece of evidence against its real source. Absent =
+   * every item is filed "unverified". A type-only import, so the hosted bundle never sees intake.ts.
+   */
+  verify?: EvidenceVerifier;
+  /** Local connector only: who runs it (HQ_ACTOR), recorded on intake runs. */
+  actor?: Actor;
 }
 
 /**
@@ -119,7 +127,7 @@ type PgError = { message: string; code?: string } | null;
 
 export const NOT_AVAILABLE = 'not available to you';
 
-function fail(error: PgError, what: string, code?: string): never {
+export function fail(error: PgError, what: string, code?: string): never {
   // 42501: RLS or tasks_guard refused the caller. Never pass the raw database wording on.
   if (error?.code === '42501') throw new HqError(`${what}: ${NOT_AVAILABLE}`, 'forbidden');
   throw new HqError(error ? `${what}: ${error.message}` : what, error?.code ?? code);

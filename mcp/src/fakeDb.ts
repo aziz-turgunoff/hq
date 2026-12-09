@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-// Shared fake Supabase client for the connector tests (moved out of tools.test.ts unchanged).
+// Shared fake Supabase client for the connector tests (moved out of tools.test.ts). Filters:
+// eq, neq, is, gte, lt, in; then order, limit, range, maybeSingle.
 
 export type Row = Record<string, unknown>;
 export interface Call {
@@ -84,8 +85,10 @@ export function fakeDb(tables: Record<string, Row[]>, deny?: Deny) {
         eq: (c: string, v: unknown) => ((eqs[c] = v), filters.push((r) => r[c] === v), b),
         neq: (c: string, v: unknown) => (filters.push((r) => r[c] !== v), b),
         is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), b),
-        gte: (c: string, v: string) => (filters.push((r) => String(r[c]) >= v), b),
-        lt: (c: string, v: string) => (filters.push((r) => String(r[c]) < v), b),
+        // a NULL never satisfies a comparison, as in Postgres (the intake tests filter on nullable timestamps)
+        gte: (c: string, v: string) => (filters.push((r) => r[c] != null && String(r[c]) >= v), b),
+        lt: (c: string, v: string) => (filters.push((r) => r[c] != null && String(r[c]) < v), b),
+        in: (c: string, vs: unknown[]) => (filters.push((r) => vs.includes(r[c])), b),
         order: (col: string, o?: { ascending?: boolean }) => ((order = { col, asc: o?.ascending ?? true }), b),
         limit: (n: number) => ((max = n), b),
         range: (a: number, z: number) => ((from = a), (max = z - a + 1), b),
