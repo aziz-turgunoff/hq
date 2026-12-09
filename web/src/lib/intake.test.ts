@@ -6,11 +6,13 @@ import type { IntakeProposal, IntakeRun } from '../../../shared/intake';
 type Call = { table: string; ops: [string, unknown[]][] };
 const calls: Call[] = [];
 const replies: Record<string, { data?: unknown; error?: unknown; count?: number | null }[]> = {};
+// A reply computed from the finished call (its filters), for tests that must not rely on call order.
+let replyBy: ((call: Call) => { data?: unknown; error?: unknown; count?: number | null }) | null = null;
 
 function chain(table: string, initial: [string, unknown[]][] = []) {
   const call: Call = { table, ops: [...initial] };
   calls.push(call);
-  const reply = () => replies[table]?.shift() ?? { data: [], error: null };
+  const reply = () => (replyBy ? replyBy(call) : (replies[table]?.shift() ?? { data: [], error: null }));
   const q: Record<string, unknown> = {};
   for (const op of ['select', 'update', 'eq', 'in', 'gte', 'order', 'limit', 'maybeSingle']) {
     q[op] = (...args: unknown[]) => {
@@ -43,6 +45,7 @@ const { DataError } = await import('./data');
 
 beforeEach(() => {
   calls.length = 0;
+  replyBy = null;
   for (const k of Object.keys(replies)) delete replies[k];
 });
 
@@ -212,17 +215,24 @@ describe('lastRun and decisionStats', () => {
     expect(await lastRun()).toBeNull();
   });
 
-  it('decisionStats counts accepted and dismissed since a time', async () => {
-    replies.intake_proposals = [
-      { count: 18, error: null },
-      { count: 6, error: null },
-    ];
-    const out = await decisionStats('2026-11-09T00:00:00Z');
+  it('decisionStats counts accepted and dismissed since a time, each reply tied to its status filter', async () => {
+    const since = '2026-11-09T00:00:00Z';
+    const byStatus: Record<string, number> = { accepted: 18, dismissed: 6 };
+    replyBy = (call) => {
+      const status = call.ops.find(([op, a]) => op === 'eq' && a[0] === 'status')?.[1][1] as string;
+      return { count: byStatus[status] ?? -1, error: null };
+    };
+    const out = await decisionStats(since);
     expect(out).toEqual({ accepted: 18, dismissed: 6 });
     expect(calls).toHaveLength(2);
-    const filters = calls.map((c) => c.ops.filter(([op]) => op === 'eq' || op === 'gte').map(([, a]) => a));
-    expect(filters).toContainEqual([['status', 'accepted'], ['decided_at', '2026-11-09T00:00:00Z']]);
-    expect(filters).toContainEqual([['status', 'dismissed'], ['decided_at', '2026-11-09T00:00:00Z']]);
+    for (const c of calls) {
+      expect(c.table).toBe('intake_proposals');
+      expect(c.ops[0]).toEqual(['select', ['id', { count: 'exact', head: true }]]);
+      expect(c.ops.find(([op]) => op === 'gte')?.[1]).toEqual(['decided_at', since]);
+    }
+    const statuses = calls.map((c) => c.ops.find(([op]) => op === 'eq')?.[1]);
+    expect(statuses).toContainEqual(['status', 'accepted']);
+    expect(statuses).toContainEqual(['status', 'dismissed']);
   });
 
   it('decisionStats treats a null count as 0', async () => {
@@ -296,6 +306,36 @@ describe('audienceOf', () => {
     expect(out).toEqual({ kind: 'people', names: ['Islombek', 'Azizbek', 'Bobur'] });
   });
 
+  it('uppercase project_id still lists the project members, cofounder first', () => {
+    const out = audienceOf(card({ payload: { title: 'T', project_id: 'P1' } }), projects, members, people);
+    expect(out).toEqual({ kind: 'people', names: ['Islombek', 'Bobur'] });
+  });
+
+  it('uppercase member, assignee and people ids match case-insensitively; no duplicates; owner excluded', () => {
+    const upMembers = [
+      { project_id: 'P1', person_id: 'BOB', role: 'member' as const },
+      { project_id: 'p1', person_id: 'ISL', role: 'cofounder' as const },
+      { project_id: 'p1', person_id: 'Me', role: 'cofounder' as const },
+    ];
+    const upPeople = [
+      { id: 'ME', name: 'Azizbek', is_owner: true },
+      { id: 'Isl', name: 'Islombek' },
+      { id: 'bob', name: 'Bobur' },
+    ];
+    // assignee in another case than the member row: listed once
+    expect(audienceOf(card({ payload: { title: 'T', project_id: 'p1', assignee_id: 'bob' } }), projects, upMembers, upPeople)).toEqual({
+      kind: 'people',
+      names: ['Islombek', 'Bobur'],
+    });
+    // uppercase owner assignee is excluded on the lowercased match
+    expect(audienceOf(card({ payload: { title: 'T', assignee_id: 'ME' } }), projects, upMembers, upPeople)).toEqual({ kind: 'only_you' });
+    // uppercase assignee next to a lowercase member row is not listed twice
+    expect(audienceOf(card({ payload: { title: 'T', project_id: 'p1', assignee_id: 'BOB' } }), projects, members, people)).toEqual({
+      kind: 'people',
+      names: ['Islombek', 'Bobur'],
+    });
+  });
+
   describe('mark_done and set_status take project and assignee from the target task', () => {
     const tasks = [
       { id: 't1', project_id: 'p1', assignee_id: 'zed' },
@@ -311,6 +351,14 @@ describe('audienceOf', () => {
     it('matches the task id case-insensitively and works for set_status', () => {
       const c = card({ kind: 'set_status', payload: { task_id: 'T3', status: 'doing' } });
       expect(audienceOf(c, projects, members, people, tasks)).toEqual({ kind: 'people', names: ['Bobur'] });
+    });
+
+    it('an uppercase target task_id resolves against tasks', () => {
+      const c = card({ kind: 'mark_done', payload: { task_id: 'T1' } });
+      expect(audienceOf(c, projects, members, people, tasks)).toEqual({ kind: 'people', names: ['Islombek', 'Bobur', 'Zafar'] });
+      const upTasks = [{ id: 'T2', project_id: 'P1', assignee_id: null }];
+      const c2 = card({ kind: 'set_status', payload: { task_id: 't2', status: 'todo' } });
+      expect(audienceOf(c2, projects, members, people, upTasks)).toEqual({ kind: 'people', names: ['Islombek', 'Bobur'] });
     });
 
     it('a personal unassigned task is only_you', () => {
@@ -376,5 +424,19 @@ describe('overridesFromTask', () => {
     const out = overridesFromTask({ title: 'T', assignee_id: null, waiting_flag: false } as never);
     expect(out).toEqual({ title: 'T', assignee_id: null, waiting_flag: false });
     expect('notes' in out).toBe(false);
+  });
+
+  it("coerces '' to null for notes, due_date, project_id and assignee_id; the assignee key stays explicit", () => {
+    const out = overridesFromTask({
+      title: 'T',
+      notes: '',
+      project_id: '',
+      area: 'other',
+      due_date: '',
+      assignee_id: '',
+      waiting_flag: true,
+    });
+    expect(out).toEqual({ title: 'T', notes: null, project_id: null, area: 'other', due_date: null, assignee_id: null, waiting_flag: true });
+    expect('assignee_id' in out).toBe(true);
   });
 });

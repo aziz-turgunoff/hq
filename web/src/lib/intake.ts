@@ -22,6 +22,8 @@ import { STALE_RUN_HOURS, type DismissReason, type IntakeProposal, type IntakeRu
 import { DataError } from './data';
 import { supabase } from './supabase';
 
+const lc = (v: string): string => v.toLowerCase();
+
 const ACCEPT_ERRORS = ['already_decided', 'not_found', 'already_done', 'changed_since', 'bad_override'] as const;
 
 function fail(error: { message?: string; code?: string } | null, what: string, code?: string): never {
@@ -129,6 +131,11 @@ export type Audience = { kind: 'only_you' } | { kind: 'people'; names: string[] 
  * The owner never counts as "someone else": a person with is_owner is left out when `people` carries
  * the flag (without it the owner is listed, which is the safe side). An id with no row in `people`
  * is shown by its id.
+ * Ids (project, person, task) are compared case-insensitively.
+ * It takes ONE card: after Edit the screen must pass a merged card `{...card, payload: {...payload, ...overrides}}`.
+ * An `assignee_id` key (even null) in overrides means "assignee decided" in SQL, so the Edit sheet must
+ * initialise the assignee to the owner when the payload has none.
+ * `names` may contain a raw id for an unknown person: the screen must mask or localise it.
  */
 export function audienceOf(
   card: IntakeProposal,
@@ -147,25 +154,28 @@ export function audienceOf(
     projectId = typeof p.project_id === 'string' ? p.project_id : null;
     assigneeId = typeof p.assignee_id === 'string' ? p.assignee_id : null;
   } else {
-    const target = typeof p.task_id === 'string' ? p.task_id.toLowerCase() : null;
-    const task = target ? tasks.find((t) => t.id.toLowerCase() === target) : undefined;
+    const target = typeof p.task_id === 'string' ? lc(p.task_id) : null;
+    const task = target ? tasks.find((t) => lc(t.id) === target) : undefined;
     if (!task) return { kind: 'unknown' };
     projectId = task.project_id;
     assigneeId = task.assignee_id;
   }
 
+  // Ids compare case-insensitively: validatePayload accepts uppercase uuids and Postgres casts them
+  // at Accept time, so an uppercase project_id must still find its members.
   const ids: string[] = [];
   const add = (personId: string) => {
-    if (!ids.includes(personId)) ids.push(personId);
+    const k = lc(personId);
+    if (!ids.includes(k)) ids.push(k);
   };
   if (projectId) {
-    const inProject = members.filter((m) => m.project_id === projectId);
+    const inProject = members.filter((m) => lc(m.project_id) === lc(projectId));
     for (const m of inProject.filter((x) => x.role === 'cofounder')) add(m.person_id);
     for (const m of inProject.filter((x) => x.role !== 'cofounder')) add(m.person_id);
   }
   if (assigneeId) add(assigneeId);
 
-  const byId = new Map(people.map((x) => [x.id, x]));
+  const byId = new Map(people.map((x) => [lc(x.id), x]));
   const names = ids.filter((id) => !byId.get(id)?.is_owner).map((id) => byId.get(id)?.name ?? id);
   return names.length === 0 ? { kind: 'only_you' } : { kind: 'people', names };
 }
@@ -191,6 +201,9 @@ const OVERRIDE_KEYS = ['title', 'notes', 'project_id', 'area', 'due_date', 'assi
  * An explicit null (no assignee) and false (not waiting) are kept: Accept reads a present
  * assignee_id key, even null, as "assignee decided".
  */
+// '' (a cleared text or select field) is sent as null; the assignee_id key itself is always present.
+const NULLABLE_EMPTY = new Set<string>(['notes', 'project_id', 'due_date', 'assignee_id']);
+
 export function overridesFromTask(values: {
   title: string;
   notes: string | null;
@@ -203,7 +216,8 @@ export function overridesFromTask(values: {
   const out: Record<string, unknown> = {};
   for (const key of OVERRIDE_KEYS) {
     const v = (values as Record<string, unknown>)[key];
-    if (v !== undefined) out[key] = v;
+    if (v === undefined) continue;
+    out[key] = v === '' && NULLABLE_EMPTY.has(key) ? null : v;
   }
   return out;
 }
