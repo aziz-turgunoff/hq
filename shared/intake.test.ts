@@ -287,7 +287,7 @@ describe('isOutOfScope', () => {
 
   it('the scope rules are exported constants, over-inclusive on purpose', () => {
     expect(HOME_ALLIANCE_CLIENT_IDS).toContain('cli_home_alliance');
-    expect(HOME_ALLIANCE_URI_FRAGMENTS).toEqual(expect.arrayContaining(['ha-ppl-ecosystem', '-desktop-claude-tasks-', 'desktop/claude/tasks']));
+    expect(HOME_ALLIANCE_URI_FRAGMENTS).toEqual(expect.arrayContaining(['ha-ppl-ecosystem', '-desktop-claude-tasks', 'desktop/claude/tasks', 'ha-licence-audit']));
     expect([...HOME_ALLIANCE_SOURCE_TYPES].sort()).toEqual(['slack_file', 'slack_message']);
   });
 
@@ -313,6 +313,21 @@ describe('isOutOfScope', () => {
       expect(isOutOfScope({ source_uri: `C:\\Users\\azizbek\\Desktop\\claude\\tasks\\${name}\\notes.md` }), name).toBe(true);
       expect(isOutOfScope({ source_uri: `c:/users/azizbek/desktop/claude/tasks/${name}/notes.md` }), name).toBe(true);
     }
+  });
+
+  it('sessions at the tasks root folder itself, its subagents, plain paths and ha-licence-audit are out of scope', () => {
+    const base = 'file://C:/Users/azizbek/.claude/projects/';
+    expect(isOutOfScope({ source_uri: `${base}C--Users-azizbek-Desktop-claude-tasks/abc.jsonl` })).toBe(true);
+    expect(isOutOfScope({ source_uri: `${base}C--Users-azizbek-Desktop-claude-tasks-hector-ghl-1/abc.jsonl` })).toBe(true);
+    expect(isOutOfScope({ source_uri: `${base}C--Users-azizbek-Desktop-claude-tasks/abc/subagents/agent-1.jsonl` })).toBe(true);
+    expect(isOutOfScope({ source_uri: String.raw`C:\Users\azizbek\Desktop\claude\tasks\x` })).toBe(true);
+    expect(isOutOfScope({ source_uri: `${base}C--Users-azizbek-Desktop-claude-ha-licence-audit/abc.jsonl` })).toBe(true);
+  });
+
+  it('personal project sessions stay in scope', () => {
+    const base = 'file://C:/Users/azizbek/.claude/projects/';
+    expect(isOutOfScope({ source_uri: `${base}C--Users-azizbek-Desktop-claude-2nd-brain/abc.jsonl` })).toBe(false);
+    expect(isOutOfScope({ source_uri: `${base}C--Users-azizbek-Desktop-claude-hq-repo/abc.jsonl` })).toBe(false);
   });
 
   it('Slack material is out of scope, other source types and personal sessions are not', () => {

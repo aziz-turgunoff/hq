@@ -16,7 +16,7 @@ Nothing reaches HQ's tasks or projects until he taps Accept in the app.
   are disabled in this run. HQ's tasks and projects change only when Azizbek accepts a card.
 - Home Alliance is out of scope: skip anything tagged `cli_home_alliance`, any session or file under
   `ha-ppl-ecosystem`, any session or file of the hub's task folder (`Desktop/claude/tasks/...`; in the brain its
-  source path contains `-Desktop-claude-tasks-`), and anything that is Home Alliance work, and never put it in a
+  source path contains `-Desktop-claude-tasks`, with or without a task suffix; also `ha-licence-audit`), and anything that is Home Alliance work, and never put it in a
   summary or snippet. Slack is never read: the brain's Slack is the Home Alliance work workspace, so do not
   search it and do not cite it. When you cannot tell whether something is Home Alliance work, leave it out: a
   missed finding costs little, a leak costs a lot. The server rejects such evidence too, but do not rely on that.

@@ -83,7 +83,7 @@ Read these files in `dean-ai/app` first (read-only, do not edit anything else):
   days are `suppressed`.
 - Home Alliance material is excluded where the server can see it, and the procedure forbids it as well. What is
   checked: brain documents by client (`cli_home_alliance`, also through their project), by source path
-  (`ha-ppl-ecosystem`, the hub task sessions under `Desktop/claude/tasks`) and by source type (all Slack), plus a
+  (`ha-ppl-ecosystem`, `ha-licence-audit`, the hub task sessions at and under `Desktop/claude/tasks`) and by source type (all Slack), plus a
   search filtered to Home Alliance for the cited snippet; GitHub PRs only in the `repos.json` allowlist. The list
   is deliberately over-inclusive. A brain document whose scope cannot be checked is rejected. What is not
   covered: a Home Alliance tag on a different chunk of the same document than the cited one, which the brain's

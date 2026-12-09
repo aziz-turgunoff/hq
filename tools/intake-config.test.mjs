@@ -103,7 +103,7 @@ describe('intake/check.md', () => {
     const hint = md.slice(md.indexOf('source_types'), md.indexOf('source_types') + 400);
     expect(hint).not.toMatch(/slack/i);
     expect(md).toContain('Desktop/claude/tasks');
-    expect(md).toContain('-Desktop-claude-tasks-');
+    expect(md).toContain('-Desktop-claude-tasks');
     expect(md).toContain('cli_home_alliance');
     expect(md).toContain('ha-ppl-ecosystem');
   });

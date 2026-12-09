@@ -46,7 +46,7 @@ owner. They are driven by the daily Inbox check in `intake/` (see `intake/README
 - Evidence is verified in code, for the two ref shapes it can read. `brain:<doc_id>`: the snippet must appear
   in the document; the document's header (client, project, source type, source path), the chunk found by
   searching for the snippet, and one more search filtered to Home Alliance are all checked, and Home Alliance
-  material is excluded (its client, the `ha-ppl-ecosystem` and `Desktop/claude/tasks` session paths, Slack).
+  material is excluded (its client, the `ha-ppl-ecosystem`, `ha-licence-audit` and `Desktop/claude/tasks` session paths, Slack).
   GitHub PR (`owner/repo#12` or a PR URL): the repo must be on the `intake/repos.json` allowlist (another repo
   is out of scope) and the PR's state must match its `claim`. Any other ref shape is rejected. A brain check
   that cannot be completed rejects the finding (nothing is filed); a GitHub outage leaves the item unverified.

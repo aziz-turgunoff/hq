@@ -324,10 +324,10 @@ export const HOME_ALLIANCE_CLIENT_IDS = ['cli_home_alliance'] as const;
 
 /**
  * Pieces of a source uri that mean Home Alliance work: the hub folder, and the hub's task sessions (the
- * folder Desktop\claude\tasks\*: a claude_code source_uri names it as `...C--Users-<name>-Desktop-claude-tasks-<task>/...jsonl`,
+ * folder Desktop/claude/tasks and everything under it, the root folder included: a claude_code source_uri names it as `...C--Users-<name>-Desktop-claude-tasks[-<task>]/...jsonl`,
  * a plain path as `...\Desktop\claude\tasks\<task>`).
  */
-export const HOME_ALLIANCE_URI_FRAGMENTS = ['ha-ppl-ecosystem', '-desktop-claude-tasks-', 'desktop/claude/tasks'] as const;
+export const HOME_ALLIANCE_URI_FRAGMENTS = ['ha-ppl-ecosystem', '-desktop-claude-tasks', 'desktop/claude/tasks', 'ha-licence-audit'] as const;
 
 /** The brain's Slack is the Home Alliance work workspace: nothing from Slack is read. */
 export const HOME_ALLIANCE_SOURCE_TYPES = ['slack_message', 'slack_file'] as const;
