@@ -75,7 +75,7 @@ An example call (one per repo):
 { "repo": "aziz-turgunoff/hq", "since": "2026-12-08T04:00:00.000Z" }
 ```
 
-Call it once for EVERY repo in the list below (all of them, one call each, even when the window is short and even when
+Call it once for each repo in the list below, every one of them (all repos, one call each, even when the window is short and even when
 you expect nothing: an empty answer is a result), with `since` set to `window_from`, before you file any card whose
 evidence is a pull request. Copy each repo name character for character from the list: a name that is not on it is
 refused (for example the owner is `islombeck-g`, with `ck`). A repo that is not on the allowlist is refused. The allowlist is `intake/repos.json`;
