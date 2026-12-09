@@ -301,12 +301,24 @@ const entityAnswer = (id: string, client: string | null, parent: string | null =
 });
 const textAnswer = (t: string) => ({ content: [{ type: 'text', text: t }] });
 
+/** What the brain with the doc_ids filter (apps/mcp-server/src/server.ts, tool search) answers: hits plus the filters it really applied. */
+const docSearchAnswer = (a: Record<string, unknown>, hits: ReturnType<typeof hit>[] = [], applied: Record<string, unknown> = {}) => ({
+  content: [{ type: 'text', text: hits.length ? '1. hit' : 'No results.' }],
+  structuredContent: {
+    results: hits,
+    unresolved: [],
+    applied_filters: { doc_ids: a.doc_ids, clients: ['cli_home_alliance'], projects: [], people: [], source_types: [], tags: [], ...applied },
+  },
+});
+
 interface FakeBrain {
   doc?: (a: Record<string, unknown>) => string;
   /** the chunk-scope search (no `clients` argument) */
   search?: (a: Record<string, unknown>) => unknown;
   /** the Home-Alliance-filtered search (`clients` given): by default no hit at all, as the real brain answers for a clean document */
   haSearch?: (a: Record<string, unknown>) => unknown;
+  /** the one-document Home Alliance search (`clients` and `doc_ids` given): by default the new brain's answer for a document with no Home Alliance chunk */
+  docSearch?: (a: Record<string, unknown>) => unknown;
   entity?: (ref: string) => unknown;
 }
 /** A brain child that answers by tool name and records every call. */
@@ -316,6 +328,7 @@ function fakeBrain(f: FakeBrain = {}) {
     callTool: async (r) => {
       calls.push(r);
       if (r.name === 'get_document') return textAnswer((f.doc ?? (() => page({ body: 'hello\n' })))(r.arguments));
+      if (r.name === 'search' && r.arguments.doc_ids !== undefined) return (f.docSearch ?? ((a) => docSearchAnswer(a)))(r.arguments);
       if (r.name === 'search' && r.arguments.clients !== undefined) return (f.haSearch ?? (() => searchAnswer()))(r.arguments);
       if (r.name === 'search') return (f.search ?? (() => searchAnswer(hit('doc_1'))))(r.arguments);
       if (r.name === 'get_entity') return (f.entity ?? ((ref) => entityAnswer(ref, null)))(String(r.arguments.ref));
@@ -512,19 +525,22 @@ describe('brain getDocument: Home Alliance material the header does not name', (
     const f = fakeBrain({ doc: () => page({ body: 'x\n' }) });
     await f.brain.getDocument('doc_1', ` ${'q'.repeat(600)} `);
     const calls = f.calls.filter((c) => c.name === 'search');
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(calls[0]!.arguments.clients).toBeUndefined(); // the chunk-scope search comes first
     const ha = calls[1]!.arguments;
     expect(ha).toMatchObject({ limit: 30 });
+    expect(ha.doc_ids).toBeUndefined();
     expect(ha.query).toBe('q'.repeat(500));
     expect(ha.clients).toEqual(expect.arrayContaining(['Home Alliance', 'cli_home_alliance']));
-    expect(f.names()).toEqual(['get_document', 'search', 'search']);
+    expect(f.names()).toEqual(['get_document', 'search', 'search', 'search']); // the last one is the one-document check
   });
 
   it('uses the title when there is no snippet', async () => {
     const f = fakeBrain({ doc: () => page({ title: 'My title', body: 'x\n' }) });
     await f.brain.getDocument('doc_1');
-    expect(f.calls.filter((c) => c.name === 'search')[1]!.arguments).toMatchObject({ query: 'My title' });
+    const searches = f.calls.filter((c) => c.name === 'search');
+    expect(searches[1]!.arguments).toMatchObject({ query: 'My title' });
+    expect(searches[2]!.arguments).toMatchObject({ query: 'My title' });
   });
 
   it('a document that comes back in the Home-Alliance-filtered search is excluded, however its header reads', async () => {
@@ -535,6 +551,12 @@ describe('brain getDocument: Home Alliance material the header does not name', (
     const d = await brain.getDocument('doc_1', quoted.snippet);
     expect(d?.meta.client_ids).toContain('cli_home_alliance');
     expect(await verifyWith(brain)(quoted)).toBe('excluded');
+  });
+
+  it('...and then the one-document check is not run (nothing it could change)', async () => {
+    const f = fakeBrain({ doc: () => page({ body: 'x\n' }), haSearch: () => searchAnswer(hit('doc_1', { client_ids: ['cli_home_alliance'] })) });
+    await f.brain.getDocument('doc_1', 'x');
+    expect(f.calls.filter((c) => c.name === 'search').map((c) => c.arguments.doc_ids)).toEqual([undefined, undefined]);
   });
 
   it('other documents in the filtered search do not exclude this one', async () => {
@@ -569,5 +591,116 @@ describe('brain getDocument: Home Alliance material the header does not name', (
     // and through the verifier the throw reaches the caller (which turns it into a rejection)
     const broken = fakeBrain({ haSearch: () => textAnswer('No entity matched') });
     await expect(verifyWith(broken.brain)(quoted)).rejects.toThrow(/no structured answer/);
+  });
+});
+
+describe('brain getDocument: any chunk of the document may carry the Home Alliance tag', () => {
+  const verifyWith = (brain: ReturnType<typeof createBrainSearch>) =>
+    createVerifier({ brainGet: (id, hint) => brain.getDocument(id, hint), github: createGithub({ repos: [], run: async () => '{}' }) });
+  const quoted = brainEv({ ref: 'brain:doc_1', snippet: 'Please raise the editor file limit' });
+  const cleanDoc = () => page({ body: 'Please raise the editor file limit\n' });
+  /** an older brain: it answers a search with the unknown doc_ids argument dropped, and says nothing about applied filters */
+  const oldBrainAnswer = () => ({ content: [{ type: 'text', text: 'No results.' }], structuredContent: { results: [], unresolved: [] } });
+
+  it('asks the brain about THIS document only: Home Alliance client, doc_ids [id], one result, the cited words', async () => {
+    const f = fakeBrain({ doc: cleanDoc });
+    await f.brain.getDocument('doc_1', ` ${'q'.repeat(600)} `);
+    const docCalls = f.calls.filter((c) => c.name === 'search' && c.arguments.doc_ids !== undefined);
+    expect(docCalls).toHaveLength(1);
+    const a = docCalls[0]!.arguments;
+    expect(a.doc_ids).toEqual(['doc_1']);
+    expect(a.limit).toBe(1);
+    expect(a.query).toBe('q'.repeat(500));
+    expect(a.clients).toEqual(expect.arrayContaining(['Home Alliance', 'cli_home_alliance']));
+    expect(a.mode).toBe('dense'); // every chunk of the filtered set is a candidate; no keyword overlap needed
+  });
+
+  it('a Home Alliance chunk the snippet search never sees (it is not the cited chunk) excludes the document', async () => {
+    const { brain } = fakeBrain({
+      doc: cleanDoc,
+      // the chunk-scope search and the top-30 Home Alliance search only reach the cited chunk, which is clean
+      search: () => searchAnswer(hit('doc_1', { chunk_index: 2, client_ids: ['cli_kadr'] })),
+      haSearch: () => searchAnswer(hit('doc_other', { client_ids: ['cli_home_alliance'] })),
+      docSearch: (a) => docSearchAnswer(a, [hit('doc_1', { chunk_index: 17, client_ids: ['cli_home_alliance'] })]),
+    });
+    const d = await brain.getDocument('doc_1', quoted.snippet);
+    expect(d?.meta.client_ids).toContain('cli_home_alliance');
+    expect(await verifyWith(brain)(quoted)).toBe('excluded');
+  });
+
+  it('no Home Alliance chunk of the document: the document stays in scope (verified)', async () => {
+    const { brain } = fakeBrain({ doc: cleanDoc });
+    expect(await verifyWith(brain)(quoted)).toBe('verified');
+  });
+
+  it('is not run when the header already says Home Alliance', async () => {
+    const f = fakeBrain({ doc: () => page({ belongs: 'cli_home_alliance', body: 'x\n' }) });
+    await f.brain.getDocument('doc_1');
+    expect(f.calls.some((c) => c.arguments.doc_ids !== undefined)).toBe(false);
+  });
+
+  it('fails closed on an error, a text-only answer, an unknown shape or a client name that does not resolve', async () => {
+    const errors = createBrainSearch(async () => ({
+      callTool: async (r) =>
+        r.name === 'search' && r.arguments.doc_ids !== undefined
+          ? { isError: true, content: [{ type: 'text', text: 'qdrant down' }] }
+          : r.name === 'search'
+            ? searchAnswer(...(r.arguments.clients === undefined ? [hit('doc_1')] : [])) // the chunk-scope search finds the document, the top-30 Home Alliance search nothing
+            : textAnswer(cleanDoc()),
+      close: async () => {},
+    }));
+    await expect(errors.getDocument('doc_1')).rejects.toThrow(/search failed/);
+    await expect(fakeBrain({ docSearch: () => textAnswer('No results.') }).brain.getDocument('doc_1')).rejects.toThrow(/no structured answer/);
+    await expect(fakeBrain({ docSearch: () => ({ structuredContent: { results: 'nope', unresolved: [] } }) }).brain.getDocument('doc_1')).rejects.toThrow(/unexpected shape/);
+    await expect(fakeBrain({ docSearch: () => ({ structuredContent: { results: [], unresolved: 'x' } }) }).brain.getDocument('doc_1')).rejects.toThrow(/unexpected shape/);
+    await expect(
+      fakeBrain({ docSearch: (a) => ({ ...docSearchAnswer(a), structuredContent: { ...docSearchAnswer(a).structuredContent, unresolved: ['Home Alliance'] } }) }).brain.getDocument('doc_1'),
+    ).rejects.toThrow(/did not resolve/);
+    const broken = fakeBrain({ docSearch: () => textAnswer('No entity matched') });
+    await expect(verifyWith(broken.brain)(quoted)).rejects.toThrow(/no structured answer/);
+  });
+
+  describe('an answer that does not prove the doc_ids filter was applied throws (a brain without the filter ignores it and searches everything)', () => {
+    const OLD = /doc_ids filter/;
+
+    it('an older brain: a well-formed answer with no applied_filters at all', async () => {
+      const old = fakeBrain({ docSearch: oldBrainAnswer });
+      const err = await old.brain.getDocument('doc_1').catch((e: Error) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(OLD);
+      // the reason that reaches the caller says what to do, and carries no data
+      expect((err as Error & { safeReason?: string }).safeReason).toMatch(/deploy/i);
+    });
+
+    it('an older brain that returned hits of other documents (it searched everything)', async () => {
+      const old = fakeBrain({ docSearch: () => ({ content: [{ type: 'text', text: 'r' }], structuredContent: { results: [hit('doc_other', { client_ids: ['cli_home_alliance'] })], unresolved: [] } }) });
+      await expect(old.brain.getDocument('doc_1')).rejects.toThrow(OLD);
+    });
+
+    it('applied_filters without doc_ids, or with other ids, or with extra ids', async () => {
+      for (const applied of [{ doc_ids: undefined }, { doc_ids: [] }, { doc_ids: ['doc_2'] }, { doc_ids: ['doc_1', 'doc_2'] }, { doc_ids: 'doc_1' }, { doc_ids: [1] }]) {
+        const b = fakeBrain({ docSearch: (a) => docSearchAnswer(a, [], applied) });
+        await expect(b.brain.getDocument('doc_1'), JSON.stringify(applied)).rejects.toThrow(OLD);
+      }
+      const notAnObject = fakeBrain({ docSearch: () => ({ content: [{ type: 'text', text: 'r' }], structuredContent: { results: [], unresolved: [], applied_filters: 'doc_1' } }) });
+      await expect(notAnObject.brain.getDocument('doc_1')).rejects.toThrow(OLD);
+    });
+
+    it('the Home Alliance client is not among the applied clients (the filter was not what we asked for)', async () => {
+      for (const clients of [[], ['cli_kadr'], undefined]) {
+        const b = fakeBrain({ docSearch: (a) => docSearchAnswer(a, [], { clients }) });
+        await expect(b.brain.getDocument('doc_1'), JSON.stringify(clients)).rejects.toThrow(/Home Alliance client/);
+      }
+    });
+
+    it('a hit of another document means the filter was not honoured, even when applied_filters claims it', async () => {
+      const b = fakeBrain({ docSearch: (a) => docSearchAnswer(a, [hit('doc_other', { client_ids: ['cli_home_alliance'] })]) });
+      await expect(b.brain.getDocument('doc_1')).rejects.toThrow(OLD);
+    });
+
+    it('through the verifier the throw reaches the caller, which rejects the finding (nothing is ever verified on an old brain)', async () => {
+      const old = fakeBrain({ doc: cleanDoc, docSearch: oldBrainAnswer });
+      await expect(verifyWith(old.brain)(quoted)).rejects.toThrow(OLD);
+    });
   });
 });

@@ -39,6 +39,18 @@ const defaultConnect: BrainConnect = async () => {
 
 class ToolFailed extends Error {}
 
+/**
+ * The brain answered, but not in a way that proves its doc_ids filter was applied (an older brain ignores the
+ * argument and searches everything). `safeReason` is fixed text with no brain data in it: the caller may show it to the
+ * model that called hq_propose, so the rejection says what to do instead of "try again later".
+ */
+export class BrainNeedsUpgrade extends Error {
+  readonly safeReason = 'the brain does not have the search doc_ids filter yet; the owner must deploy the brain branch feat/search-doc-ids-filter';
+  constructor(detail: string) {
+    super(`brain search: ${detail} (the brain needs the doc_ids filter: deploy the brain branch feat/search-doc-ids-filter first)`);
+  }
+}
+
 function textOf(result: unknown, tool = 'search'): string {
   const r = result as { content?: { type: string; text?: string }[]; isError?: boolean };
   const text = (r.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('\n');
@@ -202,7 +214,8 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
    * given by its name and by its id: the brain checks a name against its clients (a name that matches none
    * is reported back as unresolved) but lets an id through unchecked, so the name is what proves the filter
    * is real. No structured answer, an error, or a name that did not resolve throws: "could not ask" is not
-   * "clean". Search has no doc_id filter, so a hit of this document within the top 30 is all this can see.
+   * "clean". This one sees only a hit of this document within the top 30 for the words: the exhaustive
+   * answer for one document is inHomeAllianceByDocument below.
    */
   async function inHomeAllianceSearch(docId: string, query: string): Promise<boolean> {
     const answer = structured(
@@ -216,6 +229,37 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
     return (answer.results as { doc_id?: unknown }[]).some((r) => r?.doc_id === docId);
   }
 
+  /**
+   * Does ANY chunk of this one document carry the Home Alliance client? One read-only search, restricted to the
+   * document (doc_ids) and to the Home Alliance client, limit 1: any hit is a chunk of this document tagged Home
+   * Alliance, wherever in the document it sits and whatever the cited words are. Dense mode, so every chunk of that
+   * filtered set is a candidate (no keyword overlap needed). Fails closed unless the answer PROVES the filters were
+   * applied: the brain reports them in structuredContent.applied_filters (doc_ids, and the resolved client ids), and an
+   * older brain without the doc_ids filter drops the argument and searches everything, so an answer without that
+   * report (or with a hit of another document) throws instead of passing as "no Home Alliance chunk".
+   */
+  async function inHomeAllianceByDocument(docId: string, query: string): Promise<boolean> {
+    const answer = structured(
+      await callResult('search', { query: query.slice(0, 500), limit: 1, mode: 'dense', clients: [HOME_ALLIANCE_NAME, ...HOME_ALLIANCE_CLIENT_IDS], doc_ids: [docId] }),
+      'search',
+    );
+    if (!Array.isArray(answer.results) || !Array.isArray(answer.unresolved)) throw new Error('brain search: unexpected shape');
+    if (answer.unresolved.length > 0) {
+      throw new Error(`brain search: the Home Alliance client did not resolve (${answer.unresolved.map(String).join(', ').slice(0, 100)}), so its chunks cannot be told apart`);
+    }
+    const applied = answer.applied_filters && typeof answer.applied_filters === 'object' ? (answer.applied_filters as { doc_ids?: unknown; clients?: unknown }) : undefined;
+    if (!applied || !Array.isArray(applied.doc_ids) || applied.doc_ids.length !== 1 || applied.doc_ids[0] !== docId) {
+      throw new BrainNeedsUpgrade('the answer does not report the doc_ids filter as applied to this document');
+    }
+    const clients = Array.isArray(applied.clients) ? applied.clients.map((c) => String(c).toLowerCase()) : [];
+    if (!HOME_ALLIANCE_CLIENT_IDS.every((id) => clients.includes(id))) {
+      throw new Error('brain search: the Home Alliance client is not among the filters the brain applied, so the check proves nothing');
+    }
+    const hits = answer.results as { doc_id?: unknown }[];
+    if (hits.some((r) => r?.doc_id !== docId)) throw new BrainNeedsUpgrade('the answer holds hits of other documents although doc_ids was given');
+    return hits.length > 0;
+  }
+
   return {
     search: (query: string, limit: number): Promise<string> => callWithRespawn('search', { query, limit }),
     /**
@@ -225,8 +269,9 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
      * (get_document header), the client and project ids of its chunks (a search for `hint`, else the
      * title, restricted to this document's hits), and the client of every project among those ids
      * (get_entity); plus the Home Alliance client itself when the Home-Alliance-filtered search returns this
-     * document. meta.source_type is the document's source type. Any of those lookups failing, or a project
-     * that cannot be resolved, throws.
+     * document, or when the one-document check (doc_ids + Home Alliance, any chunk) finds a chunk of it.
+     * meta.source_type is the document's source type. Any of those lookups failing, a project that cannot be
+     * resolved, or an answer that does not prove the doc_ids filter was applied (an older brain) throws.
      */
     async getDocument(docId: string, hint?: string): Promise<BrainDocument | null> {
       let meta: BrainDocument['meta'] | null = null;
@@ -251,10 +296,11 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
       const words = hint?.trim() || title || docId;
       const ids = new Set<string>([...(meta.client_ids ?? []), ...(await chunkScope(docId, words))]);
       for (const id of [...ids]) if (id.startsWith('prj_')) for (const c of await clientsOfProject(id)) ids.add(c);
-      // The extra search runs only for a document nothing else has put out of scope yet (it would change nothing then).
-      if (!isOutOfScope({ client_ids: [...ids], source_uri: meta.source_uri, source_type: meta.source_type }) && (await inHomeAllianceSearch(docId, words))) {
-        ids.add(HOME_ALLIANCE_CLIENT_IDS[0]);
-      }
+      // The extra searches run only for a document nothing else has put out of scope yet (they would change nothing then).
+      const { source_uri, source_type } = meta;
+      const known = () => isOutOfScope({ client_ids: [...ids], source_uri, source_type });
+      if (!known() && (await inHomeAllianceSearch(docId, words))) ids.add(HOME_ALLIANCE_CLIENT_IDS[0]);
+      if (!known() && (await inHomeAllianceByDocument(docId, words))) ids.add(HOME_ALLIANCE_CLIENT_IDS[0]);
       return { text, meta: { source_uri: meta.source_uri, source_type: meta.source_type, client_ids: [...ids] } };
     },
     close: () => drop(child),

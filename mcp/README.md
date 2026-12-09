@@ -45,13 +45,19 @@ owner. They are driven by the daily Inbox check in `intake/` (see `intake/README
 - Cap: at most 10 new cards per run. Extra findings come back `held_back` and are offered to the next run.
 - Evidence is verified in code, for the two ref shapes it can read. `brain:<doc_id>`: the snippet must appear
   in the document; the document's header (client, project, source type, source path), the chunk found by
-  searching for the snippet, and one more search filtered to Home Alliance are all checked, and Home Alliance
-  material is excluded (its client, the `ha-ppl-ecosystem`, `ha-licence-audit` and `Desktop/claude/tasks` session paths, Slack).
+  searching for the snippet, one more search filtered to Home Alliance, and a one-document check (a search
+  restricted to THIS document and to the Home Alliance client: any hit, on any chunk of it) are all checked,
+  and Home Alliance material is excluded (its client, the `ha-ppl-ecosystem`, `ha-licence-audit` and `Desktop/claude/tasks` session paths, Slack).
   GitHub PR (`owner/repo#12` or a PR URL): the repo must be on the `intake/repos.json` allowlist (another repo
   is out of scope) and the PR's state must match its `claim`. Any other ref shape is rejected. A brain check
   that cannot be completed rejects the finding (nothing is filed); a GitHub outage leaves the item unverified.
-  Not covered: the brain's search has no document filter, so a Home Alliance tag on a different chunk of the
-  same document than the cited one is seen only when that chunk is among the search's top results.
+  A Home Alliance tag on ANY chunk of the cited document (not only the cited one) excludes it.
+  **Needs a brain with the `doc_ids` search filter** (brain branch `feat/search-doc-ids-filter`, written 10 Dec 2026): the
+  owner deploys it first. Until then every brain-sourced finding is rejected ("the brain does not have the search
+  doc_ids filter yet; the owner must deploy it"), because an older brain ignores the filter and the check would
+  prove nothing; nothing is filed from the brain on an old brain. The check asks the brain to report the filters it
+  applied (`structuredContent.applied_filters`) and throws when they are missing or not the asked ones. GitHub
+  findings are not affected.
 - Cards expire after 14 days. A finding dismissed in the last 30 days comes back `suppressed`.
 - `intake/repos.json` is read once at startup: after editing it, restart the connector.
 

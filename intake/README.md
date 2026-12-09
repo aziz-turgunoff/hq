@@ -15,6 +15,15 @@ checkout has no intake tools (`hq_intake_start`, `hq_propose`, `hq_intake_finish
 `feat/intake-inbox` branch is merged to `main` and the connector is rebuilt and restarted (the launcher rebuilds
 on start; a connector already running keeps its old code). Without that, a run has no intake tools.
 
+## Prerequisite 2: the brain needs the `doc_ids` search filter
+
+The connector checks that no chunk of a cited brain document carries Home Alliance by asking the brain's `search`
+to look at that one document (`doc_ids`) and the Home Alliance client. That filter exists on the brain branch
+`feat/search-doc-ids-filter` (in `C:/Users/azizbek/Desktop/claude/2nd-brain/wt-search-doc-ids`, local commit, not pushed);
+**the owner deploys the brain first**, then the connector is restarted. Until the running brain has it, every
+brain-sourced finding is rejected with a reason that says so (GitHub findings still work). This is on purpose:
+without the filter the check cannot see a Home Alliance chunk that is not the cited one.
+
 ## Files here
 
 | File | Purpose |
@@ -85,9 +94,12 @@ Read these files in `dean-ai/app` first (read-only, do not edit anything else):
   checked: brain documents by client (`cli_home_alliance`, also through their project), by source path
   (`ha-ppl-ecosystem`, `ha-licence-audit`, the hub task sessions at and under `Desktop/claude/tasks`) and by source type (all Slack), plus a
   search filtered to Home Alliance for the cited snippet; GitHub PRs only in the `repos.json` allowlist. The list
-  is deliberately over-inclusive. A brain document whose scope cannot be checked is rejected. What is not
-  covered: a Home Alliance tag on a different chunk of the same document than the cited one, which the brain's
-  search (no document filter) shows only if that chunk is among its top results.
+  is deliberately over-inclusive. A brain document whose scope cannot be checked is rejected. A Home Alliance tag
+  on ANY chunk of the cited document (doc-level or chunk-level, not only on the cited chunk) excludes it: a
+  one-document search for the Home Alliance client (`doc_ids`, see "Prerequisite 2") answers that exactly. The brain
+  must report the filters it applied; an older brain that does not makes every brain finding rejected until it is
+  deployed. Not covered: a document the brain never tagged as Home Alliance and that is not under the listed
+  paths looks clean to every check.
 - New findings are not written to HQ until Azizbek accepts them in the Inbox. The run only proposes.
 - A tool error for an unknown or already finished run is a real error: the run finishes `failed`.
 - The connector reads `intake/repos.json` once at startup. **Editing it needs a restart of the connector** (a

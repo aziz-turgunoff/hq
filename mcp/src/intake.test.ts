@@ -816,6 +816,23 @@ describe('propose_verifier_outcomes', () => {
     expect(writesAfter(t.calls, t.mark, 'intake_runs')).toHaveLength(0);
   });
 
+  it('a verifier error that carries a safe reason (an older brain) puts that reason in the rejection; a plain error never leaks its text', async () => {
+    const needsUpgrade = Object.assign(new Error('brain search: the answer does not report the doc_ids filter'), { safeReason: 'the brain does not have the search doc_ids filter yet; the owner must deploy it' });
+    const t = await started({}, { verify: verifierOf(async () => { throw needsUpgrade; }) });
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'brain:doc_x', source: 'brain' })] }));
+    expect(r.result).toBe('rejected');
+    expect(r.why).toContain('could not verify scope of brain:doc_x');
+    expect(r.why).toContain('the owner must deploy it');
+    expect(r.why).not.toContain('try again later'); // retrying cannot help until the brain is deployed
+    expect(r.why).not.toContain('the answer does not report'); // only the safe reason, never the raw error text
+    expect(cardsOf(t.tables)).toHaveLength(0);
+    // a plain error keeps today's wording and shows none of its own text
+    const plain = await started({}, { verify: verifierOf(async () => { throw new Error('secret-looking detail sb_secret_abc'); }) });
+    const r2 = await propose(plain.ctx, finding(plain.run_id, { evidence: [ev({ ref: 'brain:doc_x', source: 'brain' })] }));
+    expect(r2.why).toContain('try again later');
+    expect(r2.why).not.toContain('sb_secret');
+  });
+
   it('fails closed also when the fingerprint is dismissed or open (the scope check comes before the lookup)', async () => {
     const fp = fingerprintOf('new_task', { title: 'Raise the editor file limit' });
     const verify = verifierOf(async () => {

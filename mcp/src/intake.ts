@@ -421,14 +421,18 @@ type Verdict = EvidenceCheck | 'scope_unknown';
  * throws leaves github and other evidence unverified, but fails closed for the brain: a Home Alliance
  * document must never produce a card, so an item whose scope cannot be checked is not filed.
  */
-async function verifyAll(ctx: HqContext, items: Evidence[]): Promise<Verdict[]> {
+async function verifyAll(ctx: HqContext, items: Evidence[], reasons: string[] = []): Promise<Verdict[]> {
   return Promise.all(
     items.map(async (e): Promise<Verdict> => {
       if (!ctx.verify) return 'unverified';
       try {
         return await ctx.verify({ ...e });
-      } catch {
-        return e.source === 'brain' || e.ref.trim().toLowerCase().startsWith('brain:') ? 'scope_unknown' : 'unverified';
+      } catch (err) {
+        if (e.source !== 'brain' && !e.ref.trim().toLowerCase().startsWith('brain:')) return 'unverified';
+        // Only a reason an error carries on purpose (fixed text, no source data) is passed on; its own message never is.
+        const safe = (err as { safeReason?: unknown } | null)?.safeReason;
+        if (typeof safe === 'string' && safe) reasons.push(safe.slice(0, 200));
+        return 'scope_unknown';
       }
     }),
   );
@@ -608,13 +612,16 @@ async function fileFinding(ctx: HqContext, runId: string, f: Finding, checked: E
   // "suppressed" or "merged", whatever it matches.
   let stored = checked;
   if (!stored) {
-    const checks = await verifyAll(ctx, f.evidence);
+    const reasons: string[] = [];
+    const checks = await verifyAll(ctx, f.evidence, reasons);
     const refsWhere = (check: Verdict) => f.evidence.filter((_, i) => checks[i] === check).map((e) => e.ref);
     if (refsWhere('excluded').length > 0) {
       return rejected(`evidence is out of scope (Home Alliance, Slack, or a GitHub repository that is not on the allowlist), so no card is filed: ${refsWhere('excluded').join(', ')}`);
     }
     if (refsWhere('scope_unknown').length > 0) {
-      return rejected(`could not verify scope of ${refsWhere('scope_unknown').join(', ')}: the brain could not be asked whether it is out of scope, so no card is filed; try again later`);
+      // with a safe reason (the brain needs deploying) retrying cannot help, so the wording differs
+      const why = [...new Set(reasons)].join('; ');
+      return rejected(`could not verify scope of ${refsWhere('scope_unknown').join(', ')}: the brain could not be asked whether it is out of scope${why ? ` (${why})` : ''}, so no card is filed${why ? '' : '; try again later'}`);
     }
     if (refsWhere('not_found').length > 0) {
       return rejected(`evidence not found in its source (the quote or the item is not there): ${refsWhere('not_found').join(', ')}`);
