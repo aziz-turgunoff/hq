@@ -42,12 +42,14 @@ class ToolFailed extends Error {}
 /**
  * The brain answered, but not in a way that proves its doc_ids filter was applied (an older brain ignores the
  * argument and searches everything). `safeReason` is fixed text with no brain data in it: the caller may show it to the
- * model that called hq_propose, so the rejection says what to do instead of "try again later".
+ * model that called hq_propose, so the rejection says what to do instead of "try again later". It is used ONLY for that
+ * case; a brain that does have the filter but answers inconsistently throws a plain Error (nothing to deploy).
  */
+export const BRAIN_NEEDS_UPGRADE_REASON = 'the brain does not have the search doc_ids filter yet; the owner must deploy the brain branch feat/search-doc-ids-filter (commit 2b0b734)';
 export class BrainNeedsUpgrade extends Error {
-  readonly safeReason = 'the brain does not have the search doc_ids filter yet; the owner must deploy the brain branch feat/search-doc-ids-filter';
+  readonly safeReason = BRAIN_NEEDS_UPGRADE_REASON;
   constructor(detail: string) {
-    super(`brain search: ${detail} (the brain needs the doc_ids filter: deploy the brain branch feat/search-doc-ids-filter first)`);
+    super(`brain search: ${detail} (the brain needs the doc_ids filter: deploy the brain branch feat/search-doc-ids-filter, commit 2b0b734, first)`);
   }
 }
 
@@ -72,6 +74,8 @@ const SOURCE_LINE = /^(\S+) · (.*) · created \S+ · \d+ chunks · \d+ lines ·
 const BELONGS = 'belongs to: ';
 /** How the brain names the Home Alliance client (the search filter takes a name or an id). */
 const HOME_ALLIANCE_NAME = 'Home Alliance';
+/** the filters of the brain's search besides doc_ids and clients, as it reports them in applied_filters (apps/mcp-server/src/server.ts) */
+const OTHER_APPLIED_FILTERS = ['projects', 'people', 'source_types', 'tags'] as const;
 
 type DocumentPage =
   | { kind: 'missing' }
@@ -188,10 +192,11 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
   }
 
   /**
-   * The brain's search has no doc_id filter, so the chunk-level scope is read from a search for the
-   * given words (the snippet being verified, else the title) and the hits that belong to this document:
-   * every hit carries its chunk's client_ids and project_ids. No hit for this document at all is "cannot
-   * check", not "clean".
+   * The chunk-level scope of the CITED chunk, read from a plain search for the given words (the snippet being
+   * verified, else the title), keeping the hits that belong to this document: every hit carries its chunk's
+   * client_ids and project_ids. It is not exhaustive (it sees only this document's chunks within the top 30 for the
+   * words; the doc_ids-filtered check inHomeAllianceByDocument below covers the other chunks of the document). No hit
+   * for this document at all is "cannot check", not "clean".
    */
   async function chunkScope(docId: string, query: string): Promise<string[]> {
     const results = structured(await callResult('search', { query: query.slice(0, 500), limit: 30 }), 'search').results;
@@ -247,7 +252,7 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
     if (answer.unresolved.length > 0) {
       throw new Error(`brain search: the Home Alliance client did not resolve (${answer.unresolved.map(String).join(', ').slice(0, 100)}), so its chunks cannot be told apart`);
     }
-    const applied = answer.applied_filters && typeof answer.applied_filters === 'object' ? (answer.applied_filters as { doc_ids?: unknown; clients?: unknown }) : undefined;
+    const applied = answer.applied_filters && typeof answer.applied_filters === 'object' ? (answer.applied_filters as Record<string, unknown>) : undefined;
     if (!applied || !Array.isArray(applied.doc_ids) || applied.doc_ids.length !== 1 || applied.doc_ids[0] !== docId) {
       throw new BrainNeedsUpgrade('the answer does not report the doc_ids filter as applied to this document');
     }
@@ -255,8 +260,17 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
     if (!HOME_ALLIANCE_CLIENT_IDS.every((id) => clients.includes(id))) {
       throw new Error('brain search: the Home Alliance client is not among the filters the brain applied, so the check proves nothing');
     }
+    // Only the document and the Home Alliance client were asked for. The brain reports every filter as a list (empty when
+    // not asked); a non-empty (or missing) other one means the answer comes from a narrower search than asked, and "no hit"
+    // would then not mean "no Home Alliance chunk".
+    for (const key of OTHER_APPLIED_FILTERS) {
+      const v = applied[key];
+      if (!Array.isArray(v) || v.length > 0) {
+        throw new Error(`brain search: the brain answer was inconsistent: its applied ${key} filter is not the empty list that was asked for, so "no hit" proves nothing`);
+      }
+    }
     const hits = answer.results as { doc_id?: unknown }[];
-    if (hits.some((r) => r?.doc_id !== docId)) throw new BrainNeedsUpgrade('the answer holds hits of other documents although doc_ids was given');
+    if (hits.some((r) => r?.doc_id !== docId)) throw new Error('brain search: the brain answer was inconsistent: it holds hits of other documents although doc_ids was given');
     return hits.length > 0;
   }
 

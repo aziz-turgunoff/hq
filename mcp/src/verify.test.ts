@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Evidence } from '../../shared/intake';
-import { createBrainSearch, type BrainClientLike } from './brain';
+import { BRAIN_NEEDS_UPGRADE_REASON, createBrainSearch, type BrainClientLike } from './brain';
 import { createGithub, GithubNotFound } from './github';
 import { createVerifier } from './verify';
 
@@ -693,9 +695,57 @@ describe('brain getDocument: any chunk of the document may carry the Home Allian
       }
     });
 
-    it('a hit of another document means the filter was not honoured, even when applied_filters claims it', async () => {
+    it('a hit of another document means the filter was not honoured, even when applied_filters claims it: an inconsistent answer, not a reason to deploy', async () => {
       const b = fakeBrain({ docSearch: (a) => docSearchAnswer(a, [hit('doc_other', { client_ids: ['cli_home_alliance'] })]) });
-      await expect(b.brain.getDocument('doc_1')).rejects.toThrow(OLD);
+      const err = (await b.brain.getDocument('doc_1').catch((e: Error) => e)) as Error & { safeReason?: string };
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).toMatch(/inconsistent/);
+      expect(err.message).not.toMatch(/deploy/i);
+      expect(err.safeReason).toBeUndefined();
+    });
+
+    it('any OTHER applied filter that is not empty throws (a result of a narrower search would pass as "no Home Alliance chunk")', async () => {
+      const extra: Record<string, unknown>[] = [
+        { projects: ['prj_x'] },
+        { people: ['per_x'] },
+        { source_types: ['file'] },
+        { tags: ['zzz'] },
+        { tags: [''] },
+      ];
+      for (const applied of extra) {
+        const b = fakeBrain({ docSearch: (a) => docSearchAnswer(a, [], applied) });
+        const err = (await b.brain.getDocument('doc_1').catch((e: Error) => e)) as Error & { safeReason?: string };
+        expect(err, JSON.stringify(applied)).toBeInstanceOf(Error);
+        expect(err.message, JSON.stringify(applied)).toMatch(/inconsistent/);
+        expect(err.message).not.toMatch(/deploy/i);
+        expect(err.safeReason).toBeUndefined();
+      }
+    });
+
+    it('an other filter that is missing or not a list throws (the real brain always reports all of them)', async () => {
+      for (const key of ['projects', 'people', 'source_types', 'tags']) {
+        for (const bad of [undefined, 'none', null, {}]) {
+          const b = fakeBrain({
+            docSearch: (a) => {
+              const r = docSearchAnswer(a);
+              const applied: Record<string, unknown> = { ...r.structuredContent.applied_filters, [key]: bad };
+              if (bad === undefined) delete applied[key];
+              return { ...r, structuredContent: { ...r.structuredContent, applied_filters: applied } };
+            },
+          });
+          await expect(b.brain.getDocument('doc_1'), `${key}=${String(bad)}`).rejects.toThrow(/inconsistent/);
+        }
+      }
+    });
+
+    it('the normal answer (every other filter an empty list) still passes', async () => {
+      const b = fakeBrain({ doc: cleanDoc });
+      await expect(b.brain.getDocument('doc_1', quoted.snippet)).resolves.not.toBeNull();
+    });
+
+    it('the rejection text is the one mcp/README.md quotes (one wording, in code and docs)', () => {
+      const readme = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8');
+      expect(readme.replace(/\s+/g, ' ')).toContain(`"${BRAIN_NEEDS_UPGRADE_REASON}"`);
     });
 
     it('through the verifier the throw reaches the caller, which rejects the finding (nothing is ever verified on an old brain)', async () => {

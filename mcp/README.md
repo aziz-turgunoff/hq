@@ -51,13 +51,21 @@ owner. They are driven by the daily Inbox check in `intake/` (see `intake/README
   GitHub PR (`owner/repo#12` or a PR URL): the repo must be on the `intake/repos.json` allowlist (another repo
   is out of scope) and the PR's state must match its `claim`. Any other ref shape is rejected. A brain check
   that cannot be completed rejects the finding (nothing is filed); a GitHub outage leaves the item unverified.
-  A Home Alliance tag on ANY chunk of the cited document (not only the cited one) excludes it.
-  **Needs a brain with the `doc_ids` search filter** (brain branch `feat/search-doc-ids-filter`, written 10 Dec 2026): the
-  owner deploys it first. Until then every brain-sourced finding is rejected ("the brain does not have the search
-  doc_ids filter yet; the owner must deploy it"), because an older brain ignores the filter and the check would
-  prove nothing; nothing is filed from the brain on an old brain. The check asks the brain to report the filters it
-  applied (`structuredContent.applied_filters`) and throws when they are missing or not the asked ones. GitHub
-  findings are not affected.
+  What the one-document check covers: **the Home Alliance client tag on any chunk of the cited document** (not only the
+  cited chunk). It does not cover a chunk other than the cited one that is tagged only with a Home Alliance PROJECT (the header's and the cited chunk's projects are resolved to their client): the check asks for the client only,
+  and the brain has no project under the Home Alliance client today (read-only check, 10 Dec 2026: `cli_home_alliance`
+  lists no projects; the only project without a client, `prj_dev_pev`, is not Home Alliance). If Home Alliance gets a
+  project, re-check and extend the check (a second `doc_ids` query with `projects`).
+  **Needs a brain with the `doc_ids` search filter.** That is the brain branch `feat/search-doc-ids-filter` (commit
+  `2b0b734`, cut from `github/main`). HQ spawns the brain from the checkout `C:/Users/azizbek/Desktop/claude/2nd-brain/second-brain`
+  (currently on branch `merge/telegram-access`), so deploying means: cherry-pick `2b0b734` into that checkout (one
+  conflict is expected, in `CHANGELOG` only), restart the brain, then restart the HQ connector. Until then every
+  brain-sourced finding is rejected with this reason: "the brain does not have the search doc_ids filter yet; the owner must deploy the brain branch feat/search-doc-ids-filter (commit 2b0b734)"
+  because an older brain ignores the filter and the check would prove nothing; nothing is filed from the brain on an old
+  brain. The check asks the brain to report the filters it applied (`structuredContent.applied_filters`) and throws when
+  `doc_ids` is missing or not this document, when the Home Alliance client is not among the clients, or when any other
+  applied filter (`projects`, `people`, `source_types`, `tags`) is not an empty list; a deployed brain that answers
+  inconsistently is rejected as "the brain answer was inconsistent" (nothing to deploy). GitHub findings are not affected.
 - Cards expire after 14 days. A finding dismissed in the last 30 days comes back `suppressed`.
 - `intake/repos.json` is read once at startup: after editing it, restart the connector.
 

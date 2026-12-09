@@ -17,12 +17,21 @@ on start; a connector already running keeps its old code). Without that, a run h
 
 ## Prerequisite 2: the brain needs the `doc_ids` search filter
 
-The connector checks that no chunk of a cited brain document carries Home Alliance by asking the brain's `search`
-to look at that one document (`doc_ids`) and the Home Alliance client. That filter exists on the brain branch
-`feat/search-doc-ids-filter` (in `C:/Users/azizbek/Desktop/claude/2nd-brain/wt-search-doc-ids`, local commit, not pushed);
-**the owner deploys the brain first**, then the connector is restarted. Until the running brain has it, every
-brain-sourced finding is rejected with a reason that says so (GitHub findings still work). This is on purpose:
-without the filter the check cannot see a Home Alliance chunk that is not the cited one.
+The connector checks that no chunk of a cited brain document carries the Home Alliance client by asking the brain's
+`search` to look at that one document (`doc_ids`) and the Home Alliance client. That filter exists on the brain branch
+`feat/search-doc-ids-filter`, commit `2b0b734` (in `C:/Users/azizbek/Desktop/claude/2nd-brain/wt-search-doc-ids`, local
+commit, not pushed), which is cut from `github/main`. HQ spawns the brain from the checkout
+`C:/Users/azizbek/Desktop/claude/2nd-brain/second-brain` (currently on branch `merge/telegram-access`), so "deploy the new
+brain" means, in this order, all done by the owner:
+
+1. cherry-pick `2b0b734` into that checkout (one conflict is expected, in `CHANGELOG` only);
+2. restart the brain;
+3. restart the HQ connector.
+
+Until the running brain has the filter, every brain-sourced finding is rejected with a reason that says so (GitHub
+findings still work). This is on purpose: without the filter the check cannot see a Home Alliance chunk that is not the
+cited one. A brain that has the filter but answers inconsistently (a hit of another document, or an applied filter other
+than the document and the Home Alliance client) is rejected as "the brain answer was inconsistent", with no advice to deploy.
 
 ## Files here
 
@@ -94,12 +103,12 @@ Read these files in `dean-ai/app` first (read-only, do not edit anything else):
   checked: brain documents by client (`cli_home_alliance`, also through their project), by source path
   (`ha-ppl-ecosystem`, `ha-licence-audit`, the hub task sessions at and under `Desktop/claude/tasks`) and by source type (all Slack), plus a
   search filtered to Home Alliance for the cited snippet; GitHub PRs only in the `repos.json` allowlist. The list
-  is deliberately over-inclusive. A brain document whose scope cannot be checked is rejected. A Home Alliance tag
-  on ANY chunk of the cited document (doc-level or chunk-level, not only on the cited chunk) excludes it: a
-  one-document search for the Home Alliance client (`doc_ids`, see "Prerequisite 2") answers that exactly. The brain
-  must report the filters it applied; an older brain that does not makes every brain finding rejected until it is
-  deployed. Not covered: a document the brain never tagged as Home Alliance and that is not under the listed
-  paths looks clean to every check.
+  is deliberately over-inclusive. A brain document whose scope cannot be checked is rejected. The one-document search
+  (`doc_ids` + the Home Alliance client, see "Prerequisite 2") covers exactly one thing: the Home Alliance CLIENT tag on any
+  chunk of the cited document, not only on the cited chunk. A chunk other than the cited one that is tagged only with a Home Alliance PROJECT is not covered (the header's and the cited chunk's projects are resolved to their client), because Home Alliance has no projects in the brain today (read-only check, 10 Dec 2026); re-check, and extend the check,
+  if that changes. The brain must report the filters it applied; an older brain that does not makes every brain finding
+  rejected until it is deployed. Not covered: a document the brain never tagged as Home Alliance and that is not under the
+  listed paths looks clean to every check.
 - New findings are not written to HQ until Azizbek accepts them in the Inbox. The run only proposes.
 - A tool error for an unknown or already finished run is a real error: the run finishes `failed`.
 - The connector reads `intake/repos.json` once at startup. **Editing it needs a restart of the connector** (a
