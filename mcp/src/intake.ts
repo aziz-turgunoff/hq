@@ -19,6 +19,7 @@ import {
   SUPPRESS_DAYS,
   fingerprintOf,
   intakeLine,
+  maskSecrets,
   normaliseTitle,
   redactSnippet,
   validatePayload,
@@ -209,6 +210,15 @@ function whenMs(s: unknown): number | null {
   return Date.UTC(y, mo - 1, d, h, mi, sec, ms) - offset * 60_000;
 }
 
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The latest instant an evidence date can mean: the end of the day for a date-only value, else the instant itself. */
+function whenLatestMs(s: string): number | null {
+  const ms = whenMs(s);
+  if (ms === null) return null;
+  return DATE_ONLY_RE.test(s.trim()) ? ms + DAY - 1 : ms;
+}
+
 function isHttpUrl(s: string): boolean {
   try {
     const u = new URL(s);
@@ -218,8 +228,30 @@ function isHttpUrl(s: string): boolean {
   }
 }
 
+/**
+ * A link must not carry a secret, and a mangled link is worse than none, so one that does is refused
+ * rather than masked: credentials in the URL, a known token shape or a password anywhere, or any
+ * key-like run in the query or fragment. A long hash in the path (a commit link) is not a secret.
+ */
+function linkHasSecret(link: string): boolean {
+  const u = new URL(link); // isHttpUrl has already accepted it
+  if (u.username !== '' || u.password !== '') return true;
+  let decoded = link;
+  try {
+    decoded = decodeURIComponent(link);
+  } catch {
+    // not valid percent-encoding: it is checked as written
+  }
+  return [link, decoded].some((text) => {
+    const cut = text.search(/[?#]/);
+    const path = cut === -1 ? text : text.slice(0, cut);
+    const rest = cut === -1 ? '' : text.slice(cut);
+    return maskSecrets(path, { generic: false }) !== path || maskSecrets(rest) !== rest;
+  });
+}
+
 /** One piece of evidence, rebuilt from the fields we know: nothing else the model sent is carried along. */
-function evidenceItem(v: unknown, i: number): Evidence {
+function evidenceItem(v: unknown, i: number, nowMs: number): Evidence {
   const at = `evidence[${i}]`;
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return bad(`${at} must be an object`);
   const o = v as Record<string, unknown>;
@@ -230,12 +262,16 @@ function evidenceItem(v: unknown, i: number): Evidence {
     at: textField(o.at, `${at}.at`, 40).trim(),
     snippet: textField(o.snippet, `${at}.snippet`, MAX_RAW_SNIPPET),
   };
-  if (whenMs(out.at) === null) {
+  const when = whenMs(out.at);
+  if (when === null) {
     return bad(`${at}.at must be a real date (YYYY-MM-DD) or a date-time with Z or an offset, for example 2026-12-08T16:40:00Z`);
   }
+  // A day of allowance for a clock that runs ahead; further than that, the date is wrong.
+  if (when > nowMs + DAY) return bad(`${at}.at is in the future (more than a day ahead of now): ${out.at}`);
   if (o.link !== undefined) {
     const link = textField(o.link, `${at}.link`, MAX_LINK).trim();
     if (!isHttpUrl(link)) return bad(`${at}.link must be an http or https URL`);
+    if (linkHasSecret(link)) return bad(`${at}.link contains a secret; send the evidence without a link`);
     out.link = link;
   }
   if (o.claim !== undefined) {
@@ -257,16 +293,17 @@ interface Finding {
 }
 
 /** Everything that can be checked without the database. Returns the finding, or what is wrong with it. */
-function readFinding(input: unknown): { ok: true; finding: Finding } | { ok: false; why: string } {
+function readFinding(input: unknown, nowMs: number): { ok: true; finding: Finding } | { ok: false; why: string } {
   try {
     if (input === null || typeof input !== 'object') return bad('a finding must be an object');
     const i = input as Record<string, unknown>;
     const kind = i.kind as IntakeKind;
     const payload = validatePayload(kind, i.payload);
     if (!payload.ok) return bad(payload.error);
-    const summary = textField(i.summary, 'summary', MAX_SUMMARY * 4).replace(/\s+/g, ' ').trim();
+    // Free text that is stored and shown (and, for a summary, copied into the run's held-back text) is masked like a snippet.
+    const summary = maskSecrets(textField(i.summary, 'summary', MAX_SUMMARY * 4).replace(/\s+/g, ' ').trim());
     if (summary.length > MAX_SUMMARY) return bad(`summary must be at most ${MAX_SUMMARY} characters`);
-    const reason = textField(i.reason, 'reason', MAX_REASON).trim();
+    const reason = maskSecrets(textField(i.reason, 'reason', MAX_REASON).trim());
     if (!(CONFIDENCES as readonly unknown[]).includes(i.confidence)) return bad(`confidence must be one of ${CONFIDENCES.join(', ')}`);
     if (i.project_guess !== undefined && typeof i.project_guess !== 'boolean') return bad('project_guess must be true or false');
     if (!Array.isArray(i.evidence) || i.evidence.length === 0) return bad('evidence is required: at least one item with a source and a date');
@@ -280,7 +317,7 @@ function readFinding(input: unknown): { ok: true; finding: Finding } | { ok: fal
         confidence: i.confidence as Confidence,
         project_guess: i.project_guess === true,
         payload: payload.payload,
-        evidence: i.evidence.map(evidenceItem),
+        evidence: i.evidence.map((e, n) => evidenceItem(e, n, nowMs)),
       },
     };
   } catch (e) {
@@ -324,7 +361,8 @@ async function checkTarget(ctx: HqContext, f: Finding, nowMs: number): Promise<T
       }
       // "Looks done" needs proof of completion newer than the task: all of it older means it is about something earlier.
       const created = Date.parse(task.created_at);
-      if (!Number.isNaN(created) && f.evidence.every((e) => (whenMs(e.at) ?? 0) < created)) return no('evidence is older than the task');
+      // A date-only value can be from any hour of its day, so it counts as that day's end.
+      if (!Number.isNaN(created) && f.evidence.every((e) => (whenLatestMs(e.at) ?? 0) < created)) return no('evidence is older than the task');
       return ok(task.updated_at);
     }
     case 'new_task': {
@@ -353,18 +391,23 @@ async function checkTarget(ctx: HqContext, f: Finding, nowMs: number): Promise<T
 
 // ---------------------------------------------------------------- evidence
 
+/** A verifier's answer, or "scope_unknown": the source that could say whether the item is out of scope could not be asked. */
+type Verdict = EvidenceCheck | 'scope_unknown';
+
 /**
- * Each item against its real source. A verifier that fails leaves the item unverified, never refused;
- * only an answer of verified earns the badge (anything else a verifier might say is "unverified").
+ * Each item against its real source. Only an answer of verified earns the badge. With no verifier on
+ * the context every item is unverified (the local connector always supplies one). A verifier that
+ * throws leaves github and other evidence unverified, but fails closed for the brain: a Home Alliance
+ * document must never produce a card, so an item whose scope cannot be checked is not filed.
  */
-async function verifyAll(ctx: HqContext, items: Evidence[]): Promise<EvidenceCheck[]> {
+async function verifyAll(ctx: HqContext, items: Evidence[]): Promise<Verdict[]> {
   return Promise.all(
-    items.map(async (e): Promise<EvidenceCheck> => {
+    items.map(async (e): Promise<Verdict> => {
       if (!ctx.verify) return 'unverified';
       try {
         return await ctx.verify({ ...e });
       } catch {
-        return 'unverified';
+        return e.source === 'brain' ? 'scope_unknown' : 'unverified';
       }
     }),
   );
@@ -488,26 +531,53 @@ export async function intakeStart(ctx: HqContext, input: { trigger: 'schedule' |
 
 /**
  * Files one finding, or says why not. The order: the shape of the finding (no database), then the
- * state of the target, then an open card with the same fingerprint (merge) or a card dismissed in the
- * last 30 days (suppressed), then the evidence against its real source, and only then a write: a
+ * state of the target, then the evidence against its real source, then an open card with the same
+ * fingerprint (merge) or a card dismissed in the last 30 days (suppressed), and only then a write: a
  * merge, a new card, or, when the run already made 10, a note in the run's held-back text. A finding
- * that is not valid is rejected whatever the cap says.
+ * that is not valid, or whose evidence is out of scope or not there, is rejected whatever the
+ * fingerprint or the cap say, and nothing (not even a tally) is written for it.
  */
 export async function propose(ctx: HqContext, input: ProposeInput): Promise<ProposeResult> {
   requireOwner(ctx);
   const runId = requireRunId(input?.run_id, 'propose');
-  const read = readFinding(input);
+  const read = readFinding(input, ctx.now().getTime());
   if (!read.ok) return rejected(read.why);
-  return serial(runId, () => fileFinding(ctx, runId, read.finding, true));
+  return serial(runId, () => fileFinding(ctx, runId, read.finding, null, true));
 }
 
-async function fileFinding(ctx: HqContext, runId: string, f: Finding, retry: boolean): Promise<ProposeResult> {
+/** `checked`: the evidence as it will be stored, once it has been verified (a second pass reuses it instead of asking the sources again). */
+async function fileFinding(ctx: HqContext, runId: string, f: Finding, checked: Evidence[] | null, retry: boolean): Promise<ProposeResult> {
   const run = await loadRun(ctx, runId, 'propose');
   if (run.status !== 'running') throw new HqError(`propose: run ${runId} is already ${run.status}; open a new run with hq_intake_start`, 'run_closed');
   const nowMs = ctx.now().getTime();
 
   const target = await checkTarget(ctx, f, nowMs);
   if (!target.ok) return rejected(target.why);
+
+  // Every item is checked against its real source before the fingerprint is looked at, a tally is
+  // kept or anything is written: a finding that is out of scope or fabricated is rejected, never
+  // "suppressed" or "merged", whatever it matches.
+  let stored = checked;
+  if (!stored) {
+    const checks = await verifyAll(ctx, f.evidence);
+    const refsWhere = (check: Verdict) => f.evidence.filter((_, i) => checks[i] === check).map((e) => e.ref);
+    if (refsWhere('excluded').length > 0) {
+      return rejected(`evidence is out of scope (Home Alliance or an excluded source), so no card is filed: ${refsWhere('excluded').join(', ')}`);
+    }
+    if (refsWhere('scope_unknown').length > 0) {
+      return rejected(`could not verify scope of ${refsWhere('scope_unknown').join(', ')}: the brain could not be asked whether it is out of scope, so no card is filed; try again later`);
+    }
+    if (refsWhere('not_found').length > 0) {
+      return rejected(`evidence not found in its source (the quote or the item is not there): ${refsWhere('not_found').join(', ')}`);
+    }
+    // The verifier saw the ref and the snippet as quoted; the card keeps them masked (a ref is an identifier, so only known token shapes).
+    stored = f.evidence.map((e, i) => ({
+      ...e,
+      ref: maskSecrets(e.ref, { generic: false }),
+      snippet: redactSnippet(e.snippet),
+      verified: checks[i] === 'verified' ? 'verified' : 'unverified',
+    }));
+  }
 
   const fingerprint = fingerprintOf(f.kind, f.payload as Parameters<typeof fingerprintOf>[1]);
   const open = await ctx.db.from('intake_proposals').select('*').eq('fingerprint', fingerprint).eq('status', 'open').limit(1);
@@ -532,16 +602,6 @@ async function fileFinding(ctx: HqContext, runId: string, f: Finding, retry: boo
     }
   }
 
-  // Every item is checked before anything is written.
-  const checks = await verifyAll(ctx, f.evidence);
-  const refsWhere = (check: EvidenceCheck) => f.evidence.filter((_, i) => checks[i] === check).map((e) => e.ref);
-  if (refsWhere('excluded').length > 0) {
-    return rejected(`evidence is out of scope (Home Alliance or an excluded source), so no card is filed: ${refsWhere('excluded').join(', ')}`);
-  }
-  if (refsWhere('not_found').length > 0) {
-    return rejected(`evidence not found in its source (the quote or the item is not there): ${refsWhere('not_found').join(', ')}`);
-  }
-  const stored: Evidence[] = f.evidence.map((e, i) => ({ ...e, snippet: redactSnippet(e.snippet), verified: checks[i] === 'verified' ? 'verified' : 'unverified' }));
   const nowIso = iso(nowMs);
 
   if (card) {
@@ -550,7 +610,7 @@ async function fileFinding(ctx: HqContext, runId: string, f: Finding, retry: boo
       return { result: 'merged', id: card.id };
     }
     // The owner decided the card while we were merging: look again, once (it may now be suppressed).
-    return retry ? fileFinding(ctx, runId, f, false) : rejected('the matching card was decided while merging; propose the finding again');
+    return retry ? fileFinding(ctx, runId, f, stored, false) : rejected('the matching card was decided while merging; propose the finding again');
   }
 
   const made = await ctx.db.from('intake_proposals').select('id').eq('run_id', runId);
@@ -579,7 +639,7 @@ async function fileFinding(ctx: HqContext, runId: string, f: Finding, retry: boo
   });
   if (error) {
     // The unique index allows one open card per fingerprint: someone filed it between our look and our write.
-    if (error.code === '23505' && retry) return fileFinding(ctx, runId, f, false);
+    if (error.code === '23505' && retry) return fileFinding(ctx, runId, f, stored, false);
     fail(error, 'file intake card');
   }
   return { result: 'created', id };
@@ -628,7 +688,8 @@ export async function intakeFinish(ctx: HqContext, input: { run_id: string; stat
     for (const row of (made.data ?? []) as { kind: IntakeKind }[]) if (INTAKE_KINDS.includes(row.kind)) counts[row.kind] += 1;
     for (const k of ['merged', 'suppressed', 'held_back']) counts[k] = num(counts[k]);
 
-    const message = input.status === 'failed' ? scrub(scrub(String(input.error ?? '')).slice(0, MAX_ERROR)).trim() || 'failed without a message' : null;
+    // An error text can quote a request or a response: mask secrets before it is cut and stored.
+    const message = input.status === 'failed' ? scrub(maskSecrets(scrub(String(input.error ?? ''))).slice(0, MAX_ERROR)).trim() || 'failed without a message' : null;
     const patch = { status: input.status, finished_at: iso(ctx.now().getTime()), counts, error: message };
     const { data, error } = await ctx.db.from('intake_runs').update(patch).eq('id', runId).eq('status', 'running').select('id');
     if (error) fail(error, 'close intake run');

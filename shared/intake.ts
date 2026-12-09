@@ -238,7 +238,7 @@ const BOUNDARY = String.raw`(?<![\p{L}\p{N}_])`;
 const TOKEN_CHARS = 'A-Za-z0-9+/_-';
 
 // Order matters: specific shapes first, the catch-all long tokens last.
-const SECRET_PATTERNS: RegExp[] = [
+const SPECIFIC_SECRET_PATTERNS: RegExp[] = [
   new RegExp(String.raw`${BOUNDARY}sb_secret_[A-Za-z0-9_-]+`, 'gu'),
   new RegExp(String.raw`${BOUNDARY}github_pat_[A-Za-z0-9_]{4,}`, 'gu'),
   new RegExp(String.raw`${BOUNDARY}gh[pousr]_[A-Za-z0-9]{4,}`, 'gu'),
@@ -252,6 +252,11 @@ const SECRET_PATTERNS: RegExp[] = [
   ),
   // a 4-8 digit number after code / код / kod
   new RegExp(String.raw`${BOUNDARY}(?:code|код|kod)\p{L}*[\s:=#\-]*\d{4,8}(?!\d)`, 'giu'),
+];
+
+// The catch-alls: any long run that looks like a key. They also match legitimate identifiers (a commit
+// hash, a dashed uuid), so callers that mask an identifier can leave them out (maskSecrets, generic: false).
+const GENERIC_SECRET_PATTERNS: RegExp[] = [
   // long hex (hashes, keys)
   new RegExp(String.raw`(?<![A-Za-z0-9])[0-9a-fA-F]{32,}(?![A-Za-z0-9])`, 'gu'),
   // long base64-like tokens: 32+ characters mixing letters and digits
@@ -261,10 +266,20 @@ const SECRET_PATTERNS: RegExp[] = [
   ),
 ];
 
+/**
+ * Mask secrets with [redacted] and change nothing else. `generic: false` leaves out the catch-all
+ * patterns for long hex and base64-like runs, for an identifier that is long by nature (a ref, a link path).
+ */
+export function maskSecrets(s: string, opts: { generic?: boolean } = {}): string {
+  let out = String(s);
+  for (const re of SPECIFIC_SECRET_PATTERNS) out = out.replace(re, REDACTED);
+  if (opts.generic !== false) for (const re of GENERIC_SECRET_PATTERNS) out = out.replace(re, REDACTED);
+  return out;
+}
+
 /** Collapse whitespace, mask secrets with [redacted], cut to MAX_SNIPPET characters (ending in …). */
 export function redactSnippet(s: string): string {
-  let out = String(s).replace(/\s+/g, ' ').trim();
-  for (const re of SECRET_PATTERNS) out = out.replace(re, REDACTED);
+  let out = maskSecrets(String(s).replace(/\s+/g, ' ').trim());
   if (out.length > MAX_SNIPPET) {
     let cut = out.slice(0, MAX_SNIPPET - 1);
     const last = cut.charCodeAt(cut.length - 1);

@@ -382,7 +382,8 @@ describe('propose', () => {
 
   it('propose_insert_race_merges', async () => {
     // the database's unique index on open fingerprints refuses a second open card: fall back to a merge
-    const t = await started();
+    let verifyCalls = 0;
+    const t = await started({}, { verify: verifierOf(() => (verifyCalls++, 'verified')) });
     const competitor = cardRow({ fingerprint: fingerprintOf('new_task', { title: 'Raise the editor file limit' }), payload: { title: 'Raise the editor file limit' } });
     const real = t.db as unknown as { from: (table: string) => Record<string, unknown>; rpc: unknown };
     let raced = 0;
@@ -402,6 +403,8 @@ describe('propose', () => {
     } as unknown as SupabaseClient;
     const r = await propose({ ...t.ctx, db }, finding(t.run_id));
     expect(raced).toBe(1);
+    // the second pass reuses the first pass's verdicts: the source is asked once
+    expect(verifyCalls).toBe(1);
     expect(r).toMatchObject({ result: 'merged', id: competitor.id });
     expect(cardsOf(t.tables)).toHaveLength(1);
     expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.ref)).toEqual(['tg:old/1', 'tg:islombek/100']);
@@ -612,6 +615,32 @@ describe('propose_rejects', () => {
     expect(cardsOf(t.tables)).toHaveLength(0);
   });
 
+  it('mark_done: date-only evidence counts as the end of its day, so same-day proof is not "older than the task"', async () => {
+    const t = await started({ tasks: [taskRow({ created_at: '2026-12-09T05:00:00.000Z' })] });
+    const done = (at: string) => finding(t.run_id, { kind: 'mark_done', payload: { task_id: TASK_A }, evidence: [ev({ at })] });
+    // the task was made at 05:00 on the 9th; proof dated "2026-12-09" may be from later that day
+    expect((await propose(t.ctx, done('2026-12-09'))).result).toBe('created');
+    // the day before is older, whatever the hour
+    const before = await propose(t.ctx, done('2026-12-08'));
+    expect(before.result).toBe('rejected');
+    expect(before.why).toContain('evidence is older than the task');
+    // a date-time is still compared as the instant it names
+    const early = await propose(t.ctx, done('2026-12-09T04:59:00Z'));
+    expect(early.why).toContain('evidence is older than the task');
+  });
+
+  it('evidence dated more than a day ahead of now is refused (a small clock-skew allowance is kept)', async () => {
+    const t = await started();
+    for (const at of [ago(-2), '2026-12-11', '2026-12-10T09:00:01.000Z']) {
+      const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ at })] }));
+      expect(r.result, at).toBe('rejected');
+      expect(r.why, at).toMatch(/in the future/);
+    }
+    expect(cardsOf(t.tables)).toHaveLength(0);
+    expect((await propose(t.ctx, finding(t.run_id, { evidence: [ev({ at: ago(-0.5) })] }))).result).toBe('created');
+    expect((await propose(t.ctx, finding(t.run_id, { summary: 'Other', payload: { title: 'Other thing' }, evidence: [ev({ ref: 'tg:o', at: '2026-12-10' })] }))).result).toBe('created');
+  });
+
   it('set_status to the status it already has, on a done task, or on a missing task', async () => {
     const t = await started({ tasks: [taskRow({ id: TASK_A, status: 'doing' }), taskRow({ id: TASK_B, status: 'done', done_at: ago(1) })] });
     const same = await propose(t.ctx, finding(t.run_id, { kind: 'set_status', payload: { task_id: TASK_A, status: 'doing' } }));
@@ -710,18 +739,163 @@ describe('propose_verifier_outcomes', () => {
     expect(Object.keys(stored).sort()).toEqual(['at', 'ref', 'snippet', 'source', 'verified']);
   });
 
-  it('merged evidence is verified too, and a suppressed finding costs no verifier call', async () => {
+  it('merged evidence is verified too, and so is a finding that is about to be suppressed', async () => {
     let calls = 0;
     const verify = verifierOf(() => (calls++, 'verified'));
     const fp = fingerprintOf('new_task', { title: 'Suppressed thing' });
     const t = await started({ intake_proposals: [cardRow({ status: 'dismissed', fingerprint: fp, decided_at: ago(3), dismiss_reason: 'not_mine' })] }, { verify });
+    // suppression is decided only after the evidence passed, so the verifier is asked first
     expect((await propose(t.ctx, finding(t.run_id, { payload: { title: 'Suppressed thing' } }))).result).toBe('suppressed');
-    expect(calls).toBe(0);
-    await propose(t.ctx, finding(t.run_id));
     expect(calls).toBe(1);
-    await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:new' })] }));
+    await propose(t.ctx, finding(t.run_id));
     expect(calls).toBe(2);
+    await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:new' })] }));
+    expect(calls).toBe(3);
     expect((cardsOf(t.tables).find((c) => c.summary === 'Raise the editor file limit')!.evidence as Evidence[]).map((e) => e.verified)).toEqual(['verified', 'verified']);
+  });
+
+  it('an excluded or fabricated finding is rejected whatever its fingerprint says, and nothing is tallied', async () => {
+    for (const verdict of ['excluded', 'not_found'] as const) {
+      const fp = fingerprintOf('new_task', { title: 'Raise the editor file limit' });
+      // (a) the fingerprint was dismissed 3 days ago; (b) an open card has it
+      for (const card of [cardRow({ status: 'dismissed', fingerprint: fp, decided_at: ago(3), dismiss_reason: 'not_mine' }), cardRow({ fingerprint: fp })]) {
+        const t = await started({ intake_proposals: [card] }, { verify: verifierOf(() => verdict) });
+        const r = await propose(t.ctx, finding(t.run_id));
+        expect(r.result, `${verdict} ${String(card.status)}`).toBe('rejected');
+        expect(r.why).toContain(verdict === 'excluded' ? 'out of scope' : 'tg:islombek/100');
+        // no card written or merged into, no tally on the run
+        expect(writesAfter(t.calls, t.mark, 'intake_proposals')).toHaveLength(0);
+        expect(writesAfter(t.calls, t.mark, 'intake_runs')).toHaveLength(0);
+        expect(cardsOf(t.tables)[0].evidence).toEqual([oldEvidence()]);
+        const fin = await intakeFinish(t.ctx, { run_id: t.run_id, status: 'ok' });
+        expect([fin.suppressed, fin.merged]).toEqual([0, 0]);
+      }
+    }
+  });
+
+  it('a verified finding that matches a dismissed fingerprint is still suppressed', async () => {
+    const fp = fingerprintOf('new_task', { title: 'Raise the editor file limit' });
+    const t = await started({ intake_proposals: [cardRow({ status: 'dismissed', fingerprint: fp, decided_at: ago(3), dismiss_reason: 'not_mine' })] });
+    expect((await propose(t.ctx, finding(t.run_id))).result).toBe('suppressed');
+    expect((await intakeFinish(t.ctx, { run_id: t.run_id, status: 'ok' })).suppressed).toBe(1);
+  });
+
+  it('a verifier that throws on brain evidence fails closed: rejected, nothing written', async () => {
+    // a Home Alliance document must never produce a card, so "could not check" is not "fine" for the brain
+    const verify = verifierOf(async () => {
+      throw new Error('brain unreachable');
+    });
+    const t = await started({}, { verify });
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'brain:doc_x', source: 'brain' })] }));
+    expect(r.result).toBe('rejected');
+    expect(r.why).toContain('could not verify scope of brain:doc_x');
+    // one brain item among others is enough
+    const mixed = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:fine' }), ev({ ref: 'brain:doc_y', source: 'brain' })] }));
+    expect(mixed.result).toBe('rejected');
+    expect(mixed.why).toContain('brain:doc_y');
+    expect(mixed.why).not.toContain('tg:fine');
+    expect(cardsOf(t.tables)).toHaveLength(0);
+    expect(writesAfter(t.calls, t.mark, 'intake_proposals')).toHaveLength(0);
+    expect(writesAfter(t.calls, t.mark, 'intake_runs')).toHaveLength(0);
+  });
+
+  it('fails closed also when the fingerprint is dismissed or open (the scope check comes before the lookup)', async () => {
+    const fp = fingerprintOf('new_task', { title: 'Raise the editor file limit' });
+    const verify = verifierOf(async () => {
+      throw new Error('brain unreachable');
+    });
+    const t = await started({ intake_proposals: [cardRow({ status: 'dismissed', fingerprint: fp, decided_at: ago(3) })] }, { verify });
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'brain:doc_x', source: 'brain' })] }));
+    expect(r.result).toBe('rejected');
+    expect(writesAfter(t.calls, t.mark, 'intake_runs')).toHaveLength(0);
+  });
+
+  it('a verifier that throws on github (or any other non-brain) evidence leaves it unverified', async () => {
+    const verify = verifierOf(async () => {
+      throw new Error('gh failed');
+    });
+    const t = await started({}, { verify });
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'o/r#24', source: 'github', claim: 'merged' }), ev({ ref: 'tg:a', source: 'telegram' })] }));
+    expect(r.result).toBe('created');
+    expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.verified)).toEqual(['unverified', 'unverified']);
+  });
+
+  it('with no verifier on the context, brain evidence is filed unverified (the local connector must always supply one)', async () => {
+    const t = setup();
+    const { run_id } = await intakeStart(t.ctx, { trigger: 'manual' });
+    const r = await propose(t.ctx, finding(run_id, { evidence: [ev({ ref: 'brain:doc_x', source: 'brain' })] }));
+    expect(r.result).toBe('created');
+    expect((cardsOf(t.tables)[0].evidence as Evidence[])[0].verified).toBe('unverified');
+  });
+});
+
+// ---------------------------------------------------------------- propose: secrets outside the snippet
+
+describe('propose_secrets', () => {
+  it('a link with a secret in it is rejected, not stored mangled', async () => {
+    const links = [
+      'https://app.example.test/cb?access_token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl',
+      'https://app.example.test/cb?token=ghp_abcdefghijklmnop1234',
+      'https://app.example.test/cb#sb_secret_abcdefghijklmnopqrstuvwx',
+      `https://app.example.test/cb?key=${'a1'.repeat(20)}`,
+      'https://app.example.test/login?password=hunter2',
+      'https://someone:ghp_abcdefghijklmnop1234@github.com/o/r',
+      'https://user:plain@example.test/path',
+    ];
+    const t = await started();
+    for (const link of links) {
+      const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ link })] }));
+      expect(r.result, link).toBe('rejected');
+      expect(r.why, link).toContain('link contains a secret');
+    }
+    expect(cardsOf(t.tables)).toHaveLength(0);
+    expect(writesAfter(t.calls, t.mark, 'intake_proposals')).toHaveLength(0);
+  });
+
+  it('an ordinary link is stored as given, even with a long hash in its path', async () => {
+    const t = await started();
+    const link = 'https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567?diff=split';
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ link })] }));
+    expect(r.result).toBe('created');
+    expect((cardsOf(t.tables)[0].evidence as Evidence[])[0].link).toBe(link);
+  });
+
+  it('a token in the summary or the reason is stored masked', async () => {
+    const t = await started();
+    const r = await propose(
+      t.ctx,
+      finding(t.run_id, {
+        summary: 'Rotate the key sk-abcdef123456789 for Uno',
+        reason: 'He pasted "password: hunter2" and the token ghp_abcdefghijkl1234 in the chat',
+      }),
+    );
+    expect(r.result).toBe('created');
+    const row = cardsOf(t.tables)[0];
+    expect(row.summary).toBe('Rotate the key [redacted] for Uno');
+    expect(String(row.reason)).toContain('[redacted]');
+    expect(String(row.reason)).not.toContain('hunter2');
+    expect(String(row.reason)).not.toContain('ghp_');
+  });
+
+  it('a secret in the held-back text and in a finish error is masked too', async () => {
+    const t = await started();
+    for (let i = 1; i <= MAX_NEW_PER_RUN; i++) await propose(t.ctx, distinct(t.run_id, i));
+    const r = await propose(t.ctx, { ...distinct(t.run_id, 11), summary: 'Pay the invoice with sk-abcdef123456789' });
+    expect(r.result).toBe('held_back');
+    expect(runsOf(t.tables)[0].held_back).toBe('Pay the invoice with [redacted]');
+    await intakeFinish(t.ctx, { run_id: t.run_id, status: 'failed', error: 'brain refused: Bearer abcdefgh12345678 is expired' });
+    const error = String(runsOf(t.tables)[0].error);
+    expect(error).not.toContain('abcdefgh12345678');
+    expect(error).toContain('[redacted]');
+  });
+
+  it('a secret in an evidence ref is masked in the card (the verifier still sees the real ref); a long id is kept', async () => {
+    const seen: string[] = [];
+    const t = await started({}, { verify: verifierOf((e) => (seen.push(e.ref), 'verified')) });
+    const uuidRef = 'brain:doc/3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607';
+    await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:chat/ghp_abcdefghijkl1234' }), ev({ ref: uuidRef, source: 'brain' })] }));
+    expect(seen).toEqual(['tg:chat/ghp_abcdefghijkl1234', uuidRef]);
+    expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.ref)).toEqual(['tg:chat/[redacted]', uuidRef]);
   });
 });
 
