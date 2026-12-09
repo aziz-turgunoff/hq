@@ -431,6 +431,8 @@ export const en = {
   'inbox.unverified': 'Unverified',
   'inbox.unverifiedHint': 'The source could not be checked when this card was filed.',
   'inbox.openLink': 'Open source',
+  'inbox.old': 'Older than 14 days',
+  'inbox.payload': 'What Accept will write',
   'inbox.accept': 'Accept',
   'inbox.acceptDone': 'Mark done',
   'inbox.edit': 'Edit…',

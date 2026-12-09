@@ -7,6 +7,10 @@
 -- the tests as one query, so the TESTS_OK exception rolls the migration back too. Re-runnable.
 -- NOT applied live until Azizbek gives the go.
 --
+-- Rollback (comment only, run by hand if this has to be undone; it drops every card and run):
+--   drop function if exists public.hq_intake_accept(uuid, jsonb, boolean);
+--   drop table if exists public.intake_proposals, public.intake_runs;
+--
 -- The tables hold snippets of private chats, so they are Azizbek's alone:
 --   * RLS on, and the only policies are select and update for authenticated where hq_is_owner().
 --     No insert or delete policy and no insert or delete grant: rows come from service_role (the

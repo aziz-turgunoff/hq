@@ -46,6 +46,34 @@
   overflow-wrap: anywhere;
 }
 
+/* ---- what Accept will write ---- */
+.inbox-payload {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: 0;
+  padding: var(--s-3);
+  border-radius: var(--r-md);
+  background: var(--fill);
+}
+.inbox-payload-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.inbox-payload dt {
+  font: var(--t-caption);
+  color: var(--label-2);
+}
+.inbox-payload dd {
+  margin: 0;
+  font: var(--t-subhead);
+  color: var(--label);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 /* ---- evidence ---- */
 .inbox-evidence {
   display: flex;
@@ -73,6 +101,10 @@
   color: var(--tint-text);
   font-weight: 600;
   text-decoration: none;
+}
+.inbox-ev-host {
+  font-weight: 400;
+  color: var(--label-2);
 }
 .inbox-ev-link:hover {
   text-decoration: underline;

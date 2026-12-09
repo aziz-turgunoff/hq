@@ -13,7 +13,7 @@ import { TaskSheet } from '../components/TaskSheet';
 import { t } from '../i18n';
 import { useAuth } from '../lib/auth';
 import { DataError, listAllTasks, listPeopleBasic, listProjects, type BoardProject, type PersonBasic } from '../lib/data';
-import { GONE_CODES, acceptErrorKey, audienceText, mergedCard, projectOverrides, projectPrefill, taskOverrides, taskPrefill } from '../lib/inboxView';
+import { GONE_CODES, acceptErrorKey, audienceText, mergedCard, payloadRows, projectOverrides, projectPrefill, taskOverrides, taskPrefill } from '../lib/inboxView';
 import { acceptProposal, audienceOf, decisionStats, dismissProposal, lastRun, lastRunState, listOpenProposals } from '../lib/intake';
 import { shortTime } from '../lib/taskLabels';
 import { taskAccess, type TaskFormValues } from '../lib/tasks';
@@ -57,12 +57,12 @@ export default function Inbox() {
     const seq = ++loadSeq.current;
     try {
       const list = await listOpenProposals();
-      const needTasks = list.some((c) => c.kind === 'mark_done' || c.kind === 'set_status');
       const since = new Date(Date.now() - STATS_DAYS * 86_400_000).toISOString();
       const [projects, people, tasks, lastRunRow, decided] = await Promise.all([
         settle(listProjects()),
         settle(listPeopleBasic()),
-        needTasks ? settle(listAllTasks()) : Promise.resolve<Task[]>([]),
+        // Always: who sees a card's task depends on the project's board-visibility tasks (hq_can_see_board), not only on members.
+        settle(listAllTasks()),
         lastRun().then((r) => r, () => undefined),
         settle(decisionStats(since)),
       ]);
@@ -103,7 +103,8 @@ export default function Inbox() {
 
   /** Anything the screen could not load makes the audience unknown: never "Only you" by default. */
   function audienceFor(card: IntakeProposal) {
-    const needsTasks = card.kind === 'mark_done' || card.kind === 'set_status';
+    // The tasks name the target of a mark-done / status card, and the board-visibility holders of any project (a new project needs neither).
+    const needsTasks = card.kind !== 'new_project' && (card.kind !== 'new_task' || typeof card.payload?.project_id === 'string');
     if (!ctx || !ctx.projects || !ctx.people || (needsTasks && !ctx.tasks)) return { kind: 'unknown' as const };
     return audienceOf(card, ctx.projects, memberships, peopleRows, ctx.tasks ?? []);
   }
@@ -229,6 +230,7 @@ export default function Inbox() {
             card={card}
             project={projectLabel(card)}
             targetTitle={card.kind === 'mark_done' || card.kind === 'set_status' ? (taskOf(card.payload?.task_id)?.title ?? null) : null}
+            payload={payloadRows(card, names, t)}
             audience={audienceLine(card)}
             busy={busy.has(card.id)}
             onAccept={() => void onAccept(card)}

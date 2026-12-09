@@ -2,12 +2,12 @@
 // gets, which link is safe to render, how the audience reads, what the Edit sheet starts with and
 // what it sends back, and which toast each Accept error gets. No React, no network.
 import { AREAS, type Area } from '../../../shared/types';
-import type { DismissReason, IntakeProposal } from '../../../shared/intake';
+import { EXPIRE_DAYS, type DismissReason, type IntakeProposal } from '../../../shared/intake';
 import type { TKey } from '../i18n';
 import type { Audience } from './intake';
 import { overridesFromTask } from './intake';
 import { isUuid } from './router';
-import { shortTime } from './taskLabels';
+import { shortDay, shortTime } from './taskLabels';
 import type { TaskFormValues } from './tasks';
 
 type Tr = (key: TKey, vars?: Record<string, string | number>) => string;
@@ -41,10 +41,73 @@ export function safeHref(link: unknown): string | null {
   }
 }
 
-/** "8 Dec, 21:40" in Tashkent time, or '' for a timestamp that is not a date. */
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * "8 Dec, 21:40" in Tashkent time, "8 Dec" for a date with no time (shortTime would invent a 05:00), or ''
+ * for something that is not a date.
+ */
 export function whenOf(ts: unknown): string {
   if (typeof ts !== 'string' || Number.isNaN(Date.parse(ts))) return '';
-  return shortTime(ts);
+  return DATE_ONLY.test(ts) ? shortDay(ts) : shortTime(ts);
+}
+
+/** The host a safe link goes to, shown next to "Open source" so the destination is not a surprise (null for an unsafe link). */
+export function hostOf(link: unknown): string | null {
+  const href = safeHref(link);
+  if (!href) return null;
+  return new URL(href).hostname.replace(/^www\./, '') || null;
+}
+
+/** A card that was first seen more than EXPIRE_DAYS ago and is still open: the check that expires old cards has not run. */
+export function isOldCard(card: Pick<IntakeProposal, 'first_seen'>, now: Date): boolean {
+  const seen = Date.parse(card.first_seen);
+  return !Number.isNaN(seen) && now.getTime() - seen > EXPIRE_DAYS * 86_400_000;
+}
+
+export interface PayloadRow {
+  label: TKey;
+  value: string;
+}
+
+/**
+ * What Accept will write, as label and value rows (the card's summary is the model's one-liner; the payload is
+ * what becomes the task or project). A title or name that only repeats the summary, and any empty field, is left
+ * out. An assignee with no row in `names` shows as "someone", never as an id.
+ */
+export function payloadRows(card: Pick<IntakeProposal, 'kind' | 'payload' | 'summary'>, names: ReadonlyMap<string, string>, tr: Tr): PayloadRow[] {
+  const p = card.payload !== null && typeof card.payload === 'object' ? card.payload : {};
+  const rows: PayloadRow[] = [];
+  const add = (label: TKey, value: unknown) => {
+    const v = typeof value === 'string' ? value.trim() : '';
+    if (v) rows.push({ label, value: v });
+  };
+  const summary = str(card.summary).trim();
+  const differs = (v: unknown) => (typeof v === 'string' && v.trim() !== summary ? v : '');
+  const nameOf = (id: string) => {
+    const k = id.toLowerCase();
+    for (const [pid, name] of names) if (pid.toLowerCase() === k) return name;
+    return tr('inbox.someone');
+  };
+  switch (card.kind) {
+    case 'new_task':
+      add('task.name', differs(p.title));
+      add('task.notes', p.notes);
+      if (typeof p.due_date === 'string' && p.due_date) add('task.due', DATE_ONLY.test(p.due_date) ? shortDay(p.due_date) : p.due_date);
+      if (typeof p.assignee_id === 'string' && p.assignee_id) add('task.assignee', nameOf(p.assignee_id));
+      break;
+    case 'new_project':
+      add('project.name', differs(p.name));
+      add('project.description', p.description);
+      add('project.nextStep', p.next_step);
+      break;
+    case 'set_status':
+      if (p.status === 'todo' || p.status === 'doing' || p.status === 'blocked') add('task.status', tr(`status.${p.status}` as TKey));
+      break;
+    case 'mark_done':
+      break;
+  }
+  return rows;
 }
 
 /**

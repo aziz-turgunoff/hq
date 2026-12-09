@@ -433,6 +433,8 @@ export const ru: Record<keyof typeof en, string> = {
   'inbox.unverified': 'Не проверено',
   'inbox.unverifiedHint': 'Когда карточка создавалась, источник проверить не удалось.',
   'inbox.openLink': 'Открыть источник',
+  'inbox.old': 'Старше 14 дней',
+  'inbox.payload': 'Что запишет «Принять»',
   'inbox.accept': 'Принять',
   'inbox.acceptDone': 'Отметить готовой',
   'inbox.edit': 'Изменить…',

@@ -136,6 +136,10 @@ export type Audience = { kind: 'only_you' } | { kind: 'people'; names: string[] 
  *    project_id, assignee_id of tasks it has loaded) and the target's project and assignee are used.
  *    A target that is not in `tasks` is 'unknown': the screen must say so rather than claim 'only_you'.
  *  - new_project: 'only_you'.
+ * In a project, everyone who holds a task of visibility 'board' in it sees the whole board (hq_can_see_board,
+ * 001_schema.sql), so they see the card's task as well: the assignees of such tasks in `tasks` are listed after the
+ * members and the assignee. A task passed without `visibility` counts as board-visible (more people, never fewer).
+ * The caller must pass the project's tasks for a new_task in a project too, not only for mark_done / set_status.
  * The owner never counts as "someone else": a person with is_owner is left out when `people` carries
  * the flag (without it the owner is listed, which is the safe side). An id with no row in `people`
  * is shown by its id.
@@ -150,7 +154,7 @@ export function audienceOf(
   projects: { id: string; name: string }[],
   members: { project_id: string; person_id: string; role: 'cofounder' | 'member' }[],
   people: { id: string; name: string; is_owner?: boolean }[],
-  tasks: { id: string; project_id: string | null; assignee_id: string | null }[] = [],
+  tasks: { id: string; project_id: string | null; assignee_id: string | null; visibility?: string }[] = [],
 ): Audience {
   void projects; // kept in the signature (project names are the screen's concern); membership is what decides
   if (card.kind === 'new_project') return { kind: 'only_you' };
@@ -182,6 +186,11 @@ export function audienceOf(
     for (const m of inProject.filter((x) => x.role !== 'cofounder')) add(m.person_id);
   }
   if (assigneeId) add(assigneeId);
+  if (projectId) {
+    for (const t of tasks) {
+      if (t.assignee_id && t.project_id && lc(t.project_id) === lc(projectId) && t.visibility !== 'task') add(t.assignee_id);
+    }
+  }
 
   const byId = new Map(people.map((x) => [lc(x.id), x]));
   const names = ids.filter((id) => !byId.get(id)?.is_owner).map((id) => byId.get(id)?.name ?? id);
@@ -204,14 +213,14 @@ export function lastRunState(run: IntakeRun | null, now: Date): 'none' | 'ok' | 
 // override cannot point a card at another task.
 const OVERRIDE_KEYS = ['title', 'notes', 'project_id', 'area', 'due_date', 'assignee_id', 'waiting_flag'] as const;
 
+// '' (a cleared text or select field) is sent as null; the assignee_id key itself is always present.
+const NULLABLE_EMPTY = new Set<string>(['notes', 'project_id', 'due_date', 'assignee_id']);
+
 /**
  * The Edit sheet's values as Accept overrides: exactly the whitelisted keys, undefined left out.
  * An explicit null (no assignee) and false (not waiting) are kept: Accept reads a present
  * assignee_id key, even null, as "assignee decided".
  */
-// '' (a cleared text or select field) is sent as null; the assignee_id key itself is always present.
-const NULLABLE_EMPTY = new Set<string>(['notes', 'project_id', 'due_date', 'assignee_id']);
-
 export function overridesFromTask(values: {
   title: string;
   notes: string | null;

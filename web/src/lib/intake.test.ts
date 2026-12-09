@@ -336,6 +336,65 @@ describe('audienceOf', () => {
     });
   });
 
+  // hq_can_see_board (001): the owner, a project member, or anyone assigned a visibility='board' task in the
+  // project sees every task of it, so such a holder sees a card's task too.
+  describe('holders of a board-visibility task in the project see it as well', () => {
+    const board = (id: string, project_id: string | null, assignee_id: string | null, visibility: string) => ({ id, project_id, assignee_id, visibility });
+
+    it('a new task in a project lists them after the members', () => {
+      const tasks = [board('t1', 'p2', 'bob', 'board')];
+      const c = card({ payload: { title: 'T', project_id: 'p2' } });
+      expect(audienceOf(c, projects, members, people, tasks)).toEqual({ kind: 'people', names: ['Zafar', 'Bobur'] });
+    });
+
+    it('a holder who is already a member is not listed twice', () => {
+      const tasks = [board('t1', 'p1', 'bob', 'board'), board('t2', 'p1', 'isl', 'board')];
+      const c = card({ payload: { title: 'T', project_id: 'p1' } });
+      expect(audienceOf(c, projects, members, people, tasks)).toEqual({ kind: 'people', names: ['Islombek', 'Bobur'] });
+    });
+
+    it('only visibility board counts, only in this project, only with an assignee, never the owner', () => {
+      const tasks = [
+        board('t1', 'p2', 'bob', 'task'), // sees that one task only
+        board('t2', 'p1', 'bob', 'board'), // another project
+        board('t3', 'p2', null, 'board'), // nobody holds it
+        board('t4', 'p2', 'me', 'board'), // the owner is never "someone else"
+        board('t5', null, 'bob', 'board'), // no project
+      ];
+      const c = card({ payload: { title: 'T', project_id: 'p2' } });
+      expect(audienceOf(c, projects, members, people, tasks)).toEqual({ kind: 'people', names: ['Zafar'] });
+    });
+
+    it('a project with no members but a board holder is not only_you', () => {
+      const tasks = [board('t1', 'p3', 'bob', 'board')];
+      const c = card({ payload: { title: 'T', project_id: 'p3' } });
+      expect(audienceOf(c, projects, members, people, tasks)).toEqual({ kind: 'people', names: ['Bobur'] });
+    });
+
+    it('matches ids case-insensitively and counts a done task too', () => {
+      const tasks = [{ id: 'T1', project_id: 'P3', assignee_id: 'BOB', visibility: 'board', status: 'done' }];
+      const c = card({ payload: { title: 'T', project_id: 'p3' } });
+      expect(audienceOf(c, projects, members, people, tasks)).toEqual({ kind: 'people', names: ['Bobur'] });
+    });
+
+    it('applies to mark_done and set_status through the target task project', () => {
+      const tasks = [board('t1', 'p2', 'zed', 'task'), board('t2', 'p2', 'bob', 'board')];
+      const c = card({ kind: 'mark_done', payload: { task_id: 't1' } });
+      expect(audienceOf(c, projects, members, people, tasks)).toEqual({ kind: 'people', names: ['Zafar', 'Bobur'] });
+    });
+
+    it('a card with no project is unaffected by board holders elsewhere', () => {
+      const tasks = [board('t1', 'p1', 'bob', 'board')];
+      expect(audienceOf(card({ payload: { title: 'T' } }), projects, members, people, tasks)).toEqual({ kind: 'only_you' });
+    });
+
+    it('a task passed without visibility is treated as board-visible (more people, never fewer)', () => {
+      const tasks = [{ id: 't1', project_id: 'p2', assignee_id: 'bob' }];
+      const c = card({ payload: { title: 'T', project_id: 'p2' } });
+      expect(audienceOf(c, projects, members, people, tasks)).toEqual({ kind: 'people', names: ['Zafar', 'Bobur'] });
+    });
+  });
+
   describe('mark_done and set_status take project and assignee from the target task', () => {
     const tasks = [
       { id: 't1', project_id: 'p1', assignee_id: 'zed' },
