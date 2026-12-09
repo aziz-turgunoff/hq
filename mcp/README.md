@@ -18,9 +18,9 @@ It never sends a Telegram or any other message. `hq_overdue` only returns data.
 | `hq_add_money`, `hq_money_summary` | Add an entry, totals (UZS or USD) with per-person split |
 | `hq_add_comment` | Comment on a task (`task_id`, `body`), authored by the owner |
 | `hq_list_people` | People and their ids |
-| `hq_brain_search` | Second Brain search (`query`, `limit`) |
+| `hq_brain_search` | Second Brain search (`query`, `limit`). Taken away from the intake run (`intake/disallowed-tools.json`): it searches through this connector's own brain child, which has no client exclusion |
 | `hq_intake_start`, `hq_propose`, `hq_intake_finish` | Local-only, owner-only Inbox check: open a run, file one finding as a card (nothing changes in tasks or projects until Azizbek accepts it in the app), close the run and get the one-line report. Not in the hosted connector. See "Intake" below |
-| `hq_github_prs` | Local-only, owner-only. Read-only GitHub PRs of a repo listed in `intake/repos.json` (one PR with `number`, else those updated since `since`, default 7 days). Evidence for `mark_done` cards. Not in the hosted connector |
+| `hq_github_prs` | Local-only, owner-only. Read-only GitHub PRs of a repo listed in `intake/repos.json`. Arguments: `repo` (`owner/name`, required), `number` (one PR) and `since` (ISO date; default 7 days ago), for example `{ "repo": "aziz-turgunoff/hq", "since": "2026-12-08T04:00:00.000Z" }`. Evidence for `mark_done` cards. Not in the hosted connector |
 | `hq_delete_project`, `hq_delete_task`, `hq_delete_money` | PERMANENT delete, explicit id required. The activity log keeps the deleted project/task/money row (a project delete also logs its cascaded tasks and money; members and comments are not logged). Ask Azizbek first |
 
 Writes use the service role, which bypasses RLS. Every request sends `x-hq-actor: <HQ_ACTOR>`, so the
@@ -41,6 +41,19 @@ They are not in the hosted connector (`HOSTED_TOOL_NAMES`), and each refuses any
 owner. They are driven by the daily Inbox check in `intake/` (see `intake/README.md`); the code is
 `mcp/src/intake.ts`, `localTools.ts` and `verify.ts`.
 
+- **Home Alliance exclusion, fail closed.** Before `hq_intake_start` writes anything (no run row, no card expiry), it starts the
+  brain the way the run's brain server will start (`BRAIN_EXCLUDE_CLIENTS=cli_home_alliance`, the value `intake/mcp.intake.json`
+  sets; `probeBrainExclusion` in `mcp/src/brain.ts`), asks one `search` (limit 1, keyword mode: no embedding call) and requires
+  `structuredContent.applied_filters.exclude_clients` to contain `cli_home_alliance` exactly. Otherwise it fails with "the brain
+  does not honour the Home Alliance exclusion; deploy the brain branch feat/search-doc-ids-filter ... restart the connector"
+  (or "could not check ..." when the brain cannot be started, errors or is silent for 90 seconds) and opens no run. Once per
+  run start, not per call; the probe child is closed. The context's `checkBrainExclusion` must be wired (`index.ts` does it); a
+  context without it cannot start a run. The verification child (below) is started WITHOUT the exclusion and every Home Alliance
+  check refuses an answer whose `applied_filters.exclude_clients` is not empty. Deploy order: the brain commit `e14f2c7`
+  (with `2b0b734` before it) into the brain checkout, restart the brain, then rebuild and restart this connector. The first
+  manual run (10 Dec 2026) happened before this and its model saw Home Alliance material (41 of 92 search hits); see
+  `intake/README.md`, "Prerequisite 3", for what the brain exclusion covers (`search`, `timeline`, `get_context`,
+  `get_document`) and what it does not (`get_entity`).
 - Window: from the last `ok` run's `window_to` minus 2 hours (overlap); the first run looks back 7 days.
 - Cap: at most 10 new cards per run. Extra findings come back `held_back` and are offered to the next run.
 - Evidence is verified in code, for the two ref shapes it can read. `brain:<doc_id>`: the snippet must appear

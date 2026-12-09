@@ -5,8 +5,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { BRAIN_ARGS, INTAKE_BRAIN_ENV } from '../mcp/src/brain';
 import { TOOLS } from '../mcp/src/hq';
 import { LOCAL_TOOLS } from '../mcp/src/localTools';
+import { HOME_ALLIANCE_CLIENT_IDS } from '../shared/intake';
 
 const intake = join(dirname(fileURLToPath(import.meta.url)), '..', 'intake');
 const read = (name) => readFileSync(join(intake, name), 'utf8');
@@ -25,6 +27,19 @@ describe('intake/mcp.intake.json', () => {
     const key = env.HQ_SUPABASE_SERVICE_KEY;
     expect(key === undefined || key === '${HQ_SUPABASE_SERVICE_KEY}').toBe(true);
     expect(raw).not.toMatch(/sb_secret_|eyJ[A-Za-z0-9_-]{10,}|github_pat_|ghp_/);
+  });
+
+  it('starts the brain with the Home Alliance exclusion (BRAIN_EXCLUDE_CLIENTS=cli_home_alliance), and no other server gets it', () => {
+    expect(config.mcpServers.brain.env).toEqual({ BRAIN_EXCLUDE_CLIENTS: 'cli_home_alliance' });
+    expect(config.mcpServers.brain.env.BRAIN_EXCLUDE_CLIENTS).toBe(HOME_ALLIANCE_CLIENT_IDS.join(','));
+    expect(config.mcpServers.hq.env).not.toHaveProperty('BRAIN_EXCLUDE_CLIENTS');
+    expect(raw.match(/BRAIN_EXCLUDE_CLIENTS/g)).toHaveLength(1); // exactly one place sets it
+  });
+
+  it('is the launch the connector probes before it opens a run (same command arguments, same environment value)', () => {
+    expect(config.mcpServers.brain.command).toBe('node');
+    expect(config.mcpServers.brain.args).toEqual(BRAIN_ARGS);
+    expect(config.mcpServers.brain.env).toEqual(INTAKE_BRAIN_ENV);
   });
 
   it('has no Telegram, Google or Jira connector', () => {
@@ -66,9 +81,14 @@ describe('intake/disallowed-tools.json', () => {
     for (const w of writes) expect(list).toContain(w);
   });
 
-  it('keeps the four intake tools available and does not disallow HQ reads', () => {
+  it('takes away hq_brain_search: it reads the brain through the connector\'s own unfiltered child, a second way around the brain server\'s Home Alliance exclusion', () => {
+    expect(list).toContain('mcp__hq__hq_brain_search');
+    expect(TOOLS.find((t) => t.name === 'hq_brain_search')).toBeDefined(); // still a real tool, so the name cannot have drifted
+  });
+
+  it('keeps the four intake tools available and does not disallow the other HQ reads', () => {
     for (const t of LOCAL_TOOLS) expect(list).not.toContain(`mcp__hq__${t.name}`);
-    for (const t of TOOLS.filter((x) => x.readOnly)) expect(list).not.toContain(`mcp__hq__${t.name}`);
+    for (const t of TOOLS.filter((x) => x.readOnly && x.name !== 'hq_brain_search')) expect(list).not.toContain(`mcp__hq__${t.name}`);
   });
 });
 
@@ -108,6 +128,57 @@ describe('intake/check.md', () => {
     expect(md).toContain('ha-ppl-ecosystem');
   });
 
+  describe('the GitHub step', () => {
+    const repos = JSON.parse(read('repos.json')).repos;
+    const section = md.slice(md.indexOf('## GitHub pull requests'), md.indexOf('## What counts'));
+
+    it('names the real tool exactly once, as hq_github_prs (the runner calls it mcp__hq__hq_github_prs), and never a placeholder', () => {
+      expect(md.match(/(?<!mcp__hq__)\bhq_github_prs\b/g)).toHaveLength(1);
+      expect(md.match(/mcp__hq__hq_github_prs/g)).toHaveLength(1);
+      expect(md).not.toMatch(/placeholder/i);
+      expect(section.length).toBeGreaterThan(200); // the section exists
+      expect(section).toContain('hq_github_prs');
+    });
+
+    it('gives the arguments as the tool schema defines them, with a concrete example call', () => {
+      const schemaKeys = Object.keys(LOCAL_TOOLS.find((t) => t.name === 'hq_github_prs').schema).sort();
+      expect(schemaKeys).toEqual(['number', 'repo', 'since']);
+      for (const k of schemaKeys) expect(section).toContain(`\`${k}\``);
+      expect(section).toMatch(/\{\s*"repo":\s*"aziz-turgunoff\/hq",\s*"since":\s*"2026-12-08T04:00:00\.000Z"\s*\}/);
+      expect(section).toContain('owner/name');
+    });
+
+    it('lists the allowlisted repos itself (the run cannot read repos.json), and the list equals repos.json', () => {
+      const listed = [...section.matchAll(/^- `([\w.-]+\/[\w.-]+)`$/gm)].map((m) => m[1]);
+      expect(listed.length).toBeGreaterThan(0);
+      expect([...listed].sort()).toEqual([...repos].sort());
+    });
+
+    it('requires one call per repo for the window, before any card with a pull request as evidence, and nothing but the finish line at the end', () => {
+      expect(section).toMatch(/once for each repo/i);
+      expect(section).toMatch(/window_from/);
+      expect(section).toMatch(/before you file any card/i);
+      expect(section).toMatch(/final answer/i);
+      expect(section).toMatch(/nothing (else )?(but|than) the finish line|only the finish line/i);
+    });
+
+    it('is part of the Read step, before filing (step 4)', () => {
+      const readAt = md.indexOf('2. **Read.**');
+      const fileAt = md.indexOf('4. **File.**');
+      expect(md.indexOf('## GitHub pull requests')).toBeGreaterThan(-1);
+      expect(md.indexOf('GitHub pull requests', readAt)).toBeGreaterThan(readAt);
+      expect(readAt).toBeGreaterThan(-1);
+      expect(fileAt).toBeGreaterThan(readAt);
+      expect(md.slice(readAt, fileAt)).toMatch(/GitHub pull requests/); // step 2 points to the section
+    });
+
+    it('keeps every guard: the allowlist wording, the claim rule, and no write tool', () => {
+      expect(md).toMatch(/others are refused|outside .*repos\.json.* out of scope|allowlist/i);
+      expect(md).toMatch(/`claim`/);
+      expect(md).toMatch(/never call hq_upsert_task/i);
+    });
+  });
+
   it('loads the open tasks with limit: 1000 (the default 200 would cut the board)', () => {
     expect(md).toMatch(/open: true`? with `?limit: 1000/);
   });
@@ -133,6 +204,13 @@ describe('intake/check.md', () => {
 
 describe('intake/README.md', () => {
   const md = read('README.md');
+
+  it('documents the Home Alliance exclusion: the env default, the applied_filters check, what channels remain, the deploy order, and that the first run saw Home Alliance material', () => {
+    for (const s of ['BRAIN_EXCLUDE_CLIENTS', 'applied_filters.exclude_clients', 'get_entity', 'deploy', 'first run', 'fails closed', 'brain branch']) {
+      expect(md, s).toContain(s);
+    }
+    expect(md).toMatch(/41 of 92/);
+  });
 
   it('tells Aziz SI the contract, the restart note and that the go comes through the hub', () => {
     for (const s of ['intake/mcp.intake.json', 'disallowed-tools.json', 'NO_REPORT', 'sessionId', 'manual', 'check HQ now', 'restart', 'repos.json', 'coordination hub', 'runClaude', 'PowerShell', '--allowedTools', 'could not start the run', '#/inbox', 'chrome', 'neutral', 'hq/repo/mcp/run.mjs']) {

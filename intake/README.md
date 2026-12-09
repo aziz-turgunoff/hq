@@ -15,18 +15,49 @@ checkout has no intake tools (`hq_intake_start`, `hq_propose`, `hq_intake_finish
 `feat/intake-inbox` branch is merged to `main` and the connector is rebuilt and restarted (the launcher rebuilds
 on start; a connector already running keeps its old code). Without that, a run has no intake tools.
 
-## Prerequisite 2: the brain needs the `doc_ids` search filter
+## Prerequisite 2: the brain needs the `doc_ids` filter and the client exclusion
 
 The connector checks that no chunk of a cited brain document carries the Home Alliance client by asking the brain's
 `search` to look at that one document (`doc_ids`) and the Home Alliance client. That filter exists on the brain branch
-`feat/search-doc-ids-filter`, commit `2b0b734` (in `C:/Users/azizbek/Desktop/claude/2nd-brain/wt-search-doc-ids`, local
-commit, not pushed), which is cut from `github/main`. HQ spawns the brain from the checkout
+`feat/search-doc-ids-filter` (in `C:/Users/azizbek/Desktop/claude/2nd-brain/wt-search-doc-ids`, local commits, not pushed),
+which is cut from `github/main`: commit `2b0b734` adds `doc_ids` and `applied_filters`, commit `e14f2c7` adds the
+Home Alliance exclusion (next section). HQ spawns the brain from the checkout
 `C:/Users/azizbek/Desktop/claude/2nd-brain/second-brain` (currently on branch `merge/telegram-access`), so "deploy the new
 brain" means, in this order, all done by the owner:
 
-1. cherry-pick `2b0b734` into that checkout (one conflict is expected, in `CHANGELOG` only);
+1. cherry-pick `2b0b734`, then `e14f2c7`, into that checkout (one conflict is expected in `CHANGELOG`, and possibly in
+   `STATUS`, only);
 2. restart the brain;
-3. restart the HQ connector.
+3. restart the HQ connector (it must be rebuilt and restarted with this branch's code before a run can start at all).
+
+## Prerequisite 3: Home Alliance is kept out of the model's view (the brain exclusion)
+
+The first manual run (10 Dec 2026, run `48183113`) showed that the model's own brain `search` was unfiltered: 41 of 92 hits
+(15 documents) were tagged `cli_home_alliance`. Nothing was filed from them, but the material was in the model's context. So
+the first run's model saw Home Alliance material; every run after this change is meant not to.
+
+- `mcp.intake.json` starts the model's `brain` server with `BRAIN_EXCLUDE_CLIENTS=cli_home_alliance`. The brain (commit
+  `e14f2c7`) then always leaves that client out of `search` (every mode, beside every other filter) and `timeline`, and refuses
+  `get_context`, `get_document` and `brain://doc` for a document with any chunk (or its filing) under that client. The model
+  cannot lift it (`search`'s own `exclude_clients` only adds) and cannot forget it (it is the server's setting). A name that does
+  not resolve refuses the call instead of searching without the exclusion.
+- **The connector fails closed.** `hq_intake_start` first starts the brain the way the run's brain will start (same env var), asks
+  one tiny `search` (limit 1, keyword mode) and requires `structuredContent.applied_filters.exclude_clients` to contain
+  `cli_home_alliance` exactly. If the brain does not report it (an older brain ignores the variable), answers an error, cannot be
+  started or does not answer within 90 seconds, `hq_intake_start` fails with "the brain does not honour the Home Alliance
+  exclusion; deploy ..." and opens no run and writes nothing; the run answers `HQ check failed: could not start the run`. So
+  deploying the brain commit comes BEFORE the next run, and a run on a brain without it cannot start.
+- `hq_brain_search` is taken away from the run (`disallowed-tools.json`): it searches through the connector's own verification
+  child, which must see Home Alliance chunks (that is how it rejects them) and so cannot exclude them. The model has the
+  brain's own `search` for that.
+- **Not covered, so the model can still be handed Home Alliance text there:** `get_entity` (and `brain://entity/{id}`): the AI
+  profile summary and notes of an entity, and its most recent snippets; asking for the Home Alliance client itself, one of its
+  projects or its people returns them. `list_entities` returns names only. An untagged chunk of a document that has a tagged
+  chunk elsewhere is still returned by `search` and `timeline` (the document itself is refused by `get_document` and
+  `get_context`). A chunk indexed before its project was moved under Home Alliance keeps its old tags until a reindex.
+- The connector's own verification child (the Home Alliance checks on a cited document) is started WITHOUT the exclusion, on
+  purpose: it must see those chunks. Do not set `BRAIN_EXCLUDE_CLIENTS` in the brain's `.env` (every brain process of that
+  checkout would read it); the checks refuse any answer that shows an exclusion was applied.
 
 Until the running brain has the filter, every brain-sourced finding is rejected with a reason that says so (GitHub
 findings still work). This is on purpose: without the filter the check cannot see a Home Alliance chunk that is not the
@@ -38,7 +69,7 @@ than the document and the Home Alliance client) is rejected as "the brain answer
 | File | Purpose |
 | --- | --- |
 | `check.md` | The procedure the model follows. Versioned with the code: changing the rules is a commit here |
-| `mcp.intake.json` | The only connectors the run gets: `brain` and `hq` (actor `aziz-si`). No Telegram, Google, Jira or Chrome |
+| `mcp.intake.json` | The only connectors the run gets: `brain` (started with `BRAIN_EXCLUDE_CLIENTS=cli_home_alliance`, see Prerequisite 3) and `hq` (actor `aziz-si`). No Telegram, Google, Jira or Chrome |
 | `disallowed-tools.json` | JSON array of tools taken away at the CLI: brain writes, every HQ write tool, and the built-ins that write, run commands, reach the network, spawn agents or schedule (Bash, PowerShell, Write, Edit, NotebookEdit, WebFetch, WebSearch, Read, Glob, Grep, Agent, Task, SendMessage, Monitor, Cron*, RemoteTrigger, ...) |
 | `repos.json` | The GitHub repos `hq_github_prs` may read: Azizbek's own repos and the collaborator repos he works in, none of them Home Alliance work (see "GitHub allowlist" below) |
 
@@ -58,8 +89,8 @@ A reminder `kind: "intake"` in `data/reminders.json` that, when due, calls `runC
 - `disallowedTools`: the array in `disallowed-tools.json`, read at run time. **Recommended instead: an
   allowlist** (`--tools` / `--allowedTools`) for the `intake` kind: only `hq_intake_start`, `hq_propose`,
   `hq_intake_finish`, `hq_github_prs`, the HQ read tools (`hq_today`, `hq_list_projects`, `hq_get_project`,
-  `hq_list_tasks`, `hq_list_people`, `hq_overdue`, `hq_money_summary`, `hq_brain_search`; all prefixed
-  `mcp__hq__`) and the brain's `search`, `timeline`, `get_context`, `get_document` (`mcp__brain__`). The run
+  `hq_list_tasks`, `hq_list_people`, `hq_overdue`, `hq_money_summary`; all prefixed
+  `mcp__hq__`; NOT `hq_brain_search`, see Prerequisite 3) and the brain's `search`, `timeline`, `get_context`, `get_document` (`mcp__brain__`). The run
   reads untrusted chat text under `bypassPermissions`, and a denylist is only as complete as the CLI's built-in
   tool list on the day it was written (this Windows setup, for instance, has a `PowerShell` tool as well as
   `Bash`). **If the allowlist is not done, the denylist must be re-checked against the CLI's built-in tool set
@@ -109,6 +140,8 @@ Read these files in `dean-ai/app` first (read-only, do not edit anything else):
   if that changes. The brain must report the filters it applied; an older brain that does not makes every brain finding
   rejected until it is deployed. Not covered: a document the brain never tagged as Home Alliance and that is not under the
   listed paths looks clean to every check.
+- Home Alliance is also kept out of what the model reads, not only out of what it can file: the brain it searches is started
+  with the client excluded and a run does not start unless the connector has seen the brain report that (Prerequisite 3).
 - New findings are not written to HQ until Azizbek accepts them in the Inbox. The run only proposes.
 - A tool error for an unknown or already finished run is a real error: the run finishes `failed`.
 - The connector reads `intake/repos.json` once at startup. **Editing it needs a restart of the connector** (a

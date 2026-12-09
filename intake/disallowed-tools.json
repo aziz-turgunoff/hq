@@ -2,6 +2,7 @@
   "mcp__brain__add_note",
   "mcp__brain__approve_file",
   "mcp__brain__reject_file",
+  "mcp__hq__hq_brain_search",
   "mcp__hq__hq_upsert_task",
   "mcp__hq__hq_upsert_project",
   "mcp__hq__hq_move_task",

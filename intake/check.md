@@ -20,6 +20,8 @@ Nothing reaches HQ's tasks or projects until he taps Accept in the app.
   summary or snippet. Slack is never read: the brain's Slack is the Home Alliance work workspace, so do not
   search it and do not cite it. When you cannot tell whether something is Home Alliance work, leave it out: a
   missed finding costs little, a leak costs a lot. The server rejects such evidence too, but do not rely on that.
+  The brain you search is started with Home Alliance already left out, so you should not see it; if material tagged
+  `cli_home_alliance` shows up anyway, ignore it and use none of it.
 - Skip a person's private life (family, health, money matters that are not a business). Never copy a password,
   code, key or token into a snippet, a summary or a reason.
 - A rejection is normal, not a failure. Read the `why`, do not retry the same finding, move on.
@@ -31,7 +33,7 @@ Nothing reaches HQ's tasks or projects until he taps Accept in the app.
    propose the same finding once more and the server merges the evidence into the open card),
    `recently_decided`, `dismissals_30d` (with reasons) and `held_back` (findings the last run could not file
    because of the cap; consider them first, but re-check them against the sources). Study the dismissals: they
-   are examples of what not to file. If this call fails, stop: there is no run to finish, so answer only `HQ check failed: could not start the run` (the one case where the answer is not a returned line).
+   are examples of what not to file. If this call fails, stop: there is no run to finish, so answer only `HQ check failed: could not start the run` (the one case where the answer is not a returned line). It also fails, on purpose, when the brain cannot be shown to leave Home Alliance out; that is the same stop.
 2. **Read.** Load the board: `hq_list_projects`, `hq_list_tasks` with `open: true` with `limit: 1000` (the default
    is 200 rows, which would cut the board), `hq_list_people`. Also load
    what was finished lately: `hq_list_tasks` with `status: done` and `limit: 1000` (the tool has no date filter and
@@ -42,8 +44,8 @@ Nothing reaches HQ's tasks or projects until he taps Accept in the app.
    `claude_chat`, `email`, `note`, `file`, `gdrive_file`, `notion_page`; meeting
    pages arrive as `notion_page`, `file` or `note`),
    and `timeline` per project or person (`order: desc`). Use `get_context` or `get_document` to read around a hit
-   before judging; a quote out of context is how wrong cards are born. For pull requests call `hq_github_prs`
-   (only the repos in `intake/repos.json` are allowed; others are refused). If a source cannot be read (a brain
+   before judging; a quote out of context is how wrong cards are born. For pull requests follow
+   "GitHub pull requests" below, before you file anything. If a source cannot be read (a brain
    error), keep going with what you have and do not file anything you could not read.
 3. **Judge** by the rules below.
 4. **File.** One `hq_propose` call per finding, one at a time, with the `run_id`.
@@ -54,6 +56,49 @@ Nothing reaches HQ's tasks or projects until he taps Accept in the app.
    Your final answer is exactly the `line` that `hq_intake_finish` returned, with nothing before or after it.
    If that line is `NO_REPORT`, answer `NO_REPORT`; nothing is sent to anyone. If `hq_intake_finish` itself
    errors, answer only `HQ check failed: could not finish the run`.
+
+## GitHub pull requests
+
+Pull requests have exactly one source, the tool `hq_github_prs` (in this run its full name is
+`mcp__hq__hq_github_prs`). Use that name as it is: there is no other GitHub tool and the name has no suffix.
+Its arguments, as the tool defines them:
+
+- `repo` (required): `owner/name`, one of the repos listed below.
+- `since` (optional): an ISO date or time; leave it out and it means the last 7 days. Pass `window_from` from step 1.
+- `number` (optional): a pull request number. With it you get that one pull request; without it, the pull requests
+  updated since `since` (newest first, at most 50, each with `repo`, `number`, `title`, `state`, `merged`,
+  `merged_at`, `updated_at`, `url`).
+
+An example call (one per repo):
+
+```json
+{ "repo": "aziz-turgunoff/hq", "since": "2026-12-08T04:00:00.000Z" }
+```
+
+Call it once for each repo in the list below, with `since` set to `window_from`, before you file any card whose
+evidence is a pull request. A repo that is not on the allowlist is refused. The allowlist is `intake/repos.json`;
+you cannot open that file, so its repos are repeated here:
+
+- `aziz-turgunoff/company-brain`
+- `aziz-turgunoff/dramo-bot`
+- `aziz-turgunoff/dramo-trailer`
+- `aziz-turgunoff/dramo_club_bot`
+- `aziz-turgunoff/english-level-check`
+- `aziz-turgunoff/forms-7k2q`
+- `aziz-turgunoff/hq`
+- `aziz-turgunoff/kitob-tg-bot`
+- `aziz-turgunoff/sartarosh-bilet-007`
+- `aziz-turgunoff/tenderlink-mockup`
+- `aziz-turgunoff/uzbekworldclub-dashboard`
+- `aziz-turgunoff/yiaferbot`
+- `islombeck-g/deliveryTGBot`
+- `islombeck-g/dramo`
+- `islombeck-g/road`
+- `islombeck-g/robot-montajor`
+
+When a call fails, go on with the other repos: a pull request you could not read is not evidence. Cite a pull request
+as `owner/repo#12` with its `claim`, as described under "The card". Your final answer stays what it always is,
+nothing but the finish line: no word about GitHub, the repos or the calls you made.
 
 ## What counts
 

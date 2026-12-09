@@ -6,7 +6,10 @@
         "--import",
         "file:///C:/Users/azizbek/Desktop/claude/2nd-brain/second-brain/node_modules/tsx/dist/loader.mjs",
         "C:/Users/azizbek/Desktop/claude/2nd-brain/second-brain/apps/mcp-server/src/stdio.ts"
-      ]
+      ],
+      "env": {
+        "BRAIN_EXCLUDE_CLIENTS": "cli_home_alliance"
+      }
     },
     "hq": {
       "command": "node",
