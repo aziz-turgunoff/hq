@@ -754,3 +754,45 @@ describe('brain getDocument: any chunk of the document may carry the Home Allian
     });
   });
 });
+
+describe('brain getDocument: a verification child that carries a client exclusion proves nothing (fail closed)', () => {
+  // The verification child must see Home Alliance chunks to reject them. It is started with safeEnv(), which never sets
+  // BRAIN_EXCLUDE_CLIENTS; but a brain whose own .env sets it would hide exactly the chunks the checks look for, and
+  // "no Home Alliance hit" would then pass a Home Alliance document. Its applied_filters say so, and the check refuses.
+  const withExclusion = <T extends { structuredContent: Record<string, unknown> }>(r: T, ids: unknown = ['cli_home_alliance']): T => ({
+    ...r,
+    structuredContent: { ...r.structuredContent, applied_filters: { ...((r.structuredContent.applied_filters as object | undefined) ?? {}), exclude_clients: ids } },
+  });
+
+  it('the chunk-scope search', async () => {
+    const b = fakeBrain({ search: () => withExclusion(searchAnswer(hit('doc_1'))) });
+    await expect(b.brain.getDocument('doc_1')).rejects.toThrow(/client exclusion/);
+  });
+
+  it('the Home-Alliance-filtered search', async () => {
+    const b = fakeBrain({ haSearch: () => withExclusion(searchAnswer()) });
+    await expect(b.brain.getDocument('doc_1')).rejects.toThrow(/client exclusion/);
+  });
+
+  it('the one-document search', async () => {
+    const b = fakeBrain({ docSearch: (a) => withExclusion(docSearchAnswer(a)) });
+    await expect(b.brain.getDocument('doc_1')).rejects.toThrow(/client exclusion/);
+  });
+
+  it('any exclusion counts, not only Home Alliance', async () => {
+    const b = fakeBrain({ docSearch: (a) => withExclusion(docSearchAnswer(a), ['cli_other']) });
+    await expect(b.brain.getDocument('doc_1')).rejects.toThrow(/client exclusion/);
+  });
+
+  it('through the verifier the throw reaches the caller, which rejects the finding', async () => {
+    const b = fakeBrain({ docSearch: (a) => withExclusion(docSearchAnswer(a)) });
+    const verify = createVerifier({ brainGet: (id, hint) => b.brain.getDocument(id, hint), github: createGithub({ repos: [], run: async () => '{}' }) });
+    await expect(verify(brainEv({ ref: 'brain:doc_1' }))).rejects.toThrow(/client exclusion/);
+  });
+
+  it('an empty list, or a brain without the exclusion at all, is the normal case and still passes', async () => {
+    const empty = fakeBrain({ docSearch: (a) => withExclusion(docSearchAnswer(a), []), haSearch: () => withExclusion(searchAnswer(), []) });
+    await expect(empty.brain.getDocument('doc_1')).resolves.not.toBeNull();
+    await expect(fakeBrain().brain.getDocument('doc_1')).resolves.not.toBeNull();
+  });
+});

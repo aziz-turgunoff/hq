@@ -501,10 +501,21 @@ function carriedOver(runs: { status: string; held_back: string | null }[]): stri
  * looks back 7 days. A failed or unfinished run never moves it, so nothing is skipped. Open cards
  * older than 14 days expire first (marked expired, not applied), and a run still 'running' after 12
  * hours is closed as failed with the error 'abandoned' (a crashed run must not linger).
+ * Before any of that it proves the brain the run will use hides Home Alliance (ctx.checkBrainExclusion, once per start): a brain
+ * that does not, or a probe that fails or is not wired, means no run is opened and nothing at all is written.
  */
 export async function intakeStart(ctx: HqContext, input: { trigger: 'schedule' | 'catchup' | 'manual' }): Promise<IntakeStartResult> {
   requireOwner(ctx);
   if (!(TRIGGERS as readonly unknown[]).includes(input?.trigger)) throw new HqError('intake start: trigger must be schedule, catchup or manual', 'bad_input');
+  if (!ctx.checkBrainExclusion) {
+    throw new HqError('intake start: no run was opened: the brain exclusion check is not configured on this connector, so it cannot be shown that the brain hides Home Alliance', 'unavailable');
+  }
+  try {
+    await ctx.checkBrainExclusion();
+  } catch (e) {
+    if (e instanceof HqError) throw e;
+    throw new HqError(`intake start: no run was opened: ${String((e as Error)?.message ?? 'the brain exclusion check failed').slice(0, 600)}`, 'unavailable');
+  }
   const nowMs = ctx.now().getTime();
 
   const expired = await ctx.db

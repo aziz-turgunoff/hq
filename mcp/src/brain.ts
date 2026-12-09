@@ -30,12 +30,94 @@ export interface BrainClientLike {
 
 export type BrainConnect = () => Promise<BrainClientLike>;
 
-const defaultConnect: BrainConnect = async () => {
-  const transport = new StdioClientTransport({ command: process.execPath, args: BRAIN_ARGS, cwd: BRAIN_CWD, env: safeEnv(), stderr: 'ignore' });
+const connectBrain = async (env: Record<string, string>): Promise<BrainClientLike> => {
+  const transport = new StdioClientTransport({ command: process.execPath, args: BRAIN_ARGS, cwd: BRAIN_CWD, env, stderr: 'ignore' });
   const client = new Client({ name: 'hq-mcp', version: '0.1.0' });
   await client.connect(transport);
   return client as unknown as BrainClientLike;
 };
+
+/** The verification child: no exclusion (safeEnv never carries BRAIN_EXCLUDE_CLIENTS), because its Home Alliance checks must see that client. */
+const defaultConnect: BrainConnect = () => connectBrain(safeEnv());
+
+// ---------------------------------------------------------------- the run's brain: Home Alliance excluded, and proven before a run
+
+/**
+ * What the intake run's brain server is started with: intake/mcp.intake.json sets exactly this on its `brain` server (a test pins
+ * the two together) and the start-of-run probe below starts the brain with it. The brain leaves these clients out of search,
+ * timeline, get_context and get_document (apps/mcp-server, BRAIN_EXCLUDE_CLIENTS).
+ */
+export const INTAKE_BRAIN_ENV: Readonly<Record<string, string>> = Object.freeze({ BRAIN_EXCLUDE_CLIENTS: HOME_ALLIANCE_CLIENT_IDS.join(',') });
+
+/** The probe child's environment: the same minimal allowlist as the verification child (never an HQ key), plus the exclusion. */
+export function intakeBrainEnv(src: Record<string, string | undefined> = process.env): Record<string, string> {
+  return { ...safeEnv(src), ...INTAKE_BRAIN_ENV };
+}
+
+const connectIntakeBrain: BrainConnect = () => connectBrain(intakeBrainEnv());
+
+/**
+ * Fixed text, no brain data in it: an older brain (without BRAIN_EXCLUDE_CLIENTS and applied_filters.exclude_clients) ignores the
+ * environment variable and answers searches with Home Alliance material, so the run must not start. The owner reads this.
+ */
+export const BRAIN_EXCLUSION_NOT_HONOURED_REASON =
+  'the brain does not honour the Home Alliance exclusion; deploy the brain branch feat/search-doc-ids-filter (it adds BRAIN_EXCLUDE_CLIENTS and applied_filters.exclude_clients) into the brain checkout, restart the connector, then run again';
+
+class BrainExclusionNotHonoured extends Error {
+  constructor(detail: string) {
+    super(`${BRAIN_EXCLUSION_NOT_HONOURED_REASON} (${detail})`);
+  }
+}
+
+const PROBE_TIMEOUT_MS = 90_000; // a cold tsx start of the brain plus one Qdrant query
+const PROBE_QUERY = 'hq360 intake probe';
+
+/**
+ * Once per run start (hq_intake_start calls it before opening a run row): start the brain the way the run's brain server will start,
+ * ask it one tiny search (limit 1, keyword mode: no embedding call) and require structuredContent.applied_filters.exclude_clients to
+ * contain `cli_home_alliance` exactly. A brain that does not report it (an older one), reports another list, answers text only,
+ * errors, cannot be started or does not answer in time makes the run fail to start. The probe child is always closed.
+ */
+export async function probeBrainExclusion(connect: BrainConnect = connectIntakeBrain, timeoutMs = PROBE_TIMEOUT_MS): Promise<void> {
+  let client: BrainClientLike | null = null;
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`the brain did not answer within ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+  });
+  const ask = (async () => {
+    const c = await connect();
+    if (finished) {
+      await c.close().catch(() => {}); // the probe gave up while the brain was still starting: do not leave the child behind
+      throw new Error('the probe was abandoned');
+    }
+    client = c;
+    return c.callTool({ name: 'search', arguments: { query: PROBE_QUERY, limit: 1, mode: 'keyword' } });
+  })();
+  ask.catch(() => {}); // when the timeout wins, a late failure of the call is not an unhandled rejection
+  try {
+    const result = await Promise.race([ask, timeout]);
+    const answerText = textOf(result); // throws when the tool reports an error
+    const sc = (result as { structuredContent?: unknown }).structuredContent;
+    if (!sc || typeof sc !== 'object') throw new BrainExclusionNotHonoured(`the answer has no structured result: "${answerText.replace(/\s+/g, ' ').slice(0, 160)}"`);
+    const applied = (sc as { applied_filters?: unknown }).applied_filters;
+    const excluded = applied && typeof applied === 'object' ? (applied as { exclude_clients?: unknown }).exclude_clients : undefined;
+    if (!Array.isArray(excluded) || !HOME_ALLIANCE_CLIENT_IDS.every((id) => excluded.includes(id))) {
+      throw new BrainExclusionNotHonoured('applied_filters.exclude_clients does not list the Home Alliance client');
+    }
+    const results = (sc as { results?: unknown }).results;
+    if (Array.isArray(results) && results.some((r) => HOME_ALLIANCE_CLIENT_IDS.some((id) => Array.isArray((r as { client_ids?: unknown })?.client_ids) && (r as { client_ids: unknown[] }).client_ids.includes(id)))) {
+      throw new BrainExclusionNotHonoured('a result carries the Home Alliance client although it was reported as excluded');
+    }
+  } catch (e) {
+    if (e instanceof BrainExclusionNotHonoured) throw e;
+    throw new Error(`could not check that the brain honours the Home Alliance exclusion (${String((e as Error)?.message ?? e).slice(0, 200)})`);
+  } finally {
+    finished = true;
+    clearTimeout(timer);
+    if (client) await (client as BrainClientLike).close().catch(() => {});
+  }
+}
 
 class ToolFailed extends Error {}
 
@@ -169,6 +251,20 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
     if (!sc || typeof sc !== 'object') throw new Error(`brain ${what}: no structured answer`);
     return sc as Record<string, unknown>;
   };
+  /**
+   * The checks below look for Home Alliance chunks. A brain child that applied a client exclusion would hide exactly those, and "no
+   * hit" would pass a Home Alliance document, so such an answer proves nothing. This child is started without BRAIN_EXCLUDE_CLIENTS
+   * (safeEnv); the report in applied_filters catches an exclusion that came from elsewhere (the brain's own .env). An older brain
+   * reports none (absent): it cannot exclude, so absent is fine.
+   */
+  const noExclusion = (answer: Record<string, unknown>): void => {
+    const applied = answer.applied_filters && typeof answer.applied_filters === 'object' ? (answer.applied_filters as Record<string, unknown>) : undefined;
+    const excluded = applied?.exclude_clients;
+    if (excluded === undefined) return;
+    if (!Array.isArray(excluded) || excluded.length > 0) {
+      throw new Error('brain search: the brain applied a client exclusion, so a Home Alliance check proves nothing (the verification brain must run without BRAIN_EXCLUDE_CLIENTS)');
+    }
+  };
 
   /** The client ids the brain links a project to (its client, then its parent project's, a few hops up); throws when the project cannot be resolved. */
   async function clientsOfProject(projectId: string, seen = new Set<string>(), hops = 0): Promise<string[]> {
@@ -199,7 +295,9 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
    * for this document at all is "cannot check", not "clean".
    */
   async function chunkScope(docId: string, query: string): Promise<string[]> {
-    const results = structured(await callResult('search', { query: query.slice(0, 500), limit: 30 }), 'search').results;
+    const scoped = structured(await callResult('search', { query: query.slice(0, 500), limit: 30 }), 'search');
+    noExclusion(scoped);
+    const results = scoped.results;
     if (!Array.isArray(results)) throw new Error('brain search: unexpected shape');
     const ids: string[] = [];
     let hits = 0;
@@ -227,6 +325,7 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
       await callResult('search', { query: query.slice(0, 500), limit: 30, clients: [HOME_ALLIANCE_NAME, ...HOME_ALLIANCE_CLIENT_IDS] }),
       'search',
     );
+    noExclusion(answer);
     if (!Array.isArray(answer.results) || !Array.isArray(answer.unresolved)) throw new Error('brain search: unexpected shape');
     if (answer.unresolved.length > 0) {
       throw new Error(`brain search: the Home Alliance client did not resolve (${answer.unresolved.map(String).join(', ').slice(0, 100)}), so its documents cannot be told apart`);
@@ -248,6 +347,7 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
       await callResult('search', { query: query.slice(0, 500), limit: 1, mode: 'dense', clients: [HOME_ALLIANCE_NAME, ...HOME_ALLIANCE_CLIENT_IDS], doc_ids: [docId] }),
       'search',
     );
+    noExclusion(answer);
     if (!Array.isArray(answer.results) || !Array.isArray(answer.unresolved)) throw new Error('brain search: unexpected shape');
     if (answer.unresolved.length > 0) {
       throw new Error(`brain search: the Home Alliance client did not resolve (${answer.unresolved.map(String).join(', ').slice(0, 100)}), so its chunks cannot be told apart`);

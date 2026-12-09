@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { createBrainSearch } from './brain';
+import { createBrainSearch, probeBrainExclusion } from './brain';
 import { STALE_MESSAGE, staleGuard } from './fresh';
 import { TOOLS, configFromEnv, createHqClient, makeRateFetcher, type HqConfig } from './hq';
 import { LOCAL_TOOLS, buildIntakeDeps, loadRepoAllowlist, type LocalContext } from './localTools';
@@ -33,6 +33,8 @@ const ctx: LocalContext = {
   verify: intake.verify,
   github: intake.github,
   actor: cfg.actor, // recorded on every intake run (intake_runs.actor); the intake tools refuse without it
+  // hq_intake_start starts the brain the way the run will (Home Alliance excluded) and opens no run unless it proves the exclusion
+  checkBrainExclusion: () => probeBrainExclusion(),
 };
 
 const isStale = staleGuard();

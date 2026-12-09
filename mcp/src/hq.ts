@@ -96,6 +96,11 @@ export interface HqContext {
   verify?: EvidenceVerifier;
   /** Local connector only: who runs it (HQ_ACTOR), recorded on intake runs. */
   actor?: Actor;
+  /**
+   * Local connector only: proves, before a run row is opened, that the brain the run will use hides the excluded client; rejects
+   * otherwise. Absent = no run starts (fail closed). Implemented in brain.ts (probeBrainExclusion); this file only names the type.
+   */
+  checkBrainExclusion?: () => Promise<void>;
 }
 
 /**

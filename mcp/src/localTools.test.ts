@@ -38,6 +38,7 @@ const ctxOf = (over: Partial<LocalContext> = {}): LocalContext => ({
   rate: async () => null,
   verify: async () => 'verified',
   actor: 'aziz-si',
+  checkBrainExclusion: async () => {},
   ...over,
 });
 
@@ -176,6 +177,25 @@ describe('handlers delegate to the intake core', () => {
     expect(run.trigger).toBe('manual');
   });
 
+  it('hq_intake_start fails and opens no run when the brain does not honour the Home Alliance exclusion (the tool error is the reason)', async () => {
+    const db = seeded();
+    const ctx = ctxOf({
+      db: db.db,
+      checkBrainExclusion: async () => {
+        throw new Error('the brain does not honour the Home Alliance exclusion; deploy the brain branch feat/search-doc-ids-filter');
+      },
+    });
+    await expect(tool('hq_intake_start').run(ctx, { trigger: 'manual' })).rejects.toThrow(/does not honour the Home Alliance exclusion; deploy/);
+    expect(db.tables.intake_runs).toHaveLength(0);
+    expect(db.calls).toHaveLength(0);
+  });
+
+  it('hq_intake_start refuses a connector with no exclusion probe wired', async () => {
+    const db = seeded();
+    await expect(tool('hq_intake_start').run(ctxOf({ db: db.db, checkBrainExclusion: undefined }), { trigger: 'manual' })).rejects.toThrow(/exclusion/i);
+    expect(db.tables.intake_runs).toHaveLength(0);
+  });
+
   it('hq_propose and hq_intake_finish run through the same context (verifier is called)', async () => {
     const db = seeded();
     const calls: string[] = [];
@@ -277,6 +297,8 @@ describe('index.ts wiring (source check: index.ts is a script and cannot be impo
     expect(index).toMatch(/actor:\s*cfg\.actor/);
     expect(index).toMatch(/verify:\s*intake\.verify/);
     expect(index).toMatch(/github:\s*intake\.github/);
+    expect(index).toMatch(/checkBrainExclusion:\s*\(\)\s*=>\s*probeBrainExclusion\(\)/); // the fail-closed probe of the brain the run will start
+    expect(index).toMatch(/import \{[^}]*probeBrainExclusion[^}]*\} from '\.\/brain'/);
     expect(index).toMatch(/\[\.\.\.TOOLS,\s*\.\.\.LOCAL_TOOLS\]/);
     expect(index).toMatch(/getDocument\(id, hint\)/); // the hint is forwarded to the brain
   });

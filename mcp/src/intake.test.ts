@@ -79,6 +79,7 @@ function setup(tables: Record<string, Row[]> = {}, extra: Partial<HqContext> = {
     rate: async () => null,
     viewer: { kind: 'service-owner' },
     actor: 'aziz-si',
+    checkBrainExclusion: async () => {}, // the brain honours the Home Alliance exclusion (the guard tests below replace it)
     ...extra,
   };
   return { ...f, ctx, setNow: (iso: string) => void (clock = iso) };
@@ -1258,6 +1259,59 @@ describe('intakeFinish', () => {
 });
 
 // ---------------------------------------------------------------- who may call
+
+describe('intakeStart: the brain must honour the Home Alliance exclusion (fail closed, before any run row)', () => {
+  const REASON = 'the brain does not honour the Home Alliance exclusion; deploy the brain branch';
+
+  it('probes once per start, before anything is read or written', async () => {
+    const seen: number[] = [];
+    const t = setup({}, {});
+    t.ctx.checkBrainExclusion = async () => void seen.push(t.calls.length);
+    await intakeStart(t.ctx, { trigger: 'schedule' });
+    expect(seen).toEqual([0]); // one probe, and the database had not been touched when it ran
+    await intakeStart(t.ctx, { trigger: 'schedule' });
+    expect(seen).toHaveLength(2); // once per start, not cached across runs
+  });
+
+  it('a brain that does not honour it: the start fails with the reason and opens no run, expires nothing, writes nothing', async () => {
+    const t = setup({ intake_proposals: [cardRow({ first_seen: ago(20), last_seen: ago(20) })] }, {});
+    t.ctx.checkBrainExclusion = async () => {
+      throw new Error(REASON);
+    };
+    await expect(intakeStart(t.ctx, { trigger: 'manual' })).rejects.toMatchObject({ name: 'HqError', code: 'unavailable', message: expect.stringContaining(REASON) });
+    expect(runsOf(t.tables)).toHaveLength(0);
+    expect(t.calls).toHaveLength(0); // not even the housekeeping writes (old cards stay as they were)
+    expect(cardsOf(t.tables)[0]).toMatchObject({ status: 'open' });
+  });
+
+  it('a probe that errors fails closed the same way', async () => {
+    const t = setup({}, {});
+    t.ctx.checkBrainExclusion = async () => {
+      throw new Error('could not check that the brain honours the Home Alliance exclusion (spawn ENOENT)');
+    };
+    await expect(intakeStart(t.ctx, { trigger: 'schedule' })).rejects.toThrow(/could not check.*spawn ENOENT/);
+    expect(runsOf(t.tables)).toHaveLength(0);
+  });
+
+  it('a context with no probe at all fails closed too (nothing is wired, nothing runs)', async () => {
+    const t = setup({}, {});
+    delete t.ctx.checkBrainExclusion;
+    await expect(intakeStart(t.ctx, { trigger: 'schedule' })).rejects.toMatchObject({ name: 'HqError', code: 'unavailable', message: expect.stringMatching(/exclusion/i) });
+    expect(runsOf(t.tables)).toHaveLength(0);
+    expect(t.calls).toHaveLength(0);
+  });
+
+  it('does not spawn anything for a viewer who may not start a run, or for a bad trigger', async () => {
+    let probes = 0;
+    const person = setup({}, { viewer: { kind: 'person', personId: OWNER, isOwner: true } });
+    person.ctx.checkBrainExclusion = async () => void probes++;
+    await expect(intakeStart(person.ctx, { trigger: 'manual' })).rejects.toMatchObject({ code: 'forbidden' });
+    const bad = setup({}, {});
+    bad.ctx.checkBrainExclusion = async () => void probes++;
+    await expect(intakeStart(bad.ctx, { trigger: 'hourly' as never })).rejects.toMatchObject({ code: 'bad_input' });
+    expect(probes).toBe(0);
+  });
+});
 
 describe('not_for_person', () => {
   it('not_for_person: every function refuses a person viewer, before touching the database', async () => {
