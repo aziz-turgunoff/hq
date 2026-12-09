@@ -902,6 +902,540 @@ begin
     if ok then raise exception 'FAIL % anon can execute %', v_check, v_text; end if;
   end loop;
 
+  -- ============================================================ auto-intake inbox (migration 007)
+  -- Two owner-only tables of proposed changes and the function that applies a card. Rows are made
+  -- as service_role (the connector); everything else is checked as the identities above. This
+  -- section has its own block and names, so it only adds to the suite. Expected errors are caught
+  -- with `exception when others` and compared by sqlstate and message.
+  -- The tasks trigger sets updated_at := now() (the transaction's start). So a task a card should
+  -- find "unchanged" is inserted with an updated_at in the past, which is also the card's baseline,
+  -- and a "changed since" task is changed after its card was made, which moves updated_at to now().
+  declare
+    i_ev     constant jsonb := '[{"source":"telegram","ref":"rls-test","at":"2026-12-08T21:40:00Z","snippet":"s"}]';
+    ir1      constant uuid := '12000000-0000-4000-8000-000000000001';
+    ic_own   constant uuid := '11000000-0000-4000-8000-000000000001';
+    ic_fp1   constant uuid := '11000000-0000-4000-8000-000000000002';
+    ic_fp2   constant uuid := '11000000-0000-4000-8000-000000000003';
+    ic_chk   constant uuid := '11000000-0000-4000-8000-000000000004';
+    ic_nt1   constant uuid := '11000000-0000-4000-8000-000000000011';
+    ic_nt2   constant uuid := '11000000-0000-4000-8000-000000000012';
+    ic_nt3   constant uuid := '11000000-0000-4000-8000-000000000013';
+    ic_nt4   constant uuid := '11000000-0000-4000-8000-000000000014';
+    ic_nt5   constant uuid := '11000000-0000-4000-8000-000000000015';
+    ic_nt6   constant uuid := '11000000-0000-4000-8000-000000000016';
+    ic_nt7   constant uuid := '11000000-0000-4000-8000-000000000017';
+    ic_nt8   constant uuid := '11000000-0000-4000-8000-000000000018';
+    ic_nt9   constant uuid := '11000000-0000-4000-8000-000000000019';
+    ic_nt10  constant uuid := '11000000-0000-4000-8000-00000000001a';
+    ic_md1   constant uuid := '11000000-0000-4000-8000-000000000021';
+    ic_md2   constant uuid := '11000000-0000-4000-8000-000000000022';
+    ic_md3   constant uuid := '11000000-0000-4000-8000-000000000023';
+    ic_md4   constant uuid := '11000000-0000-4000-8000-000000000024';
+    ic_md5   constant uuid := '11000000-0000-4000-8000-000000000025';
+    ic_ss1   constant uuid := '11000000-0000-4000-8000-000000000031';
+    ic_ss2   constant uuid := '11000000-0000-4000-8000-000000000032';
+    ic_ss3   constant uuid := '11000000-0000-4000-8000-000000000033';
+    ic_ss4   constant uuid := '11000000-0000-4000-8000-000000000034';
+    ic_ss5   constant uuid := '11000000-0000-4000-8000-000000000035';
+    ic_np1   constant uuid := '11000000-0000-4000-8000-000000000041';
+    ic_no1   constant uuid := '11000000-0000-4000-8000-000000000051';
+    ic_no2   constant uuid := '11000000-0000-4000-8000-000000000052';
+    ic_no3   constant uuid := '11000000-0000-4000-8000-000000000053';
+    ic_none  constant uuid := '11000000-0000-4000-8000-0000000000ff';
+    tk_md1   constant uuid := '13000000-0000-4000-8000-000000000021';
+    tk_md2   constant uuid := '13000000-0000-4000-8000-000000000022';
+    tk_md3   constant uuid := '13000000-0000-4000-8000-000000000023';
+    tk_md4   constant uuid := '13000000-0000-4000-8000-000000000024';
+    tk_md5   constant uuid := '13000000-0000-4000-8000-000000000025';
+    tk_ss1   constant uuid := '13000000-0000-4000-8000-000000000031';
+    tk_ss2   constant uuid := '13000000-0000-4000-8000-000000000032';
+    tk_ss3   constant uuid := '13000000-0000-4000-8000-000000000033';
+    tk_ss4   constant uuid := '13000000-0000-4000-8000-000000000034';
+    tk_no    constant uuid := '13000000-0000-4000-8000-000000000051';
+    pr_gone  constant uuid := '14000000-0000-4000-8000-0000000000ee';
+    v_st     text;
+    v_res    jsonb;
+    v_uid    uuid;
+    v_tid    uuid;
+    v_cid    uuid;
+  begin
+    -- ---------------------------------------------------------- rows made by the connector
+    v_check := 'rls_intake_owner_only';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    insert into public.intake_runs (id, trigger, window_from, window_to, actor)
+      values (ir1, 'manual', now() - interval '7 days', now(), 'rls-test');
+    insert into public.intake_proposals (id, run_id, kind, fingerprint, summary, reason, confidence, payload, evidence)
+      values (ic_own, ir1, 'new_task', 'rls-intake-own', 'Visible to the owner only', 'rls', 'high', '{"title":"x"}', i_ev);
+
+    -- Stored grants and policies: nothing for anon or PUBLIC; authenticated reads and updates and
+    -- nothing else; exactly one select and one update policy, both owner only.
+    foreach v_tbl in array array['intake_runs', 'intake_proposals'] loop
+      if has_table_privilege('anon', 'public.' || v_tbl, 'select,insert,update,delete,truncate,references,trigger') then
+        raise exception 'FAIL % anon holds a privilege on %', v_check, v_tbl;
+      end if;
+      select count(*) into n from pg_class c cross join lateral aclexplode(c.relacl) a
+       where c.oid = ('public.' || v_tbl)::regclass and a.grantee = 0;
+      if n <> 0 then raise exception 'FAIL % PUBLIC holds a privilege on %', v_check, v_tbl; end if;
+      if not has_table_privilege('authenticated', 'public.' || v_tbl, 'select')
+         or not has_table_privilege('authenticated', 'public.' || v_tbl, 'update') then
+        raise exception 'FAIL % authenticated lacks select or update on %', v_check, v_tbl;
+      end if;
+      if has_table_privilege('authenticated', 'public.' || v_tbl, 'insert,delete,truncate,references,trigger') then
+        raise exception 'FAIL % authenticated holds more than select and update on %', v_check, v_tbl;
+      end if;
+      if not has_table_privilege('service_role', 'public.' || v_tbl, 'select')
+         or not has_table_privilege('service_role', 'public.' || v_tbl, 'insert')
+         or not has_table_privilege('service_role', 'public.' || v_tbl, 'update')
+         or not has_table_privilege('service_role', 'public.' || v_tbl, 'delete') then
+        raise exception 'FAIL % service_role lacks DML on %', v_check, v_tbl;
+      end if;
+      select count(*) into n from pg_policies where schemaname = 'public' and tablename = v_tbl;
+      if n <> 2 then raise exception 'FAIL % % has % policies (want 2)', v_check, v_tbl, n; end if;
+      select count(*) into n from pg_policies
+       where schemaname = 'public' and tablename = v_tbl and roles = array['authenticated']::name[]
+         and ((cmd = 'SELECT' and qual like '%hq_is_owner()%')
+              or (cmd = 'UPDATE' and qual like '%hq_is_owner()%' and with_check like '%hq_is_owner()%'));
+      if n <> 2 then raise exception 'FAIL % % policies are not owner-only select + update (%)', v_check, v_tbl, n; end if;
+    end loop;
+
+    -- The owner reads and updates, but nobody (the owner included) inserts, deletes or truncates
+    -- as authenticated: those are the connector's.
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.intake_runs where id = ir1;        if n <> 1 then raise exception 'FAIL % owner sees % runs (want 1)', v_check, n; end if;
+    select count(*) into n from public.intake_proposals where id = ic_own; if n <> 1 then raise exception 'FAIL % owner sees % cards (want 1)', v_check, n; end if;
+    update public.intake_proposals set summary = 'Edited by the owner' where id = ic_own;
+    get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % owner card update rows=%', v_check, n; end if;
+    update public.intake_runs set status = 'ok', finished_at = now() where id = ir1;
+    get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % owner run update rows=%', v_check, n; end if;
+
+    foreach v_uid in array array[u_owner, u_islom, u_f1, u_f2, u_none] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+      foreach v_tbl in array array['intake_runs', 'intake_proposals'] loop
+        foreach v_text in array array['insert into public.% default values', 'delete from public.%', 'truncate public.%'] loop
+          begin
+            execute replace(v_text, '%', v_tbl);
+            ok := true;
+          exception when insufficient_privilege then ok := false;
+          end;
+          if ok then raise exception 'FAIL % user % ran "%" on %', v_check, v_uid, v_text, v_tbl; end if;
+        end loop;
+      end loop;
+    end loop;
+
+    -- A row made as service_role is invisible to everyone but the owner: the cofounder, both
+    -- friends and the signed-in user with no people row see 0 rows and update 0 rows.
+    foreach v_uid in array array[u_islom, u_f1, u_f2, u_none] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+      select count(*) into n from public.intake_proposals; if n <> 0 then raise exception 'FAIL % user % sees % cards', v_check, v_uid, n; end if;
+      select count(*) into n from public.intake_runs;      if n <> 0 then raise exception 'FAIL % user % sees % runs', v_check, v_uid, n; end if;
+      update public.intake_proposals set status = 'dismissed', summary = 'hijack';
+      get diagnostics n = row_count; if n <> 0 then raise exception 'FAIL % user % updated % cards', v_check, v_uid, n; end if;
+      update public.intake_runs set status = 'failed', actor = 'hijack';
+      get diagnostics n = row_count; if n <> 0 then raise exception 'FAIL % user % updated % runs', v_check, v_uid, n; end if;
+    end loop;
+
+    set local role anon;
+    perform set_config('request.jwt.claims', json_build_object('role', 'anon')::text, true);
+    foreach v_tbl in array array['intake_runs', 'intake_proposals'] loop
+      foreach v_text in array array['select count(*) from public.%', 'update public.% set status = ''failed''',
+                                    'insert into public.% default values', 'delete from public.%'] loop
+        begin
+          execute replace(v_text, '%', v_tbl);
+          ok := true;
+        exception when insufficient_privilege then ok := false;
+        end;
+        if ok then raise exception 'FAIL % anon ran "%" on %', v_check, v_text, v_tbl; end if;
+      end loop;
+    end loop;
+
+    -- The owner's rows are as the owner left them.
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.intake_proposals where id = ic_own and status = 'open' and summary = 'Edited by the owner';
+    if n <> 1 then raise exception 'FAIL % a card was changed by someone else', v_check; end if;
+    select count(*) into n from public.intake_runs where id = ir1 and status = 'ok' and actor = 'rls-test';
+    if n <> 1 then raise exception 'FAIL % a run was changed by someone else', v_check; end if;
+
+    -- ---------------------------------------------------------- one open card per fingerprint
+    v_check := 'rls_intake_unique_open_fingerprint';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    insert into public.intake_proposals (id, kind, fingerprint, summary, reason, confidence, payload, evidence)
+      values (ic_fp1, 'new_task', 'rls-intake-dup', 'First', 'rls', 'high', '{"title":"x"}', i_ev);
+    begin
+      insert into public.intake_proposals (id, kind, fingerprint, summary, reason, confidence, payload, evidence)
+        values (ic_fp2, 'new_task', 'rls-intake-dup', 'Second', 'rls', 'high', '{"title":"x"}', i_ev);
+      ok := true;
+    exception when others then ok := false; v_st := sqlstate;
+    end;
+    if ok or v_st <> '23505' then raise exception 'FAIL % second open card: ok=% state=%', v_check, ok, v_st; end if;
+    update public.intake_proposals set status = 'dismissed', decided_at = now(), dismiss_reason = 'not_a_task' where id = ic_fp1;
+    insert into public.intake_proposals (id, kind, fingerprint, summary, reason, confidence, payload, evidence)
+      values (ic_fp2, 'new_task', 'rls-intake-dup', 'Second', 'rls', 'high', '{"title":"x"}', i_ev);
+    begin
+      update public.intake_proposals set status = 'open' where id = ic_fp1;
+      ok := true;
+    exception when others then ok := false; v_st := sqlstate;
+    end;
+    if ok or v_st <> '23505' then raise exception 'FAIL % reopening a dismissed card next to an open one: ok=% state=%', v_check, ok, v_st; end if;
+
+    v_check := 'rls_intake_constraints';
+    insert into public.intake_proposals (id, kind, fingerprint, summary, reason, confidence, payload, evidence)
+      values (ic_chk, 'new_task', 'rls-intake-chk', 'Checks', 'rls', 'high', '{"title":"x"}', i_ev);
+    foreach v_text in array array['kind = ''bogus''', 'status = ''bogus''', 'confidence = ''low''',
+                                  'dismiss_reason = ''bogus''', 'evidence = ''[]''::jsonb',
+                                  'evidence = ''{}''::jsonb', 'evidence = ''null''::jsonb'] loop
+      begin
+        execute format('update public.intake_proposals set %s where id = %L', v_text, ic_chk);
+        ok := true;
+      exception when check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % intake_proposals accepted: %', v_check, v_text; end if;
+    end loop;
+    foreach v_text in array array['trigger = ''hourly''', 'status = ''bogus'''] loop
+      begin
+        execute format('update public.intake_runs set %s where id = %L', v_text, ir1);
+        ok := true;
+      exception when check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % intake_runs accepted: %', v_check, v_text; end if;
+    end loop;
+
+    -- ---------------------------------------------------------- fixture for the Accept checks
+    -- Tasks are made by the owner (project P1, so the cofounder could write to them, which makes
+    -- the non-owner checks real). A past updated_at stands for "when the card was made".
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    insert into public.tasks (id, project_id, title, assignee_id, status, updated_at) values
+      (tk_md1, pr1, 'Intake mark-done target',  p_owner, 'todo', now() - interval '1 day'),
+      (tk_md2, pr1, 'Intake deleted target',    p_owner, 'todo', now() - interval '1 day'),
+      (tk_md3, pr1, 'Intake changed target',    p_owner, 'todo', now() - interval '2 days'),
+      (tk_md4, pr1, 'Intake finished target',   p_owner, 'done', now() - interval '1 day'),
+      (tk_md5, pr1, 'Intake no-baseline target', p_owner, 'todo', now() - interval '1 day'),
+      (tk_ss1, pr1, 'Intake status target',     p_owner, 'todo', now() - interval '1 day'),
+      (tk_ss2, pr1, 'Intake blocked target',    p_owner, 'todo', now() - interval '1 day'),
+      (tk_ss3, pr1, 'Intake finished status',   p_owner, 'done', now() - interval '1 day'),
+      (tk_ss4, pr1, 'Intake changed status',    p_owner, 'todo', now() - interval '2 days'),
+      (tk_no,  pr1, 'Intake non-owner target',  p_owner, 'todo', now() - interval '1 day');
+
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    insert into public.intake_proposals (id, run_id, kind, fingerprint, summary, reason, confidence, payload, baseline, evidence)
+    select c.id, ir1, c.kind, 'rls-intake-' || c.id::text, 'RLS intake card', 'rls', 'high', c.payload, c.baseline, i_ev
+    from (values
+      (ic_nt1,  'new_task', jsonb_build_object('title', 'Intake task one', 'project_id', pr1, 'waiting_flag', false), null::timestamptz),
+      (ic_nt2,  'new_task', jsonb_build_object('title', 'Intake waiting on Islombek', 'project_id', pr1, 'waiting_flag', true), null),
+      (ic_nt3,  'new_task', jsonb_build_object('title', 'Intake original title', 'project_id', pr1, 'waiting_flag', false), null),
+      (ic_nt4,  'new_task', jsonb_build_object('title', 'Intake bad override', 'project_id', pr1, 'waiting_flag', false), null),
+      -- fields outside the whitelist inside the payload itself: none of them may be applied
+      (ic_nt5,  'new_task', jsonb_build_object('title', 'Intake smuggled', 'project_id', pr1, 'status', 'done',
+                  'visibility', 'board', 'money_flag', true, 'created_by', p_f1, 'repeat_rule', 'daily', 'position', 99), null),
+      (ic_nt6,  'new_task', jsonb_build_object('title', 'Intake for the friend', 'project_id', pr1, 'waiting_flag', false), null),
+      (ic_nt7,  'new_task', jsonb_build_object('title', 'Intake personal'), null),
+      (ic_nt8,  'new_task', jsonb_build_object('title', 'Intake ghost project', 'project_id', pr_gone, 'waiting_flag', false), null),
+      (ic_nt9,  'new_task', jsonb_build_object('title', 'Intake explicit no assignee', 'project_id', pr1, 'waiting_flag', false), null),
+      (ic_nt10, 'new_task', jsonb_build_object('title', 'Intake full', 'notes', 'A short paraphrase', 'project_id', pr1,
+                  'area', 'tech', 'due_date', '2031-05-05', 'waiting_flag', false), null),
+      (ic_md1,  'mark_done', jsonb_build_object('task_id', tk_md1), (select updated_at from public.tasks where id = tk_md1)),
+      (ic_md2,  'mark_done', jsonb_build_object('task_id', tk_md2), (select updated_at from public.tasks where id = tk_md2)),
+      (ic_md3,  'mark_done', jsonb_build_object('task_id', tk_md3), (select updated_at from public.tasks where id = tk_md3)),
+      -- a baseline that differs from the task's updated_at, on a task that is already done
+      (ic_md4,  'mark_done', jsonb_build_object('task_id', tk_md4), now() - interval '3 days'),
+      (ic_md5,  'mark_done', jsonb_build_object('task_id', tk_md5), null),
+      (ic_ss1,  'set_status', jsonb_build_object('task_id', tk_ss1, 'status', 'doing'), (select updated_at from public.tasks where id = tk_ss1)),
+      (ic_ss2,  'set_status', jsonb_build_object('task_id', tk_ss2, 'status', 'doing'), (select updated_at from public.tasks where id = tk_ss2)),
+      (ic_ss3,  'set_status', jsonb_build_object('task_id', tk_ss3, 'status', 'doing'), (select updated_at from public.tasks where id = tk_ss3)),
+      (ic_ss4,  'set_status', jsonb_build_object('task_id', tk_ss4, 'status', 'doing'), (select updated_at from public.tasks where id = tk_ss4)),
+      (ic_ss5,  'set_status', jsonb_build_object('task_id', tk_ss1, 'status', 'done'), (select updated_at from public.tasks where id = tk_ss1)),
+      (ic_np1,  'new_project', jsonb_build_object('name', 'Intake project', 'description', 'Why it matters',
+                  'next_step', 'Talk to Islombek', 'stage', 'paying'), null),
+      (ic_no1,  'new_task', jsonb_build_object('title', 'Intake non-owner task', 'project_id', pr1, 'waiting_flag', false), null),
+      (ic_no2,  'new_project', jsonb_build_object('name', 'Intake non-owner project'), null),
+      (ic_no3,  'mark_done', jsonb_build_object('task_id', tk_no), (select updated_at from public.tasks where id = tk_no))
+    ) as c(id, kind, payload, baseline);
+
+    -- Things that happen to targets after their card was made.
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    delete from public.tasks where id = tk_md2;
+    get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % setup: delete rows=%', v_check, n; end if;
+    update public.tasks set notes = 'edited after the card' where id in (tk_md3, tk_ss4);
+    get diagnostics n = row_count; if n <> 2 then raise exception 'FAIL % setup: edit rows=%', v_check, n; end if;
+    select count(*) into n from public.tasks where id in (tk_md3, tk_ss4) and updated_at <= now() - interval '1 hour';
+    if n <> 0 then raise exception 'FAIL % setup: updated_at did not move', v_check; end if;
+
+    -- ---------------------------------------------------------- Accept: new_task
+    v_check := 'rls_intake_accept_new_task';
+    select public.hq_intake_accept(ic_nt1) into v_res;
+    if v_res ->> 'table' is distinct from 'tasks' then raise exception 'FAIL % returned table %', v_check, v_res ->> 'table'; end if;
+    v_tid := (v_res ->> 'id')::uuid;
+    select count(*) into n from public.tasks where title = 'Intake task one';
+    if n <> 1 then raise exception 'FAIL % tasks created=% (want 1)', v_check, n; end if;
+    select count(*) into n from public.tasks
+     where id = v_tid and title = 'Intake task one' and project_id = pr1 and assignee_id = p_owner and visibility = 'task'
+       and status = 'todo' and not waiting_flag and created_by = p_owner;
+    if n <> 1 then raise exception 'FAIL % the task is not owner-assigned, visibility task, todo, by the owner', v_check; end if;
+    select count(*) into n from public.intake_proposals
+     where id = ic_nt1 and status = 'accepted' and applied_table = 'tasks' and applied_id = v_tid and decided_at is not null;
+    if n <> 1 then raise exception 'FAIL % card not marked accepted with what it applied', v_check; end if;
+
+    -- waiting on someone: unassigned
+    select public.hq_intake_accept(ic_nt2) into v_res;
+    select count(*) into n from public.tasks
+     where id = (v_res ->> 'id')::uuid and title = 'Intake waiting on Islombek' and assignee_id is null and waiting_flag and visibility = 'task';
+    if n <> 1 then raise exception 'FAIL % waiting task is not unassigned with the flag', v_check; end if;
+
+    -- an override wins over the payload
+    select public.hq_intake_accept(ic_nt3, '{"title":"Intake edited title"}') into v_res;
+    select count(*) into n from public.tasks where id = (v_res ->> 'id')::uuid and title = 'Intake edited title' and assignee_id = p_owner;
+    if n <> 1 then raise exception 'FAIL % override title did not win', v_check; end if;
+    select count(*) into n from public.tasks where title = 'Intake original title';
+    if n <> 0 then raise exception 'FAIL % the payload title was applied too', v_check; end if;
+    select count(*) into n from public.intake_proposals where id = ic_nt3 and payload ->> 'title' = 'Intake original title';
+    if n <> 1 then raise exception 'FAIL % the override rewrote the stored payload', v_check; end if;
+
+    -- a key outside the kind's whitelist is refused, and nothing is written
+    begin perform public.hq_intake_accept(ic_nt4, '{"status":"done"}'); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'bad_override' then raise exception 'FAIL % status override: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    foreach v_text in array array['{"title":"ok","visibility":"board"}', '{"created_by":"x"}', '{"stage":"paying"}',
+                                  '{"task_id":"13000000-0000-4000-8000-000000000021"}', '{"done_at":null}'] loop
+      begin perform public.hq_intake_accept(ic_nt4, v_text::jsonb); ok := true;
+      exception when others then ok := false; v_st := sqlstate; end;
+      if ok or v_st <> 'P0001' then raise exception 'FAIL % override % was not refused (ok=% state=%)', v_check, v_text, ok, v_st; end if;
+    end loop;
+    foreach v_text in array array['[]', '"title"', 'null', '1'] loop
+      begin perform public.hq_intake_accept(ic_nt4, v_text::jsonb); ok := true;
+      exception when others then ok := false; v_st := sqlstate; end;
+      if ok or v_st <> 'P0001' then raise exception 'FAIL % non-object override % was not refused (ok=% state=%)', v_check, v_text, ok, v_st; end if;
+    end loop;
+    begin perform public.hq_intake_accept(ic_nt4, '{"title":"   "}'); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'bad_override' then raise exception 'FAIL % blank title: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    select count(*) into n from public.tasks where title = 'Intake bad override';
+    if n <> 0 then raise exception 'FAIL % a refused override still wrote a task', v_check; end if;
+    select count(*) into n from public.intake_proposals where id = ic_nt4 and status = 'open' and applied_id is null and decided_at is null;
+    if n <> 1 then raise exception 'FAIL % a refused override changed the card', v_check; end if;
+
+    -- payload fields outside the whitelist are not applied
+    select public.hq_intake_accept(ic_nt5) into v_res;
+    select count(*) into n from public.tasks
+     where id = (v_res ->> 'id')::uuid and status = 'todo' and visibility = 'task' and not money_flag and repeat_rule is null
+       and position = 0 and created_by = p_owner and assignee_id = p_owner and done_at is null;
+    if n <> 1 then raise exception 'FAIL % a field outside the whitelist was applied', v_check; end if;
+
+    -- an assignee_id key (even null) is honoured; without the key the default is the owner
+    select public.hq_intake_accept(ic_nt6, jsonb_build_object('assignee_id', p_f1)) into v_res;
+    select count(*) into n from public.tasks where id = (v_res ->> 'id')::uuid and assignee_id = p_f1;
+    if n <> 1 then raise exception 'FAIL % assignee_id override not applied', v_check; end if;
+    select public.hq_intake_accept(ic_nt9, '{"assignee_id":null}') into v_res;
+    select count(*) into n from public.tasks where id = (v_res ->> 'id')::uuid and assignee_id is null and not waiting_flag;
+    if n <> 1 then raise exception 'FAIL % explicit null assignee_id not honoured', v_check; end if;
+
+    -- no project: a personal task, assigned to the owner
+    select public.hq_intake_accept(ic_nt7) into v_res;
+    select count(*) into n from public.tasks where id = (v_res ->> 'id')::uuid and project_id is null and assignee_id = p_owner;
+    if n <> 1 then raise exception 'FAIL % task without a project is not a personal owner task', v_check; end if;
+
+    -- the other whitelisted fields
+    select public.hq_intake_accept(ic_nt10) into v_res;
+    select count(*) into n from public.tasks
+     where id = (v_res ->> 'id')::uuid and notes = 'A short paraphrase' and area = 'tech' and due_date = '2031-05-05' and project_id = pr1;
+    if n <> 1 then raise exception 'FAIL % notes, area and due_date were not applied', v_check; end if;
+
+    -- the project is gone
+    begin perform public.hq_intake_accept(ic_nt8); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'not_found' then raise exception 'FAIL % missing project: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    select count(*) into n from public.tasks where title = 'Intake ghost project';
+    if n <> 0 then raise exception 'FAIL % a task was created for a missing project', v_check; end if;
+
+    -- ---------------------------------------------------------- Accept: mark_done
+    v_check := 'rls_intake_accept_mark_done';
+    select public.hq_intake_accept(ic_md1) into v_res;
+    if v_res ->> 'table' is distinct from 'tasks' or (v_res ->> 'id')::uuid is distinct from tk_md1 then raise exception 'FAIL % returned %', v_check, v_res; end if;
+    select count(*) into n from public.tasks where id = tk_md1 and status = 'done' and done_at is not null;
+    if n <> 1 then raise exception 'FAIL % the task is not done', v_check; end if;
+    select count(*) into n from public.intake_proposals
+     where id = ic_md1 and status = 'accepted' and applied_table = 'tasks' and applied_id = tk_md1 and decided_at is not null;
+    if n <> 1 then raise exception 'FAIL % card not marked accepted', v_check; end if;
+    -- a second accept
+    begin perform public.hq_intake_accept(ic_md1); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'already_decided' then raise exception 'FAIL % second accept: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    begin perform public.hq_intake_accept(ic_nt1, p_confirm_changed => true); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_text <> 'already_decided' then raise exception 'FAIL % second accept of a new_task card: ok=% msg=%', v_check, ok, v_text; end if;
+    select count(*) into n from public.tasks where title = 'Intake task one';
+    if n <> 1 then raise exception 'FAIL % the second accept made another task (%)', v_check, n; end if;
+    -- a dismissed card cannot be accepted either
+    update public.intake_proposals set status = 'dismissed', decided_at = now() where id = ic_ss5;
+    begin perform public.hq_intake_accept(ic_ss5); ok := true;
+    exception when others then ok := false; v_text := sqlerrm; end;
+    if ok or v_text <> 'already_decided' then raise exception 'FAIL % dismissed card: ok=% msg=%', v_check, ok, v_text; end if;
+    update public.intake_proposals set status = 'open', decided_at = null where id = ic_ss5;
+    -- the task was deleted after the card was made
+    begin perform public.hq_intake_accept(ic_md2); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'not_found' then raise exception 'FAIL % deleted task: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    select count(*) into n from public.intake_proposals where id = ic_md2 and status = 'open';
+    if n <> 1 then raise exception 'FAIL % card for a deleted task is no longer open', v_check; end if;
+    -- the task changed after the card was made: refused until the owner confirms
+    begin perform public.hq_intake_accept(ic_md3); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'changed_since' then raise exception 'FAIL % changed task: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    begin perform public.hq_intake_accept(ic_md3, p_confirm_changed => false); ok := true;
+    exception when others then ok := false; v_text := sqlerrm; end;
+    if ok or v_text <> 'changed_since' then raise exception 'FAIL % changed task, confirm false: ok=% msg=%', v_check, ok, v_text; end if;
+    select count(*) into n from public.tasks where id = tk_md3 and status = 'todo';
+    if n <> 1 then raise exception 'FAIL % a refused accept changed the task', v_check; end if;
+    select count(*) into n from public.intake_proposals where id = ic_md3 and status = 'open';
+    if n <> 1 then raise exception 'FAIL % a refused accept changed the card', v_check; end if;
+    select public.hq_intake_accept(ic_md3, p_confirm_changed => true) into v_res;
+    select count(*) into n from public.tasks where id = tk_md3 and status = 'done';
+    if n <> 1 then raise exception 'FAIL % confirmed accept did not mark the task done', v_check; end if;
+    select count(*) into n from public.intake_proposals where id = ic_md3 and status = 'accepted' and applied_id = tk_md3;
+    if n <> 1 then raise exception 'FAIL % confirmed accept did not mark the card', v_check; end if;
+    -- a task that is already done is refused with or without the confirmation, even though its
+    -- updated_at also differs from the baseline
+    begin perform public.hq_intake_accept(ic_md4); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'already_done' then raise exception 'FAIL % done task: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    begin perform public.hq_intake_accept(ic_md4, p_confirm_changed => true); ok := true;
+    exception when others then ok := false; v_text := sqlerrm; end;
+    if ok or v_text <> 'already_done' then raise exception 'FAIL % done task, confirmed: ok=% msg=%', v_check, ok, v_text; end if;
+    -- a task card with no baseline cannot prove the task is unchanged: confirmation needed
+    begin perform public.hq_intake_accept(ic_md5); ok := true;
+    exception when others then ok := false; v_text := sqlerrm; end;
+    if ok or v_text <> 'changed_since' then raise exception 'FAIL % no baseline: ok=% msg=%', v_check, ok, v_text; end if;
+    -- mark_done takes no override at all (the task is the card's own)
+    foreach v_text in array array['{"status":"todo"}', '{"task_id":"13000000-0000-4000-8000-000000000021"}'] loop
+      begin perform public.hq_intake_accept(ic_md5, v_text::jsonb, true); ok := true;
+      exception when others then ok := false; v_st := sqlstate; end;
+      if ok or v_st <> 'P0001' then raise exception 'FAIL % mark_done override % was not refused (ok=% state=%)', v_check, v_text, ok, v_st; end if;
+    end loop;
+    select count(*) into n from public.tasks where id = tk_md5 and status = 'todo';
+    if n <> 1 then raise exception 'FAIL % a refused accept marked the task done', v_check; end if;
+    select public.hq_intake_accept(ic_md5, p_confirm_changed => true) into v_res;
+    select count(*) into n from public.tasks where id = tk_md5 and status = 'done';
+    if n <> 1 then raise exception 'FAIL % confirmed accept without baseline did not mark the task done', v_check; end if;
+
+    -- ---------------------------------------------------------- Accept: set_status
+    v_check := 'rls_intake_accept_set_status';
+    select public.hq_intake_accept(ic_ss1) into v_res;
+    if v_res ->> 'table' is distinct from 'tasks' or (v_res ->> 'id')::uuid is distinct from tk_ss1 then raise exception 'FAIL % returned %', v_check, v_res; end if;
+    select count(*) into n from public.tasks where id = tk_ss1 and status = 'doing';
+    if n <> 1 then raise exception 'FAIL % the task is not doing', v_check; end if;
+    select count(*) into n from public.intake_proposals where id = ic_ss1 and status = 'accepted' and applied_table = 'tasks' and applied_id = tk_ss1;
+    if n <> 1 then raise exception 'FAIL % card not marked accepted', v_check; end if;
+    -- the status can be edited, but only to todo, doing or blocked
+    select public.hq_intake_accept(ic_ss2, '{"status":"blocked"}') into v_res;
+    select count(*) into n from public.tasks where id = tk_ss2 and status = 'blocked';
+    if n <> 1 then raise exception 'FAIL % override status blocked not applied', v_check; end if;
+    begin perform public.hq_intake_accept(ic_ss5, '{"status":"done"}'); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'bad_override' then raise exception 'FAIL % override status done: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    begin perform public.hq_intake_accept(ic_ss5); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'bad_override' then raise exception 'FAIL % payload status done: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    begin perform public.hq_intake_accept(ic_ss5, '{"title":"x"}'); ok := true;
+    exception when others then ok := false; v_text := sqlerrm; end;
+    if ok or v_text <> 'bad_override' then raise exception 'FAIL % override title on a set_status card: ok=% msg=%', v_check, ok, v_text; end if;
+    -- a done task is not reopened by a card; a changed task needs the confirmation
+    begin perform public.hq_intake_accept(ic_ss3, p_confirm_changed => true); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'already_done' then raise exception 'FAIL % done task: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    select count(*) into n from public.tasks where id = tk_ss3 and status = 'done';
+    if n <> 1 then raise exception 'FAIL % a done task was reopened', v_check; end if;
+    begin perform public.hq_intake_accept(ic_ss4); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'changed_since' then raise exception 'FAIL % changed task: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    select public.hq_intake_accept(ic_ss4, p_confirm_changed => true) into v_res;
+    select count(*) into n from public.tasks where id = tk_ss4 and status = 'doing';
+    if n <> 1 then raise exception 'FAIL % confirmed accept did not set doing', v_check; end if;
+
+    -- ---------------------------------------------------------- Accept: new_project
+    v_check := 'rls_intake_accept_new_project';
+    begin perform public.hq_intake_accept(ic_np1, '{"stage":"building"}'); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+    if ok or v_st <> 'P0001' or v_text <> 'bad_override' then raise exception 'FAIL % stage override: ok=% state=% msg=%', v_check, ok, v_st, v_text; end if;
+    select public.hq_intake_accept(ic_np1) into v_res;
+    if v_res ->> 'table' is distinct from 'projects' then raise exception 'FAIL % returned table %', v_check, v_res ->> 'table'; end if;
+    v_tid := (v_res ->> 'id')::uuid;
+    select count(*) into n from public.projects where name = 'Intake project';
+    if n <> 1 then raise exception 'FAIL % projects created=% (want 1)', v_check, n; end if;
+    select count(*) into n from public.projects
+     where id = v_tid and stage = 'review' and description = 'Why it matters' and next_step = 'Talk to Islombek' and created_by = p_owner;
+    if n <> 1 then raise exception 'FAIL % the project did not land as review with its fields, by the owner', v_check; end if;
+    select count(*) into n from public.intake_proposals
+     where id = ic_np1 and status = 'accepted' and applied_table = 'projects' and applied_id = v_tid and decided_at is not null;
+    if n <> 1 then raise exception 'FAIL % card not marked accepted', v_check; end if;
+
+    -- ---------------------------------------------------------- Accept: not the owner
+    v_check := 'rls_intake_accept_non_owner';
+    select count(*) into n from pg_proc where oid = 'public.hq_intake_accept(uuid,jsonb,boolean)'::regprocedure and not prosecdef;
+    if n <> 1 then raise exception 'FAIL % hq_intake_accept is security definer', v_check; end if;
+    select count(*) into n from pg_proc p cross join lateral aclexplode(p.proacl) a
+     where p.oid = 'public.hq_intake_accept(uuid,jsonb,boolean)'::regprocedure and a.grantee = 0;
+    if n <> 0 then raise exception 'FAIL % PUBLIC can execute hq_intake_accept', v_check; end if;
+    if has_function_privilege('anon', 'public.hq_intake_accept(uuid,jsonb,boolean)', 'execute')
+       or not has_function_privilege('authenticated', 'public.hq_intake_accept(uuid,jsonb,boolean)', 'execute') then
+      raise exception 'FAIL % execute is not authenticated-only', v_check;
+    end if;
+    -- The cofounder could insert a task into P1 and the friends could update their tasks, so only
+    -- the owner check in the function stops them. A card that does not exist gets the same answer.
+    foreach v_uid in array array[u_islom, u_f1, u_f2, u_none] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+      foreach v_cid in array array[ic_no1, ic_no2, ic_no3, ic_none] loop
+        begin perform public.hq_intake_accept(v_cid, '{}', true); ok := true;
+        exception when others then ok := false; v_st := sqlstate; v_text := sqlerrm; end;
+        if ok or v_st <> '42501' or v_text <> 'not allowed' then
+          raise exception 'FAIL % user % card %: ok=% state=% msg=%', v_check, v_uid, v_cid, ok, v_st, v_text;
+        end if;
+      end loop;
+    end loop;
+    set local role anon;
+    perform set_config('request.jwt.claims', json_build_object('role', 'anon')::text, true);
+    begin perform public.hq_intake_accept(ic_no1); ok := true;
+    exception when others then ok := false; v_st := sqlstate; end;
+    if ok or v_st <> '42501' then raise exception 'FAIL % anon: ok=% state=%', v_check, ok, v_st; end if;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    begin perform public.hq_intake_accept(ic_no1); ok := true;
+    exception when others then ok := false; v_st := sqlstate; end;
+    if ok or v_st <> '42501' then raise exception 'FAIL % service_role: ok=% state=%', v_check, ok, v_st; end if;
+    -- Nothing changed.
+    select count(*) into n from public.tasks where title = 'Intake non-owner task';
+    if n <> 0 then raise exception 'FAIL % a non-owner created a task (%)', v_check, n; end if;
+    select count(*) into n from public.projects where name = 'Intake non-owner project';
+    if n <> 0 then raise exception 'FAIL % a non-owner created a project (%)', v_check, n; end if;
+    select count(*) into n from public.tasks where id = tk_no and status = 'todo';
+    if n <> 1 then raise exception 'FAIL % a non-owner marked a task done', v_check; end if;
+    select count(*) into n from public.intake_proposals where id in (ic_no1, ic_no2, ic_no3) and status = 'open' and applied_id is null;
+    if n <> 3 then raise exception 'FAIL % a non-owner changed a card (open cards=%)', v_check, n; end if;
+
+    -- ---------------------------------------------------------- nothing about intake in the log
+    v_check := 'rls_intake_not_logged';
+    -- service_role bypasses RLS, so this sees every row of the log.
+    select count(*) into n from public.activity_log where table_name in ('intake_runs', 'intake_proposals');
+    if n <> 0 then raise exception 'FAIL % activity_log has % intake rows', v_check, n; end if;
+    select count(*) into n from public.activity_log
+     where row_id in (select id from public.intake_proposals union select id from public.intake_runs);
+    if n <> 0 then raise exception 'FAIL % activity_log names % intake rows by id', v_check, n; end if;
+    select count(*) into n from pg_trigger
+     where tgrelid in ('public.intake_runs'::regclass, 'public.intake_proposals'::regclass) and not tgisinternal;
+    if n <> 0 then raise exception 'FAIL % the intake tables have % triggers', v_check, n; end if;
+    -- The tasks and projects Accept wrote are logged like any other write of the owner.
+    select count(*) into n from public.activity_log
+     where table_name = 'tasks' and action = 'insert' and actor = p_owner::text and after ->> 'title' = 'Intake task one';
+    if n <> 1 then raise exception 'FAIL % the task Accept created is not in the log (%)', v_check, n; end if;
+    select count(*) into n from public.activity_log
+     where table_name = 'projects' and action = 'insert' and actor = p_owner::text and after ->> 'name' = 'Intake project';
+    if n <> 1 then raise exception 'FAIL % the project Accept created is not in the log (%)', v_check, n; end if;
+  end;
+
   raise exception 'TESTS_OK';
 exception when others then
   if sqlerrm = 'TESTS_OK' or sqlerrm like 'FAIL %' then
