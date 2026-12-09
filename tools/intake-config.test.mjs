@@ -140,3 +140,35 @@ describe('intake/README.md', () => {
     }
   });
 });
+
+describe('intake/repos.json', () => {
+  const { repos } = JSON.parse(read('repos.json'));
+  const lower = repos.map((r) => r.toLowerCase());
+
+  it('is a sorted, duplicate-free list of owner/name entries', () => {
+    expect(Array.isArray(repos)).toBe(true);
+    expect(repos.every((r) => /^[\w.-]+\/[\w.-]+$/.test(r))).toBe(true);
+    expect(new Set(lower).size).toBe(lower.length);
+    expect(lower).toEqual([...lower].sort());
+  });
+
+  it("holds the owner's own repos and Kadr/Dramo repos, so the intake can read their pull requests", () => {
+    for (const r of ['aziz-turgunoff/company-brain', 'aziz-turgunoff/hq', 'islombeck-g/robot-montajor']) expect(lower).toContain(r);
+  });
+
+  it('never holds Home Alliance material: its org, its repos, or the employer dashboards and sprint repos', () => {
+    // Home Alliance content must never reach HQ. Doubt is an exclusion: a repo is added by hand after a look at its README and commits.
+    expect(lower.filter((r) => r.startsWith('homealliance/') || r.startsWith('home-alliance/'))).toEqual([]);
+    for (const r of [
+      'aziz-turgunoff/ai-operating-metrics',
+      'aziz-turgunoff/sprint-aziz-turgunoff',
+      'aziz-turgunoff/aziz-os',
+      'aziz-turgunoff/aos-dashboard',
+      'aziz-turgunoff/aziz-turgunoff',
+      'romariomisan/ha-chat',
+    ]) {
+      expect(lower, r).not.toContain(r);
+    }
+    expect(lower.filter((r) => /home[-_]?alliance|leadbank|\bha-|ha-minion/.test(r))).toEqual([]);
+  });
+});

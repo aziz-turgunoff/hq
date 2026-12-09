@@ -31,7 +31,7 @@ without the filter the check cannot see a Home Alliance chunk that is not the ci
 | `check.md` | The procedure the model follows. Versioned with the code: changing the rules is a commit here |
 | `mcp.intake.json` | The only connectors the run gets: `brain` and `hq` (actor `aziz-si`). No Telegram, Google, Jira or Chrome |
 | `disallowed-tools.json` | JSON array of tools taken away at the CLI: brain writes, every HQ write tool, and the built-ins that write, run commands, reach the network, spawn agents or schedule (Bash, PowerShell, Write, Edit, NotebookEdit, WebFetch, WebSearch, Read, Glob, Grep, Agent, Task, SendMessage, Monitor, Cron*, RemoteTrigger, ...) |
-| `repos.json` | The GitHub repos `hq_github_prs` may read |
+| `repos.json` | The GitHub repos `hq_github_prs` may read: Azizbek's own repos and the collaborator repos he works in, none of them Home Alliance work (see "GitHub allowlist" below) |
 
 The service key is never in these files: `mcp.intake.json` holds `${HQ_SUPABASE_SERVICE_KEY}`, expanded from the
 User environment variable (the same one `dean-ai/app/.mcp.json` already uses for `hq`).
@@ -105,6 +105,19 @@ Read these files in `dean-ai/app` first (read-only, do not edit anything else):
 - The connector reads `intake/repos.json` once at startup. **Editing it needs a restart of the connector** (a
   restart of Aziz SI's listener, or the session that started it); the same goes for a rebuilt connector (it
   answers "updated on disk, restart" until then).
+
+## GitHub allowlist
+
+`repos.json` was set on 10 Dec 2026 from the real repo lists of the signed-in account (`gh repo list`, `gh api user/repos`),
+read-only. In: every repo of `aziz-turgunoff` that shows no Home Alliance work (archived ones included: they cannot
+gain pull requests) and the collaborator repos where Azizbek has commits or that were already listed
+(`islombeck-g/robot-montajor`, `road`, `dramo`, `deliveryTGBot`). Deliberately out, Home Alliance: the whole `homealliance`
+organisation (Azizbek is an outside collaborator there, not a member), `ai-operating-metrics`,
+`sprint-aziz-turgunoff`, `aziz-os` and `aos-dashboard` (the employer dashboard, committed as the work account), the
+profile repo `aziz-turgunoff/aziz-turgunoff` (its README names the employer) and `RomarioMisan/HA-Chat`. Out because
+he only has access and no work there was seen: `islombeck-g/marketCalculationApp`, `Xikmati/pikap`, `Xikmati/pikap_backend`,
+`etoshakti/parny-muzey`, `boburisakov/tg-bot`, `Madko111/FIFA`. `tools/intake-config.test.mjs` fails if a Home
+Alliance repo is added. A repo is added after reading its README and recent commits, never on its name alone.
 
 ## Test it (nothing is sent)
 

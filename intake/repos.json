@@ -1,6 +1,20 @@
 {
   "repos": [
     "aziz-turgunoff/company-brain",
+    "aziz-turgunoff/dramo-bot",
+    "aziz-turgunoff/dramo-trailer",
+    "aziz-turgunoff/dramo_club_bot",
+    "aziz-turgunoff/english-level-check",
+    "aziz-turgunoff/forms-7k2q",
+    "aziz-turgunoff/hq",
+    "aziz-turgunoff/kitob-tg-bot",
+    "aziz-turgunoff/sartarosh-bilet-007",
+    "aziz-turgunoff/tenderlink-mockup",
+    "aziz-turgunoff/uzbekworldclub-dashboard",
+    "aziz-turgunoff/yiaferbot",
+    "islombeck-g/deliveryTGBot",
+    "islombeck-g/dramo",
+    "islombeck-g/road",
     "islombeck-g/robot-montajor"
   ]
 }
