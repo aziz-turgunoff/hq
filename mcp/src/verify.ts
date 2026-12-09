@@ -18,8 +18,11 @@ export interface VerifyBrainDocument {
 }
 
 export interface VerifyDeps {
-  /** The brain document, or null when the brain says there is none. A brain failure must throw. */
-  brainGet: (id: string) => Promise<VerifyBrainDocument | null>;
+  /**
+   * The brain document, or null when the brain says there is none. A brain failure must throw. `hint` is
+   * the cited snippet: the brain wrapper uses it to cross-check the scope of the chunk that holds it.
+   */
+  brainGet: (id: string, hint?: string) => Promise<VerifyBrainDocument | null>;
   github: {
     pr(repo: string, number: number): Promise<{ state: 'open' | 'closed'; merged: boolean }>;
   };
@@ -27,9 +30,12 @@ export interface VerifyDeps {
 
 const BRAIN_PREFIX = 'brain:';
 
+/** A brain: ref in any letter case (the model writes Brain:doc_x too). */
+const isBrainRef = (ref: string): boolean => ref.trim().toLowerCase().startsWith(BRAIN_PREFIX);
+
 /** `brain:<doc_id>`, optionally with the `#chunk` search prints after the id. */
 function brainId(ref: string): string {
-  const id = ref.startsWith(BRAIN_PREFIX) ? ref.slice(BRAIN_PREFIX.length) : ref;
+  const id = isBrainRef(ref) ? ref.trim().slice(BRAIN_PREFIX.length) : ref;
   return id.split('#')[0]!.trim();
 }
 
@@ -47,7 +53,7 @@ export function createVerifier(deps: VerifyDeps): EvidenceVerifier {
   async function brain(e: Evidence): Promise<EvidenceCheck> {
     const id = brainId(e.ref);
     if (!id) return 'not_found';
-    const doc = await deps.brainGet(id); // a brain failure propagates: the caller fails closed
+    const doc = await deps.brainGet(id, e.snippet); // a brain failure propagates: the caller fails closed
     if (!doc) return 'not_found';
     // Home Alliance material is excluded before anything else is looked at, the snippet included
     if (isOutOfScope(doc.meta)) return 'excluded';
@@ -69,7 +75,7 @@ export function createVerifier(deps: VerifyDeps): EvidenceVerifier {
   }
 
   return async (e) => {
-    if (e.source === 'brain' || e.ref.startsWith(BRAIN_PREFIX)) return brain(e);
+    if (e.source === 'brain' || isBrainRef(e.ref)) return brain(e);
     if (e.source === 'github') return github(e);
     return 'unverified'; // telegram, session, mail, meeting, note: no source this connector can read
   };

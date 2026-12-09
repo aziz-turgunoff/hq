@@ -820,6 +820,12 @@ describe('propose_verifier_outcomes', () => {
     expect(r.why).toContain('could not verify scope of brain:doc_n');
     expect(cardsOf(t.tables)).toHaveLength(0);
     expect(writesAfter(t.calls, t.mark, 'intake_proposals')).toHaveLength(0);
+    // the prefix in another letter case is brain evidence too
+    for (const ref of ['Brain:doc_n', 'BRAIN:doc_n']) {
+      const r2 = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref, source: 'note' })] }));
+      expect(r2.result, ref).toBe('rejected');
+      expect(r2.why).toContain(`could not verify scope of ${ref}`);
+    }
     // a non-brain ref with a note label is still just unverified
     const ok = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'note:1', source: 'note' })] }));
     expect(ok.result).toBe('created');

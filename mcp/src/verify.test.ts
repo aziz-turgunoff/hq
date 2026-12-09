@@ -100,6 +100,21 @@ describe('brain evidence', () => {
     expect(gh.prCalls).toHaveLength(0);
   });
 
+  it('the brain: prefix is recognised in any letter case, and the snippet is passed on as the scope hint', async () => {
+    const hints: (string | undefined)[] = [];
+    const ha = createVerifier({
+      brainGet: async (_id, hint) => (hints.push(hint), doc({ meta: { client_ids: ['cli_home_alliance'] } })),
+      github: { pr: async () => pr(), recent: async () => [] } as unknown as ReturnType<typeof createGithub>,
+    });
+    for (const ref of ['Brain:doc_abc123', 'BRAIN:doc_abc123', ' brain:doc_abc123']) {
+      expect(await ha(brainEv({ source: 'note', ref })), ref).toBe('excluded');
+    }
+    expect(hints.every((h) => h === brainEv().snippet)).toBe(true);
+    const { verify, brainCalls } = make();
+    expect(await verify(brainEv({ source: 'note', ref: 'Brain:doc_abc123' }))).toBe('verified');
+    expect(brainCalls).toEqual(['doc_abc123']);
+  });
+
   it('a chunk suffix on the ref is dropped (search prints doc_id#chunk)', async () => {
     const { verify, brainCalls } = make();
     await verify(brainEv({ ref: 'brain:doc_abc123#4' }));
@@ -203,59 +218,211 @@ describe('other evidence', () => {
   });
 });
 
-// ---------------------------------------------------------------- brain.getDocument (the wrapper behind brainGet)
 
-const page = (o: { title?: string; uri?: string; belongs?: string; body: string; more?: number }) =>
+// ---------------------------------------------------------------- brain.getDocument (the wrapper behind brainGet)
+// Fixtures follow the real output shapes of the brain's MCP server (apps/mcp-server/src/server.ts):
+// get_document text (lines 135-153), search structuredContent.results (hitJson), get_entity structuredContent (the profile).
+
+const page = (o: { title?: string; uri?: string; belongs?: string; summary?: string; body: string; more?: number }) =>
   [
     `# ${o.title ?? 'Chat with Islombek'}`,
-    `telegram_chat · ${o.uri ?? 'telegram://chat/55'} · created 2026-12-08T09:00:00.000Z · 3 chunks · 40 lines · en`,
+    `telegram_chat · ${o.uri ?? 'telegram://chat/55'} · created 2026-12-08 · 3 chunks · 40 lines · en`,
     ...(o.belongs ? [`belongs to: ${o.belongs}`] : []),
-    `summary: a summary line`,
+    ...(o.summary ? [`summary: ${o.summary}`] : []),
   ].join('\n') + `\n\n---\n${o.body}` + (o.more ? `\n\n[truncated — 10 more lines; call again with from_line: ${o.more}]` : '');
 
-const clientOf = (answers: (a: Record<string, unknown>) => string, calls: Record<string, unknown>[] = []): BrainClientLike => ({
-  callTool: async (r) => {
-    calls.push(r.arguments);
-    return { content: [{ type: 'text', text: answers(r.arguments) }] };
-  },
-  close: async () => {},
+const hit = (doc_id: string, over: Record<string, unknown> = {}) => ({
+  doc_id,
+  chunk_index: 0,
+  score: 0.9,
+  cite: 'Chat with Islombek, 2026-12-08',
+  title: 'Chat with Islombek',
+  section_path: [],
+  source_type: 'telegram_chat',
+  source_uri: 'telegram://chat/55',
+  created_at: 1_796_000_000,
+  client_ids: [] as string[],
+  project_ids: [] as string[],
+  people_ids: [],
+  tags: [],
+  text: 'x',
+  ...over,
 });
 
-describe('brain getDocument', () => {
+const searchAnswer = (...hits: ReturnType<typeof hit>[]) => ({ content: [{ type: 'text', text: 'results' }], structuredContent: { results: hits, unresolved: [] } });
+const entityAnswer = (id: string, client: string | null, parent: string | null = null) => ({
+  content: [{ type: 'text', text: `project ${id}` }],
+  structuredContent: { entity: { id, type: 'project', name: id, aliases: [], client: client ? { id: client, name: client } : null, parent: parent ? { id: parent, name: parent } : null }, projects: [], people: [], members: [], identities: [], document_count: 1, recent: [] },
+});
+const textAnswer = (t: string) => ({ content: [{ type: 'text', text: t }] });
+
+interface FakeBrain {
+  doc?: (a: Record<string, unknown>) => string;
+  search?: (a: Record<string, unknown>) => unknown;
+  entity?: (ref: string) => unknown;
+}
+/** A brain child that answers by tool name and records every call. */
+function fakeBrain(f: FakeBrain = {}) {
+  const calls: { name: string; arguments: Record<string, unknown> }[] = [];
+  const brain = createBrainSearch(async () => ({
+    callTool: async (r) => {
+      calls.push(r);
+      if (r.name === 'get_document') return textAnswer((f.doc ?? (() => page({ body: 'hello\n' })))(r.arguments));
+      if (r.name === 'search') return (f.search ?? (() => searchAnswer(hit('doc_1'))))(r.arguments);
+      if (r.name === 'get_entity') return (f.entity ?? ((ref) => entityAnswer(ref, null)))(String(r.arguments.ref));
+      throw new Error(`unexpected tool ${r.name}`);
+    },
+    close: async () => {},
+  }));
+  return { brain, calls, names: () => calls.map((c) => c.name) };
+}
+
+describe('brain getDocument: reading the document', () => {
   it('reads the body and the scope facts from the get_document answer', async () => {
-    const calls: Record<string, unknown>[] = [];
-    const brain = createBrainSearch(async () => clientOf(() => page({ belongs: 'cli_home_alliance / prj_x', body: 'hello world\n' }), calls));
+    const { brain, calls } = fakeBrain({ doc: () => page({ belongs: 'cli_acme / prj_x', body: 'hello world\n' }), entity: (ref) => entityAnswer(ref, 'cli_acme') });
     const d = await brain.getDocument('doc_1');
-    expect(d).toEqual({ text: 'hello world\n', meta: { source_uri: 'telegram://chat/55', client_ids: ['cli_home_alliance', 'prj_x'] } });
-    expect(calls[0]).toMatchObject({ doc_id: 'doc_1' });
+    expect(d?.text).toBe('hello world\n');
+    expect(d?.meta.source_uri).toBe('telegram://chat/55');
+    expect([...(d?.meta.client_ids ?? [])].sort()).toEqual(['cli_acme', 'prj_x']);
+    expect(calls[0]).toMatchObject({ name: 'get_document', arguments: { doc_id: 'doc_1' } });
   });
 
-  it('keeps a source_uri that contains the separator, and has no client_ids when the doc belongs to nobody', async () => {
-    const brain = createBrainSearch(async () => clientOf(() => page({ uri: 'a · b', body: 'x\n' })));
-    expect(await brain.getDocument('doc_1')).toEqual({ text: 'x\n', meta: { source_uri: 'a · b' } });
-  });
-
-  it('follows the truncation note to the next page', async () => {
+  it('is pinned to the real server.ts get_document format (a format change must break this test)', async () => {
+    // exactly what server.ts builds: `${meta}${outline}\n\n---\n${body}${more}` with
+    // meta = `# title\n${source_type} · ${source_uri} · created ${iso} · ${chunk_count} chunks · ${lines} lines · ${lang}` + `\nbelongs to: ${client_id} / ${project_id}` + `\nsummary: ${summary}`
+    const real =
+      '# Uno staff chat\n' +
+      'telegram_chat · telegram://chat/-100123 · created 2026-12-08 · 12 chunks · 400 lines · uz\n' +
+      'belongs to: cli_uno / prj_uno_brain\n' +
+      'summary: Staff talk about recipes.\n\n' +
+      'Outline:\n- Recipes (line 1)\n  - Soups (line 20)\n\n' +
+      '---\n' +
+      'line one\nline two\n\n\n' +
+      '[truncated — 398 more lines; call again with from_line: 3]';
     const seen: number[] = [];
-    const brain = createBrainSearch(async () =>
-      clientOf((a) => {
+    const { brain } = fakeBrain({
+      doc: (a) => {
         seen.push(a.from_line as number);
-        return a.from_line === 1 ? page({ body: 'first part\n', more: 11 }) : page({ body: 'second part\n' });
-      }),
-    );
+        return a.from_line === 1 ? real : page({ body: 'line three\n' });
+      },
+      search: () => searchAnswer(hit('doc_1', { client_ids: ['cli_uno'], project_ids: ['prj_uno_brain'] })),
+      entity: (ref) => entityAnswer(ref, 'cli_uno'),
+    });
     const d = await brain.getDocument('doc_1');
-    expect(d?.text).toBe('first part\nsecond part\n');
-    expect(seen).toEqual([1, 11]);
+    expect(seen).toEqual([1, 3]);
+    expect(d?.text).toBe('line one\nline two\nline three\n');
+    expect(d?.meta.source_uri).toBe('telegram://chat/-100123');
+    expect([...(d?.meta.client_ids ?? [])].sort()).toEqual(['cli_uno', 'prj_uno_brain']);
   });
 
-  it('"No document" is null; "has no text yet" is an empty document', async () => {
-    expect(await createBrainSearch(async () => clientOf(() => 'No document doc_9.')).getDocument('doc_9')).toBeNull();
-    expect(await createBrainSearch(async () => clientOf(() => 'Chat (pending) has no text yet.')).getDocument('doc_9')).toEqual({ text: '', meta: {} });
+  it('finds the belongs-to line wherever it sits in the header, and unions every one', async () => {
+    const odd =
+      '# T\n' +
+      'telegram_chat · telegram://chat/1 · created 2026-12-08 · 1 chunks · 3 lines · en\n' +
+      'summary: s\n' +
+      'belongs to: cli_home_alliance\n' +
+      'belongs to: cli_other / prj_p\n\n---\nbody\n';
+    const { brain } = fakeBrain({ doc: () => odd, entity: (ref) => entityAnswer(ref, null) });
+    const d = await brain.getDocument('doc_1');
+    expect([...(d?.meta.client_ids ?? [])].sort()).toEqual(['cli_home_alliance', 'cli_other', 'prj_p']);
   });
 
-  it('a tool error, or an answer of an unknown shape, throws instead of returning null', async () => {
-    const failing: BrainClientLike = { callTool: async () => ({ isError: true, content: [{ type: 'text', text: 'db down' }] }), close: async () => {} };
-    await expect(createBrainSearch(async () => failing).getDocument('doc_1')).rejects.toThrow(/get_document failed/);
-    await expect(createBrainSearch(async () => clientOf(() => 'something new')).getDocument('doc_1')).rejects.toThrow(/unrecognised/);
+  it('and when the source line is not on line 2', async () => {
+    const odd = '# T\nsome new line\ntelegram_chat · telegram://chat/1 · created 2026-12-08 · 1 chunks · 3 lines · en\nbelongs to: cli_home_alliance\n\n---\nbody\n';
+    const { brain } = fakeBrain({ doc: () => odd });
+    const d = await brain.getDocument('doc_1');
+    expect(d?.meta.client_ids).toContain('cli_home_alliance');
+    expect(d?.meta.source_uri).toBe('telegram://chat/1');
+  });
+
+  it('keeps a source_uri that contains the separator', async () => {
+    const { brain } = fakeBrain({ doc: () => page({ uri: 'a · b', body: 'x\n' }) });
+    expect((await brain.getDocument('doc_1'))?.meta.source_uri).toBe('a · b');
+  });
+
+  it('a header region that cannot be located, or has no source line, throws (never a clean pass)', async () => {
+    const noSep = '# T\ntelegram_chat · u · created 2026-12-08 · 1 chunks · 3 lines · en\nbelongs to: cli_home_alliance\nbody';
+    await expect(fakeBrain({ doc: () => noSep }).brain.getDocument('doc_1')).rejects.toThrow(/header region/);
+    const noSource = '# T\nbelongs to: cli_home_alliance\n\n---\nbody\n';
+    await expect(fakeBrain({ doc: () => noSource }).brain.getDocument('doc_1')).rejects.toThrow(/source line/);
+    await expect(fakeBrain({ doc: () => 'something new' }).brain.getDocument('doc_1')).rejects.toThrow(/unrecognised/);
+  });
+
+  it('"No document" is null; "has no text yet" is an empty document; neither asks anything else', async () => {
+    const a = fakeBrain({ doc: () => 'No document doc_9.' });
+    expect(await a.brain.getDocument('doc_9')).toBeNull();
+    expect(a.names()).toEqual(['get_document']);
+    const b = fakeBrain({ doc: () => 'Chat (pending) has no text yet.' });
+    expect(await b.brain.getDocument('doc_9')).toEqual({ text: '', meta: {} });
+  });
+
+  it('a tool error throws instead of returning null', async () => {
+    const failing = createBrainSearch(async () => ({ callTool: async () => ({ isError: true, content: [{ type: 'text', text: 'db down' }] }), close: async () => {} }));
+    await expect(failing.getDocument('doc_1')).rejects.toThrow(/get_document failed/);
+  });
+});
+
+describe('brain getDocument: the scope cross-checks fail closed', () => {
+  it('a chunk-level Home Alliance client the header does not carry is found by the search cross-check', async () => {
+    const { brain } = fakeBrain({ doc: () => page({ body: 'Please raise the editor file limit\n' }), search: () => searchAnswer(hit('doc_1', { client_ids: ['cli_home_alliance'] })) });
+    const verify = createVerifier({ brainGet: (id, hint) => brain.getDocument(id, hint), github: createGithub({ repos: [], run: async () => '{}' }) });
+    expect(await verify(brainEv({ ref: 'brain:doc_1' }))).toBe('excluded');
+  });
+
+  it('searches for the cited snippet, else the title, and reads only this document\'s hits', async () => {
+    const f = fakeBrain({ search: () => searchAnswer(hit('doc_other', { client_ids: ['cli_home_alliance'] }), hit('doc_1', { client_ids: ['cli_kadr'] })) });
+    const d = await f.brain.getDocument('doc_1', ' the exact snippet ');
+    expect(f.calls.find((c) => c.name === 'search')?.arguments).toMatchObject({ query: 'the exact snippet', limit: 30 });
+    expect(d?.meta.client_ids).toContain('cli_kadr');
+    expect(d?.meta.client_ids).not.toContain('cli_home_alliance');
+    const g = fakeBrain({ doc: () => page({ title: 'My title', body: 'x\n' }) });
+    await g.brain.getDocument('doc_1');
+    expect(g.calls.find((c) => c.name === 'search')?.arguments).toMatchObject({ query: 'My title' });
+  });
+
+  it('a search cross-check that errors, answers an unknown shape, or finds no chunk of the document throws', async () => {
+    const errors = createBrainSearch(async () => ({
+      callTool: async (r) => (r.name === 'search' ? { isError: true, content: [{ type: 'text', text: 'qdrant down' }] } : textAnswer(page({ body: 'x\n' }))),
+      close: async () => {},
+    }));
+    await expect(errors.getDocument('doc_1')).rejects.toThrow(/search failed/);
+    await expect(fakeBrain({ search: () => textAnswer('1. hit') }).brain.getDocument('doc_1')).rejects.toThrow(/no structured answer/);
+    await expect(fakeBrain({ search: () => ({ structuredContent: { results: 'nope' } }) }).brain.getDocument('doc_1')).rejects.toThrow(/unexpected shape/);
+    await expect(fakeBrain({ search: () => searchAnswer(hit('doc_other')) }).brain.getDocument('doc_1')).rejects.toThrow(/cannot be cross-checked/);
+    await expect(fakeBrain({ search: () => searchAnswer(hit('doc_1', { client_ids: 'cli_x' })) }).brain.getDocument('doc_1')).rejects.toThrow(/unexpected shape/);
+  });
+
+  it('a prj_ id in the header is resolved to its client through get_entity, even with no client on the document', async () => {
+    const { brain, calls } = fakeBrain({ doc: () => page({ belongs: 'prj_ha_portal', body: 'x\n' }), entity: (ref) => entityAnswer(ref, 'cli_home_alliance') });
+    const d = await brain.getDocument('doc_1');
+    expect(d?.meta.client_ids).toContain('cli_home_alliance');
+    expect(calls.find((c) => c.name === 'get_entity')?.arguments).toEqual({ ref: 'prj_ha_portal', recent: 0 });
+  });
+
+  it('a prj_ id that only the chunk carries is resolved too, and a parent project is followed up', async () => {
+    const { brain } = fakeBrain({
+      search: () => searchAnswer(hit('doc_1', { project_ids: ['prj_child'] })),
+      entity: (ref) => (ref === 'prj_child' ? entityAnswer(ref, null, 'prj_parent') : entityAnswer(ref, 'cli_home_alliance')),
+    });
+    const d = await brain.getDocument('doc_1');
+    expect(d?.meta.client_ids).toContain('cli_home_alliance');
+  });
+
+  it('a project that cannot be resolved throws (unknown is not clean)', async () => {
+    const unknown = fakeBrain({ doc: () => page({ belongs: 'prj_gone', body: 'x\n' }), entity: () => textAnswer('No entity matches "prj_gone".') });
+    await expect(unknown.brain.getDocument('doc_1')).rejects.toThrow(/get_entity/);
+    const other = fakeBrain({ doc: () => page({ belongs: 'prj_a', body: 'x\n' }), entity: () => entityAnswer('prj_b', 'cli_x') });
+    await expect(other.brain.getDocument('doc_1')).rejects.toThrow(/could not resolve prj_a/);
+    const failing = createBrainSearch(async () => ({
+      callTool: async (r) => (r.name === 'get_entity' ? { isError: true, content: [{ type: 'text', text: 'db down' }] } : r.name === 'search' ? searchAnswer(hit('doc_1')) : textAnswer(page({ belongs: 'prj_a', body: 'x\n' }))),
+      close: async () => {},
+    }));
+    await expect(failing.getDocument('doc_1')).rejects.toThrow(/get_entity failed/);
+  });
+
+  it('a project with no client is resolved and adds nothing', async () => {
+    const { brain } = fakeBrain({ doc: () => page({ belongs: 'cli_kadr / prj_k', body: 'x\n' }), entity: (ref) => entityAnswer(ref, null) });
+    const d = await brain.getDocument('doc_1');
+    expect([...(d?.meta.client_ids ?? [])].sort()).toEqual(['cli_kadr', 'prj_k']);
   });
 });

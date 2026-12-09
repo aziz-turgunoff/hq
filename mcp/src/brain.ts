@@ -51,42 +51,58 @@ export interface BrainDocument {
 }
 
 const MAX_DOC_PAGES = 8;
+const MAX_ENTITY_HOPS = 4;
 const TRUNCATED = /\n\n\[truncated [^\]]*call again with from_line: (\d+)\]\s*$/;
 const BODY_SEPARATOR = '\n\n---\n';
+// "<source_type> · <source_uri> · created <date> · N chunks · M lines · <lang>"
+const SOURCE_LINE = /^(\S+) · (.*) · created \S+ · \d+ chunks · \d+ lines · .*$/;
+const BELONGS = 'belongs to: ';
 
 type DocumentPage =
   | { kind: 'missing' }
   | { kind: 'empty' }
-  | { kind: 'page'; meta: BrainDocument['meta']; body: string; next: number | null };
+  | { kind: 'page'; title: string; meta: BrainDocument['meta']; body: string; next: number | null };
 
 /**
- * One page of the brain's get_document answer. Its shape (apps/mcp-server/src/server.ts) is either
+ * One page of the brain's get_document answer. Its shape (apps/mcp-server/src/server.ts, tool get_document) is either
  * "No document <id>.", or "<title> (<status>) has no text yet.", or
- *   "# title\n<type> · <source_uri> · created … · N chunks · M lines · lang[\nbelongs to: <client> / <project>][\nsummary: …]"
+ *   "# title\n<type> · <source_uri> · created … · N chunks · M lines · lang[\nbelongs to: <client_id> / <project_id>][\nsummary: …]"
  *   + [outline] + "\n\n---\n" + body + [truncation note].
- * The brain has no structured answer for this tool, so the scope facts are read from that header. An
- * answer that is none of the known shapes throws, so the caller fails closed rather than guesses.
+ * The brain has no structured answer for this tool, so the scope facts are read from that header: the
+ * source line is searched for in the whole header region and every "belongs to: " line in it is read
+ * (union of all ids found; over-matching only adds ids, which can only exclude more). A header region
+ * that cannot be located, or has no source line, throws, so the caller fails closed instead of guessing.
  */
 function parseDocumentPage(raw: string, docId: string): DocumentPage {
   const t = raw.trim();
   if (t === `No document ${docId}.`) return { kind: 'missing' };
-  if (!t.startsWith('# ')) {
+  if (!raw.startsWith('# ')) {
     if (!t.includes('\n') && / \([^()]*\) has no text yet\.$/.test(t)) return { kind: 'empty' };
     throw new Error('brain get_document: unrecognised answer');
   }
-  const lines = raw.split('\n');
-  const parts = (lines[1] ?? '').split(' · ');
-  if (parts.length < 6) throw new Error('brain get_document: header has no source');
-  const meta: BrainDocument['meta'] = { source_uri: parts.slice(1, parts.length - 4).join(' · ') };
-  const belongs = lines[2]?.startsWith('belongs to: ') ? lines[2].slice('belongs to: '.length) : '';
-  if (belongs) meta.client_ids = belongs.split(' / ').map((x) => x.trim()).filter(Boolean);
   const sep = raw.indexOf(BODY_SEPARATOR);
-  if (sep < 0) throw new Error('brain get_document: no body separator');
+  if (sep < 0) throw new Error('brain get_document: header region not found');
+  const header = raw.slice(0, sep).split('\n');
+  let uri: string | null = null;
+  const ids: string[] = [];
+  for (const line of header.slice(1)) {
+    const m: RegExpExecArray | null = uri === null ? SOURCE_LINE.exec(line) : null;
+    if (m) uri = m[2]!;
+    else if (line.startsWith(BELONGS)) ids.push(...line.slice(BELONGS.length).split(' / ').map((x) => x.trim()).filter(Boolean));
+  }
+  if (uri === null) throw new Error('brain get_document: header has no source line');
+  const meta: BrainDocument['meta'] = { source_uri: uri };
+  if (ids.length) meta.client_ids = ids;
   let body = raw.slice(sep + BODY_SEPARATOR.length);
   const more = TRUNCATED.exec(body);
   if (more) body = body.slice(0, more.index);
-  return { kind: 'page', meta, body, next: more ? Number(more[1]) : null };
+  return { kind: 'page', title: header[0]!.slice(2), meta, body, next: more ? Number(more[1]) : null };
 }
+
+const asStrings = (v: unknown, what: string): string[] => {
+  if (!Array.isArray(v) || v.some((x) => typeof x !== 'string')) throw new Error(`brain ${what}: unexpected shape`);
+  return v as string[];
+};
 
 /** Only a closed or unreachable child is worth a respawn; a protocol error or timeout from a live child is not. */
 function childIsDead(e: unknown): boolean {
@@ -108,8 +124,12 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
       /* already dead */
     }
   };
-  const call = async (c: Promise<BrainClientLike>, name: string, args: Record<string, unknown>) => textOf(await (await c).callTool({ name, arguments: args }), name);
-  const callWithRespawn = async (name: string, args: Record<string, unknown>): Promise<string> => {
+  const call = async (c: Promise<BrainClientLike>, name: string, args: Record<string, unknown>) => {
+    const result = await (await c).callTool({ name, arguments: args });
+    textOf(result, name); // throws when the tool reports an error
+    return result;
+  };
+  const callResult = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
     const first = get();
     try {
       return await call(first, name, args);
@@ -119,27 +139,87 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
       return await call(get(), name, args); // dead child: respawn once
     }
   };
+  const callWithRespawn = async (name: string, args: Record<string, unknown>): Promise<string> => textOf(await callResult(name, args), name);
+  const structured = (result: unknown, what: string): Record<string, unknown> => {
+    const sc = (result as { structuredContent?: unknown }).structuredContent;
+    if (!sc || typeof sc !== 'object') throw new Error(`brain ${what}: no structured answer`);
+    return sc as Record<string, unknown>;
+  };
+
+  /** The client ids the brain links a project to (its client, then its parent project's, a few hops up); throws when the project cannot be resolved. */
+  async function clientsOfProject(projectId: string, seen = new Set<string>(), hops = 0): Promise<string[]> {
+    if (seen.has(projectId)) return [];
+    seen.add(projectId);
+    if (hops >= MAX_ENTITY_HOPS) throw new Error(`brain get_entity: project chain of ${projectId} is too deep`);
+    const entity = structured(await callResult('get_entity', { ref: projectId, recent: 0 }), 'get_entity').entity as
+      | { id?: unknown; client?: { id?: unknown } | null; parent?: { id?: unknown } | null }
+      | undefined;
+    if (!entity || entity.id !== projectId) throw new Error(`brain get_entity: could not resolve ${projectId}`);
+    const out: string[] = [];
+    if (entity.client) {
+      if (typeof entity.client.id !== 'string') throw new Error('brain get_entity: unexpected client shape');
+      out.push(entity.client.id);
+    }
+    if (entity.parent) {
+      if (typeof entity.parent.id !== 'string') throw new Error('brain get_entity: unexpected parent shape');
+      out.push(...(await clientsOfProject(entity.parent.id, seen, hops + 1)));
+    }
+    return out;
+  }
+
+  /**
+   * The brain's search has no doc_id filter, so the chunk-level scope is read from a search for the
+   * given words (the snippet being verified, else the title) and the hits that belong to this document:
+   * every hit carries its chunk's client_ids and project_ids. No hit for this document at all is "cannot
+   * check", not "clean".
+   */
+  async function chunkScope(docId: string, query: string): Promise<string[]> {
+    const results = structured(await callResult('search', { query: query.slice(0, 500), limit: 30 }), 'search').results;
+    if (!Array.isArray(results)) throw new Error('brain search: unexpected shape');
+    const ids: string[] = [];
+    let hits = 0;
+    for (const r of results as { doc_id?: unknown; client_ids?: unknown; project_ids?: unknown }[]) {
+      if (r?.doc_id !== docId) continue;
+      hits++;
+      ids.push(...asStrings(r.client_ids, 'search client_ids'), ...asStrings(r.project_ids, 'search project_ids'));
+    }
+    if (hits === 0) throw new Error(`brain search: no chunk of ${docId} came back, so its scope cannot be cross-checked`);
+    return ids;
+  }
+
   return {
     search: (query: string, limit: number): Promise<string> => callWithRespawn('search', { query, limit }),
     /**
      * The whole text of one brain document plus the facts that decide its scope, or null when the brain
      * says there is no such document. A brain failure throws (never null): "could not ask" must not look
-     * like "no such document".
+     * like "no such document". meta.client_ids is the union of: the document's own client and project
+     * (get_document header), the client and project ids of its chunks (a search for `hint`, else the
+     * title, restricted to this document's hits), and the client of every project among those ids
+     * (get_entity). Any of those lookups failing, or a project that cannot be resolved, throws.
      */
-    async getDocument(docId: string): Promise<BrainDocument | null> {
+    async getDocument(docId: string, hint?: string): Promise<BrainDocument | null> {
       let meta: BrainDocument['meta'] | null = null;
+      let title = '';
       let text = '';
       let from = 1;
       for (let page = 0; page < MAX_DOC_PAGES; page++) {
         const r = parseDocumentPage(await callWithRespawn('get_document', { doc_id: docId, from_line: from, max_chars: 60000 }), docId);
         if (r.kind === 'missing') return null;
         if (r.kind === 'empty') return { text: '', meta: {} };
-        meta ??= r.meta;
+        if (!meta) {
+          meta = r.meta;
+          title = r.title;
+        } else if (r.meta.client_ids) {
+          meta.client_ids = [...(meta.client_ids ?? []), ...r.meta.client_ids];
+        }
         text += r.body;
         if (r.next === null || r.next <= from) break;
         from = r.next;
       }
-      return { text, meta: meta ?? {} };
+      if (!meta) return { text, meta: {} };
+      const ids = new Set<string>([...(meta.client_ids ?? []), ...(await chunkScope(docId, hint?.trim() || title || docId))]);
+      for (const id of [...ids]) if (id.startsWith('prj_')) for (const c of await clientsOfProject(id)) ids.add(c);
+      return { text, meta: { source_uri: meta.source_uri, client_ids: [...ids] } };
     },
     close: () => drop(child),
   };
