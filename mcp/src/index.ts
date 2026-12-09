@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // HQ360 MCP connector (stdio). Env: HQ_SUPABASE_URL, HQ_SUPABASE_SERVICE_KEY, HQ_ACTOR (claude | aziz-si).
 // stdout is the MCP channel: log nothing there, and never log the key.
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createBrainSearch } from './brain';
 import { STALE_MESSAGE, staleGuard } from './fresh';
-import { TOOLS, configFromEnv, createHqClient, makeRateFetcher, type HqConfig, type HqContext } from './hq';
+import { TOOLS, configFromEnv, createHqClient, makeRateFetcher, type HqConfig } from './hq';
+import { LOCAL_TOOLS, buildIntakeDeps, loadRepoAllowlist, type LocalContext } from './localTools';
 
 let cfg: HqConfig;
 let db: ReturnType<typeof createHqClient>;
@@ -18,18 +21,24 @@ try {
 }
 
 const brain = createBrainSearch();
-const ctx: HqContext = {
+// intake/repos.json sits at the repo root, two levels above this file both as source (mcp/src) and as the build (mcp/dist).
+const reposPath = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'intake', 'repos.json');
+const intake = buildIntakeDeps({ brain: { getDocument: (id, hint) => brain.getDocument(id, hint) }, repos: loadRepoAllowlist(reposPath) });
+const ctx: LocalContext = {
   db,
   viewer: { kind: 'service-owner' },
   now: () => new Date(),
   rate: makeRateFetcher(cfg),
   brainSearch: (q, n) => brain.search(q, n),
+  verify: intake.verify,
+  github: intake.github,
+  actor: cfg.actor, // recorded on every intake run (intake_runs.actor); the intake tools refuse without it
 };
 
 const isStale = staleGuard();
 
 const server = new McpServer({ name: 'hq', version: '0.1.0' });
-for (const t of TOOLS) {
+for (const t of [...TOOLS, ...LOCAL_TOOLS]) {
   server.registerTool(
     t.name,
     {
