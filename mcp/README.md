@@ -43,9 +43,15 @@ owner. They are driven by the daily Inbox check in `intake/` (see `intake/README
 
 - Window: from the last `ok` run's `window_to` minus 2 hours (overlap); the first run looks back 7 days.
 - Cap: at most 10 new cards per run. Extra findings come back `held_back` and are offered to the next run.
-- Verification is server-side: each piece of evidence is checked against its source (the snippet must appear
-  in the brain document, a PR's state must match its `claim`), Home Alliance material is excluded, and a
-  check that cannot be completed fails closed: the finding is rejected, not filed.
+- Evidence is verified in code, for the two ref shapes it can read. `brain:<doc_id>`: the snippet must appear
+  in the document; the document's header (client, project, source type, source path), the chunk found by
+  searching for the snippet, and one more search filtered to Home Alliance are all checked, and Home Alliance
+  material is excluded (its client, the `ha-ppl-ecosystem` and `Desktop/claude/tasks` session paths, Slack).
+  GitHub PR (`owner/repo#12` or a PR URL): the repo must be on the `intake/repos.json` allowlist (another repo
+  is out of scope) and the PR's state must match its `claim`. Any other ref shape is rejected. A brain check
+  that cannot be completed rejects the finding (nothing is filed); a GitHub outage leaves the item unverified.
+  Not covered: the brain's search has no document filter, so a Home Alliance tag on a different chunk of the
+  same document than the cited one is seen only when that chunk is among the search's top results.
 - Cards expire after 14 days. A finding dismissed in the last 30 days comes back `suppressed`.
 - `intake/repos.json` is read once at startup: after editing it, restart the connector.
 

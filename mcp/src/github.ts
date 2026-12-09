@@ -4,7 +4,7 @@
 // no body or field flags, no write command anywhere. Only repos on the allowlist are ever asked about.
 import { execFile } from 'node:child_process';
 import { safeEnv } from './brain';
-import { GithubNotFound } from './verify';
+import { GithubNotAllowed, GithubNotFound } from './verify';
 
 export interface GithubPr {
   repo: string;
@@ -17,7 +17,7 @@ export interface GithubPr {
   url: string;
 }
 
-export { GithubNotFound };
+export { GithubNotAllowed, GithubNotFound };
 
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 const TIMEOUT_MS = 15_000;
@@ -71,7 +71,7 @@ export function createGithub(opts: { repos: string[]; run?: (args: string[]) => 
     const [owner, name] = String(repo).split('/');
     // "." and ".." match the character class but would walk the API path
     if (typeof repo !== 'string' || !REPO_RE.test(repo) || /^\.+$/.test(owner ?? '') || /^\.+$/.test(name ?? '')) throw new Error(`invalid repo "${String(repo).slice(0, 80)}"`);
-    if (!allowed.has(repo.toLowerCase())) throw new Error(`repo ${repo} is not in the allowlist`);
+    if (!allowed.has(repo.toLowerCase())) throw new GithubNotAllowed(repo);
   }
 
   async function get(repo: string, path: string, number?: number): Promise<unknown> {

@@ -194,27 +194,72 @@ describe('github evidence', () => {
     ]);
   });
 
-  it('a github ref that cannot be read, or a repo outside the allowlist, is unverified', async () => {
+  it('a github ref that cannot be read is not_found: it is not a PR ref at all', async () => {
     const odd = make();
-    for (const ref of ['PR 12', 'owner/name', 'owner/name#', 'owner/name#0', 'https://example.com/owner/name/pull/12', '']) {
-      expect(await odd.verify(ghEv({ ref })), ref).toBe('unverified');
+    for (const ref of ['PR 12', 'owner/name', 'owner/name#', 'owner/name#0', 'https://example.com/owner/name/pull/12', '', '../x#1']) {
+      expect(await odd.verify(ghEv({ ref })), ref).toBe('not_found');
     }
     expect(odd.prCalls).toHaveLength(0);
-    // the real client refuses a repo it does not know; the verifier turns that into unverified
+  });
+
+  it('a repo outside the allowlist is excluded (out of scope), not unverified', async () => {
+    // the real client refuses a repo it does not know; the verifier turns that into excluded
     const gh = createGithub({ repos: ['owner/name'], run: async () => '{}' });
     const verify = createVerifier({ brainGet: async () => null, github: gh });
-    expect(await verify(ghEv({ ref: 'evil/repo#1' }))).toBe('unverified');
+    expect(await verify(ghEv({ ref: 'evil/repo#1' }))).toBe('excluded');
+    expect(await verify(ghEv({ ref: 'https://github.com/home-alliance/portal/pull/7' }))).toBe('excluded');
+    expect(await verify(ghEv({ source: 'note', ref: 'evil/repo#1' }))).toBe('excluded');
+  });
+
+  it('unverified stays for a gh transport or API failure only (not a 404, not the allowlist)', async () => {
+    for (const message of ['gh: timeout', 'HTTP 500', 'rate limited']) {
+      const { verify } = make({
+        pr: async () => {
+          throw new Error(message);
+        },
+      });
+      expect(await verify(ghEv()), message).toBe('unverified');
+    }
+    const down = createGithub({
+      repos: ['owner/name'],
+      run: async () => {
+        throw new Error('spawn gh ENOENT');
+      },
+    });
+    expect(await createVerifier({ brainGet: async () => null, github: down })(ghEv())).toBe('unverified');
   });
 });
 
-describe('other evidence', () => {
-  it('telegram, session, mail, meeting and note have no source to check: unverified', async () => {
+describe('the ref shape decides, whatever the source label says', () => {
+  it('a ref that is neither brain:<doc_id> nor a GitHub PR is not_found, for every source, and nothing is asked', async () => {
     const { verify, brainCalls, prCalls } = make();
-    for (const source of ['telegram', 'session', 'mail', 'meeting', 'note'] as const) {
-      expect(await verify({ source, ref: `${source}:1`, at, snippet: 'x' }), source).toBe('unverified');
+    for (const source of ['telegram', 'session', 'mail', 'meeting', 'note', 'brain', 'github'] as const) {
+      for (const ref of ['telegram:1', 'session:1', 'note:1', 'tg:chat/1', 'tg:-100123/55', 'doc_abc123', 'chat/55', 'https://t.me/c/1/100', '']) {
+        expect(await verify({ source, ref, at, snippet: 'x' }), `${source} ${ref}`).toBe('not_found');
+      }
     }
     expect(brainCalls).toHaveLength(0);
     expect(prCalls).toHaveLength(0);
+  });
+
+  it('a PR ref is a PR lookup under any source label, a brain: ref is a brain lookup under any label', async () => {
+    const a = make();
+    for (const source of ['telegram', 'session', 'mail', 'meeting', 'note', 'brain'] as const) {
+      expect(await a.verify(ghEv({ source, ref: 'owner/name#12' })), source).toBe('verified');
+    }
+    expect(a.prCalls).toHaveLength(6);
+    expect(a.brainCalls).toHaveLength(0);
+    const b = make();
+    for (const source of ['telegram', 'session', 'mail', 'meeting', 'note', 'github'] as const) {
+      expect(await b.verify(brainEv({ source })), source).toBe('verified');
+    }
+    expect(b.brainCalls).toHaveLength(6);
+    expect(b.prCalls).toHaveLength(0);
+  });
+
+  it('a Telegram-labelled item with a made-up ref and an invented quote can no longer be filed unchecked', async () => {
+    const { verify } = make();
+    expect(await verify({ source: 'telegram', ref: 'tg:chat/1', at, snippet: 'Azizbek said he will ship it Friday' })).toBe('not_found');
   });
 });
 
@@ -223,10 +268,10 @@ describe('other evidence', () => {
 // Fixtures follow the real output shapes of the brain's MCP server (apps/mcp-server/src/server.ts):
 // get_document text (lines 135-153), search structuredContent.results (hitJson), get_entity structuredContent (the profile).
 
-const page = (o: { title?: string; uri?: string; belongs?: string; summary?: string; body: string; more?: number }) =>
+const page = (o: { title?: string; type?: string; uri?: string; belongs?: string; summary?: string; body: string; more?: number }) =>
   [
     `# ${o.title ?? 'Chat with Islombek'}`,
-    `telegram_chat · ${o.uri ?? 'telegram://chat/55'} · created 2026-12-08 · 3 chunks · 40 lines · en`,
+    `${o.type ?? 'telegram_message'} · ${o.uri ?? 'telegram://chat/55'} · created 2026-12-08 · 3 chunks · 40 lines · en`,
     ...(o.belongs ? [`belongs to: ${o.belongs}`] : []),
     ...(o.summary ? [`summary: ${o.summary}`] : []),
   ].join('\n') + `\n\n---\n${o.body}` + (o.more ? `\n\n[truncated — 10 more lines; call again with from_line: ${o.more}]` : '');
@@ -238,7 +283,7 @@ const hit = (doc_id: string, over: Record<string, unknown> = {}) => ({
   cite: 'Chat with Islombek, 2026-12-08',
   title: 'Chat with Islombek',
   section_path: [],
-  source_type: 'telegram_chat',
+  source_type: 'telegram_message',
   source_uri: 'telegram://chat/55',
   created_at: 1_796_000_000,
   client_ids: [] as string[],
@@ -258,7 +303,10 @@ const textAnswer = (t: string) => ({ content: [{ type: 'text', text: t }] });
 
 interface FakeBrain {
   doc?: (a: Record<string, unknown>) => string;
+  /** the chunk-scope search (no `clients` argument) */
   search?: (a: Record<string, unknown>) => unknown;
+  /** the Home-Alliance-filtered search (`clients` given): by default no hit at all, as the real brain answers for a clean document */
+  haSearch?: (a: Record<string, unknown>) => unknown;
   entity?: (ref: string) => unknown;
 }
 /** A brain child that answers by tool name and records every call. */
@@ -268,6 +316,7 @@ function fakeBrain(f: FakeBrain = {}) {
     callTool: async (r) => {
       calls.push(r);
       if (r.name === 'get_document') return textAnswer((f.doc ?? (() => page({ body: 'hello\n' })))(r.arguments));
+      if (r.name === 'search' && r.arguments.clients !== undefined) return (f.haSearch ?? (() => searchAnswer()))(r.arguments);
       if (r.name === 'search') return (f.search ?? (() => searchAnswer(hit('doc_1'))))(r.arguments);
       if (r.name === 'get_entity') return (f.entity ?? ((ref) => entityAnswer(ref, null)))(String(r.arguments.ref));
       throw new Error(`unexpected tool ${r.name}`);
@@ -292,7 +341,7 @@ describe('brain getDocument: reading the document', () => {
     // meta = `# title\n${source_type} · ${source_uri} · created ${iso} · ${chunk_count} chunks · ${lines} lines · ${lang}` + `\nbelongs to: ${client_id} / ${project_id}` + `\nsummary: ${summary}`
     const real =
       '# Uno staff chat\n' +
-      'telegram_chat · telegram://chat/-100123 · created 2026-12-08 · 12 chunks · 400 lines · uz\n' +
+      'telegram_message · telegram://chat/-100123 · created 2026-12-08 · 12 chunks · 400 lines · uz\n' +
       'belongs to: cli_uno / prj_uno_brain\n' +
       'summary: Staff talk about recipes.\n\n' +
       'Outline:\n- Recipes (line 1)\n  - Soups (line 20)\n\n' +
@@ -318,7 +367,7 @@ describe('brain getDocument: reading the document', () => {
   it('finds the belongs-to line wherever it sits in the header, and unions every one', async () => {
     const odd =
       '# T\n' +
-      'telegram_chat · telegram://chat/1 · created 2026-12-08 · 1 chunks · 3 lines · en\n' +
+      'telegram_message · telegram://chat/1 · created 2026-12-08 · 1 chunks · 3 lines · en\n' +
       'summary: s\n' +
       'belongs to: cli_home_alliance\n' +
       'belongs to: cli_other / prj_p\n\n---\nbody\n';
@@ -328,7 +377,7 @@ describe('brain getDocument: reading the document', () => {
   });
 
   it('and when the source line is not on line 2', async () => {
-    const odd = '# T\nsome new line\ntelegram_chat · telegram://chat/1 · created 2026-12-08 · 1 chunks · 3 lines · en\nbelongs to: cli_home_alliance\n\n---\nbody\n';
+    const odd = '# T\nsome new line\ntelegram_message · telegram://chat/1 · created 2026-12-08 · 1 chunks · 3 lines · en\nbelongs to: cli_home_alliance\n\n---\nbody\n';
     const { brain } = fakeBrain({ doc: () => odd });
     const d = await brain.getDocument('doc_1');
     expect(d?.meta.client_ids).toContain('cli_home_alliance');
@@ -341,7 +390,7 @@ describe('brain getDocument: reading the document', () => {
   });
 
   it('a header region that cannot be located, or has no source line, throws (never a clean pass)', async () => {
-    const noSep = '# T\ntelegram_chat · u · created 2026-12-08 · 1 chunks · 3 lines · en\nbelongs to: cli_home_alliance\nbody';
+    const noSep = '# T\ntelegram_message · u · created 2026-12-08 · 1 chunks · 3 lines · en\nbelongs to: cli_home_alliance\nbody';
     await expect(fakeBrain({ doc: () => noSep }).brain.getDocument('doc_1')).rejects.toThrow(/header region/);
     const noSource = '# T\nbelongs to: cli_home_alliance\n\n---\nbody\n';
     await expect(fakeBrain({ doc: () => noSource }).brain.getDocument('doc_1')).rejects.toThrow(/source line/);
@@ -424,5 +473,101 @@ describe('brain getDocument: the scope cross-checks fail closed', () => {
     const { brain } = fakeBrain({ doc: () => page({ belongs: 'cli_kadr / prj_k', body: 'x\n' }), entity: (ref) => entityAnswer(ref, null) });
     const d = await brain.getDocument('doc_1');
     expect([...(d?.meta.client_ids ?? [])].sort()).toEqual(['cli_kadr', 'prj_k']);
+  });
+});
+
+describe('brain getDocument: Home Alliance material the header does not name', () => {
+  const verifyWith = (brain: ReturnType<typeof createBrainSearch>) =>
+    createVerifier({ brainGet: (id, hint) => brain.getDocument(id, hint), github: createGithub({ repos: [], run: async () => '{}' }) });
+  const quoted = brainEv({ ref: 'brain:doc_1', snippet: 'Please raise the editor file limit' });
+
+  it('carries the source type of the document into its meta', async () => {
+    const { brain } = fakeBrain({ doc: () => page({ type: 'claude_code', body: 'x\n' }) });
+    expect((await brain.getDocument('doc_1'))?.meta).toMatchObject({ source_type: 'claude_code', source_uri: 'telegram://chat/55' });
+  });
+
+  it('Slack messages and Slack files are excluded: the brain Slack is the Home Alliance workspace', async () => {
+    for (const type of ['slack_message', 'slack_file']) {
+      const { brain } = fakeBrain({ doc: () => page({ type, uri: 'slack://T1:C1/1700000000.000100', body: 'Please raise the editor file limit\n' }) });
+      expect(await verifyWith(brain)(quoted), type).toBe('excluded');
+    }
+    const personal = fakeBrain({ doc: () => page({ type: 'telegram_message', body: 'Please raise the editor file limit\n' }) });
+    expect(await verifyWith(personal.brain)(quoted)).toBe('verified');
+  });
+
+  it('a hub task session (a claude_code uri under Desktop/claude/tasks) is excluded', async () => {
+    for (const uri of [
+      'file:///C:/Users/azizbek/.claude/projects/C--Users-azizbek-Desktop-claude-tasks-hector-ghl-sync/6a1b.jsonl',
+      'file:///C:/Users/azizbek/.claude/projects/C--Users-azizbek-Desktop-claude-tasks-leadbank-bi/6a1b.jsonl',
+      'C:\\Users\\azizbek\\Desktop\\claude\\tasks\\amanda-notes\\notes.md',
+    ]) {
+      const { brain } = fakeBrain({ doc: () => page({ type: 'claude_code', uri, body: 'Please raise the editor file limit\n' }) });
+      expect(await verifyWith(brain)(quoted), uri).toBe('excluded');
+    }
+    const mine = fakeBrain({ doc: () => page({ type: 'claude_code', uri: 'file:///C:/Users/azizbek/.claude/projects/C--Users-azizbek-Desktop-claude-2nd-brain/6a1b.jsonl', body: 'Please raise the editor file limit\n' }) });
+    expect(await verifyWith(mine.brain)(quoted)).toBe('verified');
+  });
+
+  it('runs one more search filtered to Home Alliance, with the cited snippet (500 characters at most) and 30 results', async () => {
+    const f = fakeBrain({ doc: () => page({ body: 'x\n' }) });
+    await f.brain.getDocument('doc_1', ` ${'q'.repeat(600)} `);
+    const calls = f.calls.filter((c) => c.name === 'search');
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.arguments.clients).toBeUndefined(); // the chunk-scope search comes first
+    const ha = calls[1]!.arguments;
+    expect(ha).toMatchObject({ limit: 30 });
+    expect(ha.query).toBe('q'.repeat(500));
+    expect(ha.clients).toEqual(expect.arrayContaining(['Home Alliance', 'cli_home_alliance']));
+    expect(f.names()).toEqual(['get_document', 'search', 'search']);
+  });
+
+  it('uses the title when there is no snippet', async () => {
+    const f = fakeBrain({ doc: () => page({ title: 'My title', body: 'x\n' }) });
+    await f.brain.getDocument('doc_1');
+    expect(f.calls.filter((c) => c.name === 'search')[1]!.arguments).toMatchObject({ query: 'My title' });
+  });
+
+  it('a document that comes back in the Home-Alliance-filtered search is excluded, however its header reads', async () => {
+    const { brain } = fakeBrain({
+      doc: () => page({ body: 'Please raise the editor file limit\n' }),
+      haSearch: () => searchAnswer(hit('doc_other'), hit('doc_1', { client_ids: ['cli_home_alliance'] })),
+    });
+    const d = await brain.getDocument('doc_1', quoted.snippet);
+    expect(d?.meta.client_ids).toContain('cli_home_alliance');
+    expect(await verifyWith(brain)(quoted)).toBe('excluded');
+  });
+
+  it('other documents in the filtered search do not exclude this one', async () => {
+    const { brain } = fakeBrain({ doc: () => page({ body: 'Please raise the editor file limit\n' }), haSearch: () => searchAnswer(hit('doc_other'), hit('doc_third')) });
+    expect(await verifyWith(brain)(quoted)).toBe('verified');
+  });
+
+  it('is not asked again when the document is already known to be Home Alliance', async () => {
+    const f = fakeBrain({ doc: () => page({ belongs: 'cli_home_alliance', body: 'x\n' }) });
+    const d = await f.brain.getDocument('doc_1');
+    expect(d?.meta.client_ids).toContain('cli_home_alliance');
+    expect(f.calls.filter((c) => c.name === 'search')).toHaveLength(1);
+  });
+
+  it('fails closed: an error, a text-only answer, an unknown shape or a client name that does not resolve all throw', async () => {
+    const errors = createBrainSearch(async () => ({
+      callTool: async (r) =>
+        r.name === 'search' && r.arguments.clients !== undefined
+          ? { isError: true, content: [{ type: 'text', text: 'qdrant down' }] }
+          : r.name === 'search'
+            ? searchAnswer(hit('doc_1'))
+            : textAnswer(page({ body: 'x\n' })),
+      close: async () => {},
+    }));
+    await expect(errors.getDocument('doc_1')).rejects.toThrow(/search failed/);
+    // the real brain answers with text only when no client filter resolves
+    await expect(fakeBrain({ haSearch: () => textAnswer('No entity matched "Home Alliance". Use list_entities to see what exists, or search without the filter.') }).brain.getDocument('doc_1')).rejects.toThrow(/no structured answer/);
+    await expect(fakeBrain({ haSearch: () => ({ structuredContent: { results: 'nope', unresolved: [] } }) }).brain.getDocument('doc_1')).rejects.toThrow(/unexpected shape/);
+    await expect(fakeBrain({ haSearch: () => ({ structuredContent: { results: [], unresolved: 'x' } }) }).brain.getDocument('doc_1')).rejects.toThrow(/unexpected shape/);
+    // the id passes through the brain's filter unchecked, the name does not: unresolved means we cannot tell
+    await expect(fakeBrain({ haSearch: () => ({ content: [{ type: 'text', text: 'r' }], structuredContent: { results: [], unresolved: ['Home Alliance'] } }) }).brain.getDocument('doc_1')).rejects.toThrow(/did not resolve/);
+    // and through the verifier the throw reaches the caller (which turns it into a rejection)
+    const broken = fakeBrain({ haSearch: () => textAnswer('No entity matched') });
+    await expect(verifyWith(broken.brain)(quoted)).rejects.toThrow(/no structured answer/);
   });
 });

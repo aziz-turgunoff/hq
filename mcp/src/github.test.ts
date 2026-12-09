@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createGithub, GithubNotFound } from './github';
+import { createGithub, GithubNotAllowed, GithubNotFound } from './github';
 
 const PR_JSON = {
   number: 12,
@@ -27,6 +27,7 @@ describe('createGithub', () => {
     const gh = createGithub({ repos: ['owner/name'], run: f.run });
     await expect(gh.pr('other/thing', 1)).rejects.toThrow(/not in the allowlist/);
     await expect(gh.recent('other/thing', '2026-12-01T00:00:00Z')).rejects.toThrow(/not in the allowlist/);
+    await expect(gh.pr('other/thing', 1)).rejects.toBeInstanceOf(GithubNotAllowed); // the verifier reads this as out of scope
     expect(f.calls).toHaveLength(0);
   });
 

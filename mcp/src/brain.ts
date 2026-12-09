@@ -4,6 +4,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { HOME_ALLIANCE_CLIENT_IDS, isOutOfScope } from '../../shared/intake';
 
 // Same launch as openai-tunnel/brain-mcp.cmd (cwd, loader, entry), but node is spawned directly so that
 // closing the transport ends the real server and no cmd.exe wrapper leaves a node grandchild behind.
@@ -47,7 +48,7 @@ function textOf(result: unknown, tool = 'search'): string {
 
 export interface BrainDocument {
   text: string;
-  meta: { client_ids?: string[]; source_uri?: string };
+  meta: { client_ids?: string[]; source_uri?: string; source_type?: string };
 }
 
 const MAX_DOC_PAGES = 8;
@@ -57,6 +58,8 @@ const BODY_SEPARATOR = '\n\n---\n';
 // "<source_type> · <source_uri> · created <date> · N chunks · M lines · <lang>"
 const SOURCE_LINE = /^(\S+) · (.*) · created \S+ · \d+ chunks · \d+ lines · .*$/;
 const BELONGS = 'belongs to: ';
+/** How the brain names the Home Alliance client (the search filter takes a name or an id). */
+const HOME_ALLIANCE_NAME = 'Home Alliance';
 
 type DocumentPage =
   | { kind: 'missing' }
@@ -70,7 +73,8 @@ type DocumentPage =
  *   + [outline] + "\n\n---\n" + body + [truncation note].
  * The brain has no structured answer for this tool, so the scope facts are read from that header: the
  * source line is searched for in the whole header region and every "belongs to: " line in it is read
- * (union of all ids found; over-matching only adds ids, which can only exclude more). A header region
+ * (union of all ids found; over-matching only adds ids, which can only exclude more); the source type
+ * (its first word) is kept too, because Slack documents are out of scope. A header region
  * that cannot be located, or has no source line, throws, so the caller fails closed instead of guessing.
  */
 function parseDocumentPage(raw: string, docId: string): DocumentPage {
@@ -84,14 +88,18 @@ function parseDocumentPage(raw: string, docId: string): DocumentPage {
   if (sep < 0) throw new Error('brain get_document: header region not found');
   const header = raw.slice(0, sep).split('\n');
   let uri: string | null = null;
+  let type = '';
   const ids: string[] = [];
   for (const line of header.slice(1)) {
     const m: RegExpExecArray | null = uri === null ? SOURCE_LINE.exec(line) : null;
-    if (m) uri = m[2]!;
+    if (m) {
+      type = m[1]!;
+      uri = m[2]!;
+    }
     else if (line.startsWith(BELONGS)) ids.push(...line.slice(BELONGS.length).split(' / ').map((x) => x.trim()).filter(Boolean));
   }
   if (uri === null) throw new Error('brain get_document: header has no source line');
-  const meta: BrainDocument['meta'] = { source_uri: uri };
+  const meta: BrainDocument['meta'] = { source_uri: uri, source_type: type };
   if (ids.length) meta.client_ids = ids;
   let body = raw.slice(sep + BODY_SEPARATOR.length);
   const more = TRUNCATED.exec(body);
@@ -187,6 +195,27 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
     return ids;
   }
 
+  /**
+   * One more read-only search, filtered to the Home Alliance client, for the same words: when this document
+   * is among the hits it is Home Alliance material, whatever its header and the chunk the snippet was found
+   * in say (a chunk-level tag on another chunk of the same document is the gap this narrows). The client is
+   * given by its name and by its id: the brain checks a name against its clients (a name that matches none
+   * is reported back as unresolved) but lets an id through unchecked, so the name is what proves the filter
+   * is real. No structured answer, an error, or a name that did not resolve throws: "could not ask" is not
+   * "clean". Search has no doc_id filter, so a hit of this document within the top 30 is all this can see.
+   */
+  async function inHomeAllianceSearch(docId: string, query: string): Promise<boolean> {
+    const answer = structured(
+      await callResult('search', { query: query.slice(0, 500), limit: 30, clients: [HOME_ALLIANCE_NAME, ...HOME_ALLIANCE_CLIENT_IDS] }),
+      'search',
+    );
+    if (!Array.isArray(answer.results) || !Array.isArray(answer.unresolved)) throw new Error('brain search: unexpected shape');
+    if (answer.unresolved.length > 0) {
+      throw new Error(`brain search: the Home Alliance client did not resolve (${answer.unresolved.map(String).join(', ').slice(0, 100)}), so its documents cannot be told apart`);
+    }
+    return (answer.results as { doc_id?: unknown }[]).some((r) => r?.doc_id === docId);
+  }
+
   return {
     search: (query: string, limit: number): Promise<string> => callWithRespawn('search', { query, limit }),
     /**
@@ -195,7 +224,9 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
      * like "no such document". meta.client_ids is the union of: the document's own client and project
      * (get_document header), the client and project ids of its chunks (a search for `hint`, else the
      * title, restricted to this document's hits), and the client of every project among those ids
-     * (get_entity). Any of those lookups failing, or a project that cannot be resolved, throws.
+     * (get_entity); plus the Home Alliance client itself when the Home-Alliance-filtered search returns this
+     * document. meta.source_type is the document's source type. Any of those lookups failing, or a project
+     * that cannot be resolved, throws.
      */
     async getDocument(docId: string, hint?: string): Promise<BrainDocument | null> {
       let meta: BrainDocument['meta'] | null = null;
@@ -217,9 +248,14 @@ export function createBrainSearch(connect: BrainConnect = defaultConnect) {
         from = r.next;
       }
       if (!meta) return { text, meta: {} };
-      const ids = new Set<string>([...(meta.client_ids ?? []), ...(await chunkScope(docId, hint?.trim() || title || docId))]);
+      const words = hint?.trim() || title || docId;
+      const ids = new Set<string>([...(meta.client_ids ?? []), ...(await chunkScope(docId, words))]);
       for (const id of [...ids]) if (id.startsWith('prj_')) for (const c of await clientsOfProject(id)) ids.add(c);
-      return { text, meta: { source_uri: meta.source_uri, client_ids: [...ids] } };
+      // The extra search runs only for a document nothing else has put out of scope yet (it would change nothing then).
+      if (!isOutOfScope({ client_ids: [...ids], source_uri: meta.source_uri, source_type: meta.source_type }) && (await inHomeAllianceSearch(docId, words))) {
+        ids.add(HOME_ALLIANCE_CLIENT_IDS[0]);
+      }
+      return { text, meta: { source_uri: meta.source_uri, source_type: meta.source_type, client_ids: [...ids] } };
     },
     close: () => drop(child),
   };

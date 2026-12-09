@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CONFIDENCES,
   DISMISS_REASONS,
   EVIDENCE_SOURCES,
   EXPIRE_DAYS,
   FIRST_LOOKBACK_DAYS,
+  HOME_ALLIANCE_CLIENT_IDS,
+  HOME_ALLIANCE_SOURCE_TYPES,
+  HOME_ALLIANCE_URI_FRAGMENTS,
   INTAKE_KINDS,
   INTAKE_STATUSES,
   MAX_NEW_PER_RUN,
@@ -15,7 +19,9 @@ import {
   fingerprintOf,
   intakeLine,
   isOutOfScope,
+  maskSecrets,
   normaliseTitle,
+  parseEvidenceRef,
   redactSnippet,
   snippetInSource,
   validatePayload,
@@ -277,6 +283,114 @@ describe('isOutOfScope', () => {
     expect(isOutOfScope({ client_ids: ['cli_sm_luxury_hotel'] })).toBe(false);
     expect(isOutOfScope({ source_uri: 'file:///C:/x/other/y.md' })).toBe(false);
     expect(isOutOfScope({})).toBe(false);
+  });
+
+  it('the scope rules are exported constants, over-inclusive on purpose', () => {
+    expect(HOME_ALLIANCE_CLIENT_IDS).toContain('cli_home_alliance');
+    expect(HOME_ALLIANCE_URI_FRAGMENTS).toEqual(expect.arrayContaining(['ha-ppl-ecosystem', '-desktop-claude-tasks-', 'desktop/claude/tasks']));
+    expect([...HOME_ALLIANCE_SOURCE_TYPES].sort()).toEqual(['slack_file', 'slack_message']);
+  });
+
+  it('every client id, uri fragment and source type of the constants excludes, in any case', () => {
+    for (const id of HOME_ALLIANCE_CLIENT_IDS) {
+      expect(isOutOfScope({ client_ids: [id] }), id).toBe(true);
+      expect(isOutOfScope({ client_ids: ['cli_x', id.toUpperCase()] }), id).toBe(true);
+    }
+    for (const f of HOME_ALLIANCE_URI_FRAGMENTS) {
+      expect(isOutOfScope({ source_uri: `file:///C:/x/${f}/y.md` }), f).toBe(true);
+      expect(isOutOfScope({ source_uri: `C:\\x\\${f.replace(/\//g, '\\')}\\y.md` }), f).toBe(true);
+      expect(isOutOfScope({ source_uri: `file:///C:/x/${f.toUpperCase()}/y.md` }), f).toBe(true);
+    }
+    for (const t of HOME_ALLIANCE_SOURCE_TYPES) {
+      expect(isOutOfScope({ source_type: t }), t).toBe(true);
+      expect(isOutOfScope({ source_type: t.toUpperCase() }), t).toBe(true);
+    }
+  });
+
+  it('the hub task sessions are out of scope: a claude_code uri under Desktop/claude/tasks, in every spelling', () => {
+    for (const name of ['hector-ghl-sync', 'happy-calls-1', 'amanda-notes', 'leadbank-bi', 'ha-chat-2']) {
+      expect(isOutOfScope({ source_uri: `file:///C:/Users/azizbek/.claude/projects/C--Users-azizbek-Desktop-claude-tasks-${name}/abc.jsonl` }), name).toBe(true);
+      expect(isOutOfScope({ source_uri: `C:\\Users\\azizbek\\Desktop\\claude\\tasks\\${name}\\notes.md` }), name).toBe(true);
+      expect(isOutOfScope({ source_uri: `c:/users/azizbek/desktop/claude/tasks/${name}/notes.md` }), name).toBe(true);
+    }
+  });
+
+  it('Slack material is out of scope, other source types and personal sessions are not', () => {
+    expect(isOutOfScope({ source_type: 'slack_message', source_uri: 'slack://T1:C1/1' })).toBe(true);
+    expect(isOutOfScope({ source_type: 'slack_file' })).toBe(true);
+    for (const t of ['telegram_message', 'claude_code', 'note', 'email', 'file', 'notion_page']) expect(isOutOfScope({ source_type: t }), t).toBe(false);
+    expect(isOutOfScope({ source_uri: 'file:///C:/Users/azizbek/.claude/projects/C--Users-azizbek-Desktop-claude-2nd-brain/abc.jsonl' })).toBe(false);
+    expect(isOutOfScope({ source_uri: 'file:///C:/Users/azizbek/.claude/projects/C--Users-azizbek-Desktop-claude-hq-repo/abc.jsonl' })).toBe(false);
+  });
+});
+
+describe('parseEvidenceRef', () => {
+  it('reads brain:<doc_id> in any letter case, with an optional #chunk', () => {
+    expect(parseEvidenceRef('brain:doc_abc123')).toEqual({ kind: 'brain', id: 'doc_abc123' });
+    expect(parseEvidenceRef(' BRAIN:doc_abc123#4 ')).toEqual({ kind: 'brain', id: 'doc_abc123' });
+    expect(parseEvidenceRef('Brain:doc_x')).toEqual({ kind: 'brain', id: 'doc_x' });
+    expect(parseEvidenceRef('brain:')).toEqual({ kind: 'brain', id: '' });
+  });
+
+  it('reads owner/repo#N and a github.com PR URL', () => {
+    expect(parseEvidenceRef('owner/name#12')).toEqual({ kind: 'github', repo: 'owner/name', number: 12 });
+    expect(parseEvidenceRef('https://github.com/owner/name/pull/12')).toEqual({ kind: 'github', repo: 'owner/name', number: 12 });
+    expect(parseEvidenceRef('https://github.com/owner/name/pull/12/files?x=1#diff')).toEqual({ kind: 'github', repo: 'owner/name', number: 12 });
+  });
+
+  it('any other shape is null', () => {
+    for (const ref of ['tg:chat/1', 'telegram:1', 'note:1', 'session:abc', 'a', 'PR 12', 'owner/name', 'owner/name#', 'owner/name#0', 'owner/name#1.5', 'https://example.com/owner/name/pull/12', 'http://github.com/owner/name/pull/12', './../x#1', '../x#1', '']) {
+      expect(parseEvidenceRef(ref), ref).toBeNull();
+    }
+  });
+});
+
+describe('lookbehind regexes are built lazily', () => {
+  it('importing the module builds no lookbehind regex (an engine without lookbehind must still load the bundle)', async () => {
+    const Real = RegExp;
+    const lookbehind = /\(\?<[=!]/;
+    vi.stubGlobal(
+      'RegExp',
+      new Proxy(Real, {
+        construct(target, args, newTarget) {
+          if (lookbehind.test(String(args[0]))) throw new SyntaxError('Invalid regular expression: lookbehind is not supported');
+          return Reflect.construct(target, args, newTarget);
+        },
+      }),
+    );
+    try {
+      vi.resetModules();
+      const mod = await import('./intake');
+      expect(typeof mod.maskSecrets).toBe('function');
+      expect(typeof mod.validatePayload).toBe('function');
+      expect(mod.HOME_ALLIANCE_CLIENT_IDS.length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
+  it('no regex literal of the module has a lookbehind (a literal is parsed with the whole bundle)', () => {
+    const src = readFileSync(new URL('./intake.ts', import.meta.url), 'utf8');
+    const offending = src
+      .split('\n')
+      .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+      .filter((line) => /(?:^|[=(,:?!&|{;\s])\/(?![/*])[^\n]*\(\?<[=!]/.test(line) && !/String\.raw|new RegExp|['"`]/.test(line));
+    expect(offending).toEqual([]);
+  });
+
+  it('the lazy regexes work, and give the same answer on every call (cached)', () => {
+    const text = 'token ghp_abcdefghijkl1234 and password: hunter2 and code 123456';
+    const first = maskSecrets(text);
+    expect(first).toBe('token [redacted] and [redacted] and [redacted]');
+    expect(maskSecrets(text)).toBe(first);
+    expect(maskSecrets(text)).toBe(first);
+    expect(maskSecrets('a'.repeat(40) + '1')).toBe('[redacted]');
+    expect(maskSecrets('commit ' + 'a1'.repeat(20), { generic: false })).toBe('commit ' + 'a1'.repeat(20));
+    expect(validatePayload('new_task', { title: 'ok\u0000' }).ok).toBe(false);
+    expect(validatePayload('new_task', { title: '\uD800 lone' }).ok).toBe(false);
+    expect(validatePayload('new_task', { title: 'fine \uD83D\uDE00' }).ok).toBe(true);
+    expect(redactSnippet('x ghp_abcdefghijkl1234')).toBe('x [redacted]');
   });
 });
 

@@ -74,15 +74,20 @@ Read these files in `dean-ai/app` first (read-only, do not edit anything else):
 ## What the server enforces (so check.md and this brief match)
 
 - Evidence: `ref` is `brain:<doc_id>` for anything from the brain (ids look like `doc_<hex>`), or `owner/repo#12` /
-  a PR URL for GitHub with `claim` (merged, closed, open). `at` is the message or PR time: a date alone is fine, a
+  a PR URL for GitHub with `claim` (merged, closed, open). Any other ref is rejected, whatever the source label. `at` is the message or PR time: a date alone is fine, a
   time needs an explicit zone, and not more than a day in the future. The snippet must be copied verbatim: the
   server checks it appears in the document after normalisation and redacts secrets itself.
 - Limits (a rejection is normal, not an error): summary at most 140 characters, reason at most 1000, at most 10
   evidence items per `hq_propose`, links http or https only and with no secret in them. At most 10 new cards per
   run: extra findings come back `held_back` and the next run is offered them. Findings dismissed in the last 30
   days are `suppressed`.
-- Home Alliance material (client `cli_home_alliance`, path `ha-ppl-ecosystem`) is excluded server-side and the
-  procedure forbids it as well.
+- Home Alliance material is excluded where the server can see it, and the procedure forbids it as well. What is
+  checked: brain documents by client (`cli_home_alliance`, also through their project), by source path
+  (`ha-ppl-ecosystem`, the hub task sessions under `Desktop/claude/tasks`) and by source type (all Slack), plus a
+  search filtered to Home Alliance for the cited snippet; GitHub PRs only in the `repos.json` allowlist. The list
+  is deliberately over-inclusive. A brain document whose scope cannot be checked is rejected. What is not
+  covered: a Home Alliance tag on a different chunk of the same document than the cited one, which the brain's
+  search (no document filter) shows only if that chunk is among its top results.
 - New findings are not written to HQ until Azizbek accepts them in the Inbox. The run only proposes.
 - A tool error for an unknown or already finished run is a real error: the run finishes `failed`.
 - The connector reads `intake/repos.json` once at startup. **Editing it needs a restart of the connector** (a

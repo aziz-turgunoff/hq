@@ -151,7 +151,14 @@ type FieldCheck = (v: unknown) => string | null; // null = fine, else what is wr
 
 // NUL cannot be stored in Postgres text or jsonb; a lone surrogate is not valid Unicode and breaks
 // JSON encoding on the way to the database.
-const BAD_CHARS = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+// LOOKBEHIND NOTE: this module is bundled into the web app (Today imports InboxChip, which imports it).
+// An engine without regex lookbehind (iOS before 16.4) fails to PARSE a regex literal that has one, which
+// would break the whole bundle for every user. So every pattern with a lookbehind is a source string
+// compiled with `new RegExp` on first use (cached in a module-level `let`), never a literal and never at
+// import: importing this file cannot throw. Do not turn them back into literals.
+const BAD_CHARS_SOURCE = String.raw`\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]`;
+let badCharsRe: RegExp | undefined;
+const hasBadChars = (v: string): boolean => (badCharsRe ??= new RegExp(BAD_CHARS_SOURCE)).test(v);
 
 /** `named` = a title or name: it must still have a letter or digit after normaliseTitle (it is the fingerprint). */
 const text =
@@ -159,7 +166,7 @@ const text =
   (v) => {
     if (v === null) return nullable ? null : 'must not be null';
     if (typeof v !== 'string') return 'must be a string';
-    if (BAD_CHARS.test(v)) return 'must not contain NUL or broken Unicode';
+    if (hasBadChars(v)) return 'must not contain NUL or broken Unicode';
     if (named && normaliseTitle(v) === '') return 'must contain a letter or a digit';
     if (v.length > max) return `must be at most ${max} characters`;
     return null;
@@ -237,34 +244,39 @@ const REDACTED = '[redacted]';
 const BOUNDARY = String.raw`(?<![\p{L}\p{N}_])`;
 const TOKEN_CHARS = 'A-Za-z0-9+/_-';
 
-// Order matters: specific shapes first, the catch-all long tokens last.
-const SPECIFIC_SECRET_PATTERNS: RegExp[] = [
-  new RegExp(String.raw`${BOUNDARY}sb_secret_[A-Za-z0-9_-]+`, 'gu'),
-  new RegExp(String.raw`${BOUNDARY}github_pat_[A-Za-z0-9_]{4,}`, 'gu'),
-  new RegExp(String.raw`${BOUNDARY}gh[pousr]_[A-Za-z0-9]{4,}`, 'gu'),
-  new RegExp(String.raw`${BOUNDARY}sk-[A-Za-z0-9_-]{6,}`, 'gu'),
-  new RegExp(String.raw`${BOUNDARY}eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+){0,2}`, 'gu'),
-  new RegExp(String.raw`${BOUNDARY}Bearer\s+[A-Za-z0-9._~+/=-]{8,}`, 'giu'),
-  // a password word followed by its value: "password: x", "parol x", "пароль: x", "password is x"
-  new RegExp(
-    String.raw`${BOUNDARY}(?:password|passwd|pwd|parol|пароль|парол)\p{L}*[\s:=\-\u2013\u2014]+(?:(?:is|это)\s+)?\S+`,
-    'giu',
-  ),
-  // a 4-8 digit number after code / код / kod
-  new RegExp(String.raw`${BOUNDARY}(?:code|код|kod)\p{L}*[\s:=#\-]*\d{4,8}(?!\d)`, 'giu'),
-];
+// Order matters: specific shapes first, the catch-all long tokens last. Both lists are built on first use
+// (see the LOOKBEHIND NOTE above); the global regexes are safe to reuse because String.replace resets lastIndex.
+let specificSecretPatterns: RegExp[] | undefined;
+const specificSecrets = (): RegExp[] =>
+  (specificSecretPatterns ??= [
+    new RegExp(String.raw`${BOUNDARY}sb_secret_[A-Za-z0-9_-]+`, 'gu'),
+    new RegExp(String.raw`${BOUNDARY}github_pat_[A-Za-z0-9_]{4,}`, 'gu'),
+    new RegExp(String.raw`${BOUNDARY}gh[pousr]_[A-Za-z0-9]{4,}`, 'gu'),
+    new RegExp(String.raw`${BOUNDARY}sk-[A-Za-z0-9_-]{6,}`, 'gu'),
+    new RegExp(String.raw`${BOUNDARY}eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+){0,2}`, 'gu'),
+    new RegExp(String.raw`${BOUNDARY}Bearer\s+[A-Za-z0-9._~+/=-]{8,}`, 'giu'),
+    // a password word followed by its value: "password: x", "parol x", "пароль: x", "password is x"
+    new RegExp(
+      String.raw`${BOUNDARY}(?:password|passwd|pwd|parol|пароль|парол)\p{L}*[\s:=\-\u2013\u2014]+(?:(?:is|это)\s+)?\S+`,
+      'giu',
+    ),
+    // a 4-8 digit number after code / код / kod
+    new RegExp(String.raw`${BOUNDARY}(?:code|код|kod)\p{L}*[\s:=#\-]*\d{4,8}(?!\d)`, 'giu'),
+  ]);
 
 // The catch-alls: any long run that looks like a key. They also match legitimate identifiers (a commit
 // hash, a dashed uuid), so callers that mask an identifier can leave them out (maskSecrets, generic: false).
-const GENERIC_SECRET_PATTERNS: RegExp[] = [
-  // long hex (hashes, keys)
-  new RegExp(String.raw`(?<![A-Za-z0-9])[0-9a-fA-F]{32,}(?![A-Za-z0-9])`, 'gu'),
-  // long base64-like tokens: 32+ characters mixing letters and digits
-  new RegExp(
-    String.raw`(?<![${TOKEN_CHARS}])(?=[${TOKEN_CHARS}]*\d)(?=[${TOKEN_CHARS}]*[A-Za-z])[${TOKEN_CHARS}]{32,}={0,2}(?![${TOKEN_CHARS}])`,
-    'gu',
-  ),
-];
+let genericSecretPatterns: RegExp[] | undefined;
+const genericSecrets = (): RegExp[] =>
+  (genericSecretPatterns ??= [
+    // long hex (hashes, keys)
+    new RegExp(String.raw`(?<![A-Za-z0-9])[0-9a-fA-F]{32,}(?![A-Za-z0-9])`, 'gu'),
+    // long base64-like tokens: 32+ characters mixing letters and digits
+    new RegExp(
+      String.raw`(?<![${TOKEN_CHARS}])(?=[${TOKEN_CHARS}]*\d)(?=[${TOKEN_CHARS}]*[A-Za-z])[${TOKEN_CHARS}]{32,}={0,2}(?![${TOKEN_CHARS}])`,
+      'gu',
+    ),
+  ]);
 
 /**
  * Mask secrets with [redacted] and change nothing else. `generic: false` leaves out the catch-all
@@ -272,8 +284,8 @@ const GENERIC_SECRET_PATTERNS: RegExp[] = [
  */
 export function maskSecrets(s: string, opts: { generic?: boolean } = {}): string {
   let out = String(s);
-  for (const re of SPECIFIC_SECRET_PATTERNS) out = out.replace(re, REDACTED);
-  if (opts.generic !== false) for (const re of GENERIC_SECRET_PATTERNS) out = out.replace(re, REDACTED);
+  for (const re of specificSecrets()) out = out.replace(re, REDACTED);
+  if (opts.generic !== false) for (const re of genericSecrets()) out = out.replace(re, REDACTED);
   return out;
 }
 
@@ -303,10 +315,65 @@ export function snippetInSource(snippet: string, source: string): boolean {
 
 // ---------------------------------------------------------------- scope and report
 
+// Home Alliance (the owner's employer) material is never read into HQ. These lists are deliberately
+// OVER-INCLUSIVE: a personal finding lost to an over-broad rule is harmless, a Home Alliance leak is not.
+// Every comparison is case-insensitive; uri forms have backslashes turned into slashes first.
+
+/** Client ids of the brain that mean Home Alliance. `cli_home_alliance` is the brain's real id (name "Home Alliance", aliases HA, Home Alliance Inc). */
+export const HOME_ALLIANCE_CLIENT_IDS = ['cli_home_alliance'] as const;
+
+/**
+ * Pieces of a source uri that mean Home Alliance work: the hub folder, and the hub's task sessions (the
+ * folder Desktop\claude\tasks\*: a claude_code source_uri names it as `...C--Users-<name>-Desktop-claude-tasks-<task>/...jsonl`,
+ * a plain path as `...\Desktop\claude\tasks\<task>`).
+ */
+export const HOME_ALLIANCE_URI_FRAGMENTS = ['ha-ppl-ecosystem', '-desktop-claude-tasks-', 'desktop/claude/tasks'] as const;
+
+/** The brain's Slack is the Home Alliance work workspace: nothing from Slack is read. */
+export const HOME_ALLIANCE_SOURCE_TYPES = ['slack_message', 'slack_file'] as const;
+
+/** The uri as written and percent-decoded, lower-cased, with backslashes as slashes. */
+function uriForms(uri: string): string[] {
+  const forms = [uri];
+  try {
+    forms.push(decodeURIComponent(uri));
+  } catch {
+    // not valid percent-encoding: only the raw form is checked
+  }
+  return forms.map((u) => u.toLowerCase().replace(/\\/g, '/'));
+}
+
 /** Home Alliance material is never read into HQ. */
-export function isOutOfScope(meta: { client_ids?: string[]; source_uri?: string }): boolean {
-  if (meta.client_ids?.includes('cli_home_alliance')) return true;
-  return (meta.source_uri ?? '').toLowerCase().includes('ha-ppl-ecosystem');
+export function isOutOfScope(meta: { client_ids?: string[]; source_uri?: string; source_type?: string }): boolean {
+  const clients = (meta.client_ids ?? []).map((c) => String(c).toLowerCase());
+  if (HOME_ALLIANCE_CLIENT_IDS.some((id) => clients.includes(id))) return true;
+  const type = (meta.source_type ?? '').toLowerCase();
+  if ((HOME_ALLIANCE_SOURCE_TYPES as readonly string[]).includes(type)) return true;
+  return uriForms(meta.source_uri ?? '').some((u) => HOME_ALLIANCE_URI_FRAGMENTS.some((f) => u.includes(f)));
+}
+
+// ---------------------------------------------------------------- evidence refs
+
+/** What a ref points at: a brain document, or a GitHub pull request. */
+export type EvidenceRef = { kind: 'brain'; id: string } | { kind: 'github'; repo: string; number: number };
+
+const BRAIN_PREFIX = 'brain:';
+
+/**
+ * The ONLY accepted ref shapes: `brain:<doc_id>` (any letter case, an optional `#chunk` after the id) and a
+ * GitHub PR (`owner/repo#12` or a github.com PR URL). The shape decides, whatever `source` says. Anything
+ * else is null: no source can check it, and an unchecked ref is a way around the scope and quote checks.
+ * A `brain:` ref with no id comes back with id '' (a brain ref that points at nothing).
+ */
+export function parseEvidenceRef(ref: string): EvidenceRef | null {
+  const r = String(ref).trim();
+  if (r.toLowerCase().startsWith(BRAIN_PREFIX)) return { kind: 'brain', id: r.slice(BRAIN_PREFIX.length).split('#')[0]!.trim() };
+  const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(r) ?? /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/i.exec(r);
+  if (!m) return null;
+  const [owner, name] = m[1]!.split('/');
+  if (/^\.+$/.test(owner!) || /^\.+$/.test(name!)) return null; // "." and ".." would walk the API path
+  const number = Number(m[2]);
+  return Number.isSafeInteger(number) && number > 0 ? { kind: 'github', repo: m[1]!, number } : null;
 }
 
 const LINE_PARTS: [IntakeKind, string, string][] = [

@@ -21,6 +21,7 @@ import {
   intakeLine,
   maskSecrets,
   normaliseTitle,
+  parseEvidenceRef,
   redactSnippet,
   validatePayload,
   type Confidence,
@@ -262,6 +263,13 @@ function evidenceItem(v: unknown, i: number, nowMs: number): Evidence {
     at: textField(o.at, `${at}.at`, 40).trim(),
     snippet: textField(o.snippet, `${at}.snippet`, MAX_RAW_SNIPPET),
   };
+  // The only refs a source can check: brain:<doc_id> and a GitHub PR. Anything else (a made-up tg: ref, a bare id)
+  // would reach neither the Home Alliance scope check nor the quote check, so it is refused up front, whatever
+  // the verifier is, and the source label does not matter.
+  const ref = parseEvidenceRef(out.ref);
+  if (ref === null || (ref.kind === 'brain' && ref.id === '')) {
+    return bad(`${at}.ref must be brain:<doc_id> or owner/repo#N (a brain document id, or a GitHub pull request as owner/repo#12 or its github.com URL); got "${out.ref.slice(0, 80)}"`);
+  }
   const when = whenMs(out.at);
   if (when === null) {
     return bad(`${at}.at must be a real date (YYYY-MM-DD) or a date-time with Z or an offset, for example 2026-12-08T16:40:00Z`);
@@ -562,7 +570,7 @@ async function fileFinding(ctx: HqContext, runId: string, f: Finding, checked: E
     const checks = await verifyAll(ctx, f.evidence);
     const refsWhere = (check: Verdict) => f.evidence.filter((_, i) => checks[i] === check).map((e) => e.ref);
     if (refsWhere('excluded').length > 0) {
-      return rejected(`evidence is out of scope (Home Alliance or an excluded source), so no card is filed: ${refsWhere('excluded').join(', ')}`);
+      return rejected(`evidence is out of scope (Home Alliance, Slack, or a GitHub repository that is not on the allowlist), so no card is filed: ${refsWhere('excluded').join(', ')}`);
     }
     if (refsWhere('scope_unknown').length > 0) {
       return rejected(`could not verify scope of ${refsWhere('scope_unknown').join(', ')}: the brain could not be asked whether it is out of scope, so no card is filed; try again later`);

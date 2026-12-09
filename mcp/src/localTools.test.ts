@@ -19,7 +19,7 @@ const tool = (name: string) => {
 const shape = (name: string) => z.object(tool(name).schema);
 
 const RUN = '11111111-1111-4111-8111-111111111111';
-const evidence = (over: Partial<Evidence> = {}): Evidence => ({ source: 'telegram', ref: 'tg:chat/1', at: '2026-12-09T07:00:00.000Z', snippet: 'please send the invoice', ...over });
+const evidence = (over: Partial<Evidence> = {}): Evidence => ({ source: 'telegram', ref: 'brain:doc_0a1b2c', at: '2026-12-09T07:00:00.000Z', snippet: 'please send the invoice', ...over });
 const proposal = (over: Record<string, unknown> = {}) => ({
   run_id: RUN,
   kind: 'new_task',
@@ -96,6 +96,16 @@ describe('schemas', () => {
     expect(s.safeParse(proposal({ confidence: 'low' })).success).toBe(false);
     expect(s.safeParse(proposal({ evidence: [evidence({ source: 'carrier-pigeon' as never })] })).success).toBe(false);
     expect(s.safeParse(proposal({ evidence: [evidence({ claim: 'maybe' as never })] })).success).toBe(false);
+  });
+
+  it('the evidence ref description names the two accepted forms and invites no other (no tg: form)', () => {
+    const item = (tool('hq_propose').schema.evidence as z.ZodArray<z.ZodObject<z.ZodRawShape>>).element;
+    const refText = item.shape.ref!.description ?? '';
+    expect(refText).toContain('brain:<doc_id>');
+    expect(refText).toMatch(/owner\/repo#\d+/);
+    expect(refText).not.toMatch(/tg:|telegram:/i);
+    expect(refText).toMatch(/rejected/i);
+    expect(tool('hq_propose').description).toMatch(/brain:<doc_id>/);
   });
 
   it('hq_intake_start takes only the three triggers', () => {
@@ -179,7 +189,7 @@ describe('handlers delegate to the intake core', () => {
     const started = (await tool('hq_intake_start').run(ctx, { trigger: 'manual' })) as { run_id: string };
     const res = (await tool('hq_propose').run(ctx, proposal({ run_id: started.run_id }))) as { result: string };
     expect(res.result).toBe('created');
-    expect(calls).toEqual(['tg:chat/1']);
+    expect(calls).toEqual(['brain:doc_0a1b2c']);
     const fin = (await tool('hq_intake_finish').run(ctx, { run_id: started.run_id, status: 'ok' })) as { line: string };
     expect(typeof fin.line).toBe('string');
     expect(fin.line.length).toBeGreaterThan(0);

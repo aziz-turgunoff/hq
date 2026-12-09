@@ -46,7 +46,7 @@ const runRow = (over: Row = {}): Row => ({
   ...over,
 });
 
-const oldEvidence = (): Evidence => ({ source: 'telegram', ref: 'tg:old/1', at: ago(2), snippet: 'old snippet', verified: 'verified' });
+const oldEvidence = (): Evidence => ({ source: 'telegram', ref: 'brain:doc_0001', at: ago(2), snippet: 'old snippet', verified: 'verified' });
 
 const cardRow = (over: Row = {}): Row => ({
   id: crypto.randomUUID(),
@@ -92,7 +92,7 @@ const writesAfter = (calls: { table: string; op: string }[], mark: number, table
 
 const ev = (over: Partial<Evidence> = {}): Evidence => ({
   source: 'telegram',
-  ref: 'tg:islombek/100',
+  ref: 'brain:doc_a100',
   at: ago(1),
   snippet: 'the limit is still 500 MB, can you raise it tomorrow?',
   ...over,
@@ -110,7 +110,7 @@ const finding = (run_id: string, over: Partial<ProposeInput> = {}): ProposeInput
 });
 
 const distinct = (run_id: string, i: number): ProposeInput =>
-  finding(run_id, { summary: `Distinct task ${i}`, payload: { title: `Distinct task ${i}` }, evidence: [ev({ ref: `tg:distinct/${i}` })] });
+  finding(run_id, { summary: `Distinct task ${i}`, payload: { title: `Distinct task ${i}` }, evidence: [ev({ ref: `brain:doc_d${i}` })] });
 
 const verifierOf = (by: (e: Evidence) => EvidenceCheck | Promise<EvidenceCheck>): EvidenceVerifier => async (e) => by(e);
 const allVerified = verifierOf(() => 'verified');
@@ -297,7 +297,7 @@ describe('propose', () => {
     expect(stored.snippet).toContain('[redacted]');
     expect(stored.snippet).toBe(redactSnippet(long));
     expect(stored.snippet.length).toBeLessThanOrEqual(240);
-    expect(stored).toMatchObject({ source: 'telegram', ref: 'tg:islombek/100', at: ago(1), link: 'https://t.me/c/1/100', verified: 'verified' });
+    expect(stored).toMatchObject({ source: 'telegram', ref: 'brain:doc_a100', at: ago(1), link: 'https://t.me/c/1/100', verified: 'verified' });
   });
 
   it('propose_merge_open', async () => {
@@ -311,13 +311,13 @@ describe('propose', () => {
       finding(run_id, {
         summary: 'Raise the editor file limit!',
         payload: { title: 'raise the EDITOR file-limit' },
-        evidence: [ev({ ref: 'tg:islombek/150', at: ago(0, 2), snippet: 'ping about the limit' })],
+        evidence: [ev({ ref: 'brain:doc_a150', at: ago(0, 2), snippet: 'ping about the limit' })],
       }),
     );
     expect(again).toMatchObject({ result: 'merged', id: first.id });
     expect(cardsOf(tables)).toHaveLength(1);
     const row = cardsOf(tables)[0];
-    expect((row.evidence as Evidence[]).map((e) => e.ref)).toEqual(['tg:islombek/100', 'tg:islombek/150']);
+    expect((row.evidence as Evidence[]).map((e) => e.ref)).toEqual(['brain:doc_a100', 'brain:doc_a150']);
     expect(row.last_seen).toBe('2026-12-09T20:00:00.000Z');
     expect(row.first_seen).toBe(NOW);
     // the card keeps its own text
@@ -327,16 +327,16 @@ describe('propose', () => {
     expect(third).toMatchObject({ result: 'merged', id: first.id });
     expect(cardsOf(tables)).toHaveLength(1);
     expect((cardsOf(tables)[0].evidence as Evidence[]).map((e) => `${e.ref}@${e.at}`)).toEqual([
-      `tg:islombek/100@${ago(1)}`,
-      `tg:islombek/150@${ago(0, 2)}`,
-      `tg:islombek/100@${ago(0, 5)}`,
+      `brain:doc_a100@${ago(1)}`,
+      `brain:doc_a150@${ago(0, 2)}`,
+      `brain:doc_a100@${ago(0, 5)}`,
     ]);
   });
 
   it('propose_created_keeps_each_proof_once', async () => {
     const { ctx, tables, run_id } = await started();
-    await propose(ctx, finding(run_id, { evidence: [ev(), ev(), ev({ ref: 'tg:other' })] }));
-    expect((cardsOf(tables)[0].evidence as Evidence[]).map((e) => e.ref)).toEqual(['tg:islombek/100', 'tg:other']);
+    await propose(ctx, finding(run_id, { evidence: [ev(), ev(), ev({ ref: 'brain:doc_other' })] }));
+    expect((cardsOf(tables)[0].evidence as Evidence[]).map((e) => e.ref)).toEqual(['brain:doc_a100', 'brain:doc_other']);
   });
 
   it('propose_merge_treats_the_same_instant_as_the_same_proof', async () => {
@@ -407,7 +407,7 @@ describe('propose', () => {
     expect(verifyCalls).toBe(1);
     expect(r).toMatchObject({ result: 'merged', id: competitor.id });
     expect(cardsOf(t.tables)).toHaveLength(1);
-    expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.ref)).toEqual(['tg:old/1', 'tg:islombek/100']);
+    expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.ref)).toEqual(['brain:doc_0001', 'brain:doc_a100']);
   });
 
   it('propose_unknown_or_closed_run_is_an_error', async () => {
@@ -425,9 +425,9 @@ describe('propose', () => {
     const { ctx, tables, run_id } = await started({
       tasks: [taskRow({ id: TASK_A, updated_at: updated }), taskRow({ id: TASK_B, title: 'Other', updated_at: '2026-12-07T09:00:00.5+00:00' })],
     });
-    const done = await propose(ctx, finding(run_id, { kind: 'mark_done', summary: 'Invoice sent', payload: { task_id: TASK_A }, evidence: [ev({ ref: 'tg:inv/1' })] }));
+    const done = await propose(ctx, finding(run_id, { kind: 'mark_done', summary: 'Invoice sent', payload: { task_id: TASK_A }, evidence: [ev({ ref: 'brain:doc_inv1' })] }));
     expect(done.result).toBe('created');
-    const status = await propose(ctx, finding(run_id, { kind: 'set_status', summary: 'Other started', payload: { task_id: TASK_B, status: 'doing' }, evidence: [ev({ ref: 'tg:inv/2' })] }));
+    const status = await propose(ctx, finding(run_id, { kind: 'set_status', summary: 'Other started', payload: { task_id: TASK_B, status: 'doing' }, evidence: [ev({ ref: 'brain:doc_inv2' })] }));
     expect(status.result).toBe('created');
     const byKind = (k: string) => cardsOf(tables).find((c) => c.kind === k)!;
     expect(byKind('mark_done').baseline).toBe(updated);
@@ -435,7 +435,7 @@ describe('propose', () => {
     expect(byKind('set_status').baseline).toBe('2026-12-07T09:00:00.5+00:00');
     expect(byKind('set_status').fingerprint).toBe(fingerprintOf('set_status', { task_id: TASK_B, status: 'doing' }));
     // a new task or project card compares against nothing
-    const nt = await propose(ctx, finding(run_id, { summary: 'Brand new', payload: { title: 'Brand new' }, evidence: [ev({ ref: 'tg:inv/3' })] }));
+    const nt = await propose(ctx, finding(run_id, { summary: 'Brand new', payload: { title: 'Brand new' }, evidence: [ev({ ref: 'brain:doc_inv3' })] }));
     expect(cardsOf(tables).find((c) => c.id === nt.id)!.baseline).toBeNull();
   });
 
@@ -447,7 +447,7 @@ describe('propose', () => {
         kind: 'mark_done',
         summary: 'Invoice sent',
         payload: { task_id: TASK_A },
-        evidence: [ev({ ref: 'tg:a', at: ago(9) }), ev({ ref: 'tg:b', at: ago(1) })],
+        evidence: [ev({ ref: 'brain:doc_a', at: ago(9) }), ev({ ref: 'brain:doc_b', at: ago(1) })],
       }),
     );
     expect(r.result).toBe('created');
@@ -457,7 +457,7 @@ describe('propose', () => {
     // an assignee_id key the model did not send is not invented; one it sent is kept as given
     const { ctx, tables, run_id } = await started({ people: [{ id: SARDOR, name: 'Sardor' }] });
     await propose(ctx, finding(run_id, { payload: { title: 'Waiting on Sardor: the contract', waiting_flag: true, assignee_id: null } }));
-    await propose(ctx, finding(run_id, { summary: 'Another', payload: { title: 'Another one', assignee_id: SARDOR }, evidence: [ev({ ref: 'tg:x' })] }));
+    await propose(ctx, finding(run_id, { summary: 'Another', payload: { title: 'Another one', assignee_id: SARDOR }, evidence: [ev({ ref: 'brain:doc_x' })] }));
     const [a, b] = cardsOf(tables);
     expect(a.payload).toEqual({ title: 'Waiting on Sardor: the contract', waiting_flag: true, assignee_id: null });
     expect(b.payload).toEqual({ title: 'Another one', assignee_id: SARDOR });
@@ -497,7 +497,7 @@ describe('propose_rejects', () => {
   });
 
   it('empty evidence, or evidence that is not a list', async () => {
-    for (const evidence of [[], undefined, 'tg:1'] as never[]) {
+    for (const evidence of [[], undefined, 'brain:doc_1'] as never[]) {
       const { r, tables } = await rejected(() => ({ evidence }));
       expect(r.result).toBe('rejected');
       expect(r.why).toMatch(/evidence/);
@@ -531,7 +531,7 @@ describe('propose_rejects', () => {
 
   it('too many evidence items, an empty summary or reason, a bad confidence', async () => {
     for (const over of [
-      { evidence: Array.from({ length: 11 }, (_, i) => ev({ ref: `tg:${i}` })) },
+      { evidence: Array.from({ length: 11 }, (_, i) => ev({ ref: `brain:doc_${i}` })) },
       { summary: '   ' },
       { summary: 'x'.repeat(141) },
       { summary: 'a\u0000b' },
@@ -568,7 +568,7 @@ describe('propose_rejects', () => {
     const projects = [{ id: PROJ, name: 'Uno' }, { id: PROJ_2, name: 'Side' }];
     const t = await started({ tasks: hq, projects });
     const file = (title: string, project_id?: string) =>
-      propose(t.ctx, finding(t.run_id, { summary: title, payload: { title, ...(project_id ? { project_id } : {}) }, evidence: [ev({ ref: `tg:${title}` })] }));
+      propose(t.ctx, finding(t.run_id, { summary: title, payload: { title, ...(project_id ? { project_id } : {}) }, evidence: [ev({ ref: `brain:doc_${title}` })] }));
 
     const open = await file('SEND the invoice!', PROJ);
     expect(open.result).toBe('rejected');
@@ -609,7 +609,7 @@ describe('propose_rejects', () => {
 
   it('mark_done whose evidence is all older than the task', async () => {
     const t = await started({ tasks: [taskRow({ created_at: ago(2) })] });
-    const r = await propose(t.ctx, finding(t.run_id, { kind: 'mark_done', payload: { task_id: TASK_A }, evidence: [ev({ at: ago(5) }), ev({ ref: 'tg:2', at: ago(3) })] }));
+    const r = await propose(t.ctx, finding(t.run_id, { kind: 'mark_done', payload: { task_id: TASK_A }, evidence: [ev({ at: ago(5) }), ev({ ref: 'brain:doc_2', at: ago(3) })] }));
     expect(r.result).toBe('rejected');
     expect(r.why).toContain('evidence is older than the task');
     expect(cardsOf(t.tables)).toHaveLength(0);
@@ -638,7 +638,7 @@ describe('propose_rejects', () => {
     }
     expect(cardsOf(t.tables)).toHaveLength(0);
     expect((await propose(t.ctx, finding(t.run_id, { evidence: [ev({ at: ago(-0.5) })] }))).result).toBe('created');
-    expect((await propose(t.ctx, finding(t.run_id, { summary: 'Other', payload: { title: 'Other thing' }, evidence: [ev({ ref: 'tg:o', at: '2026-12-10' })] }))).result).toBe('created');
+    expect((await propose(t.ctx, finding(t.run_id, { summary: 'Other', payload: { title: 'Other thing' }, evidence: [ev({ ref: 'brain:doc_o', at: '2026-12-10' })] }))).result).toBe('created');
   });
 
   it('set_status to the status it already has, on a done task, or on a missing task', async () => {
@@ -679,11 +679,11 @@ describe('propose_rejects', () => {
 
 describe('propose_verifier_outcomes', () => {
   it('not_found rejects and names the ref; nothing is written', async () => {
-    const verify = verifierOf((e) => (e.ref === 'tg:missing' ? 'not_found' : 'verified'));
+    const verify = verifierOf((e) => (e.ref === 'brain:doc_missing' ? 'not_found' : 'verified'));
     const t = await started({}, { verify });
-    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:ok' }), ev({ ref: 'tg:missing' })] }));
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'brain:doc_ok' }), ev({ ref: 'brain:doc_missing' })] }));
     expect(r.result).toBe('rejected');
-    expect(r.why).toContain('tg:missing');
+    expect(r.why).toContain('brain:doc_missing');
     expect(cardsOf(t.tables)).toHaveLength(0);
     expect(writesAfter(t.calls, t.mark, 'intake_proposals')).toHaveLength(0);
   });
@@ -691,7 +691,7 @@ describe('propose_verifier_outcomes', () => {
   it('excluded rejects as out of scope, even beside verified evidence', async () => {
     const verify = verifierOf((e) => (e.ref === 'brain:ha-doc' ? 'excluded' : 'verified'));
     const t = await started({}, { verify });
-    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:ok' }), ev({ ref: 'brain:ha-doc', source: 'brain' })] }));
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'brain:doc_ok' }), ev({ ref: 'brain:ha-doc', source: 'brain' })] }));
     expect(r.result).toBe('rejected');
     expect(r.why).toContain('out of scope');
     expect(cardsOf(t.tables)).toHaveLength(0);
@@ -700,11 +700,11 @@ describe('propose_verifier_outcomes', () => {
   it('unverified is filed with the badge on that item only', async () => {
     const verify = verifierOf((e) => (e.ref === 'brain:flaky' ? 'unverified' : 'verified'));
     const t = await started({}, { verify });
-    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:ok' }), ev({ ref: 'brain:flaky', source: 'brain' })] }));
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'brain:doc_ok' }), ev({ ref: 'brain:flaky', source: 'brain' })] }));
     expect(r.result).toBe('created');
     const stored = cardsOf(t.tables)[0].evidence as Evidence[];
     expect(stored.map((e) => [e.ref, e.verified])).toEqual([
-      ['tg:ok', 'verified'],
+      ['brain:doc_ok', 'verified'],
       ['brain:flaky', 'unverified'],
     ]);
   });
@@ -713,18 +713,18 @@ describe('propose_verifier_outcomes', () => {
     const t = setup();
     const { run_id } = await intakeStart(t.ctx, { trigger: 'manual' });
     expect(t.ctx.verify).toBeUndefined();
-    const r = await propose(t.ctx, finding(run_id, { evidence: [ev({ ref: 'a' }), ev({ ref: 'b' })] }));
+    const r = await propose(t.ctx, finding(run_id, { evidence: [ev({ ref: 'brain:doc_b1' }), ev({ ref: 'o/r#2', source: 'github' })] }));
     expect(r.result).toBe('created');
     expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.verified)).toEqual(['unverified', 'unverified']);
   });
 
-  it('a verifier that throws, or answers nonsense, leaves the item unverified', async () => {
+  it('a verifier that throws, or answers nonsense, leaves a GitHub item unverified', async () => {
     const verify = (async (e: Evidence) => {
-      if (e.ref === 'boom') throw new Error('brain unreachable');
+      if (e.ref === 'o/r#1') throw new Error('gh unreachable');
       return 'maybe' as never;
     }) as EvidenceVerifier;
     const t = await started({}, { verify });
-    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'boom' }), ev({ ref: 'odd' })] }));
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'o/r#1', source: 'github' }), ev({ ref: 'o/r#2', source: 'github' })] }));
     expect(r.result).toBe('created');
     expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.verified)).toEqual(['unverified', 'unverified']);
   });
@@ -749,7 +749,7 @@ describe('propose_verifier_outcomes', () => {
     expect(calls).toBe(1);
     await propose(t.ctx, finding(t.run_id));
     expect(calls).toBe(2);
-    await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:new' })] }));
+    await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'brain:doc_new' })] }));
     expect(calls).toBe(3);
     expect((cardsOf(t.tables).find((c) => c.summary === 'Raise the editor file limit')!.evidence as Evidence[]).map((e) => e.verified)).toEqual(['verified', 'verified']);
   });
@@ -762,7 +762,7 @@ describe('propose_verifier_outcomes', () => {
         const t = await started({ intake_proposals: [card] }, { verify: verifierOf(() => verdict) });
         const r = await propose(t.ctx, finding(t.run_id));
         expect(r.result, `${verdict} ${String(card.status)}`).toBe('rejected');
-        expect(r.why).toContain(verdict === 'excluded' ? 'out of scope' : 'tg:islombek/100');
+        expect(r.why).toContain(verdict === 'excluded' ? 'out of scope' : 'brain:doc_a100');
         // no card written or merged into, no tally on the run
         expect(writesAfter(t.calls, t.mark, 'intake_proposals')).toHaveLength(0);
         expect(writesAfter(t.calls, t.mark, 'intake_runs')).toHaveLength(0);
@@ -790,10 +790,10 @@ describe('propose_verifier_outcomes', () => {
     expect(r.result).toBe('rejected');
     expect(r.why).toContain('could not verify scope of brain:doc_x');
     // one brain item among others is enough
-    const mixed = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:fine' }), ev({ ref: 'brain:doc_y', source: 'brain' })] }));
+    const mixed = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'o/r#7', source: 'github' }), ev({ ref: 'brain:doc_y', source: 'brain' })] }));
     expect(mixed.result).toBe('rejected');
     expect(mixed.why).toContain('brain:doc_y');
-    expect(mixed.why).not.toContain('tg:fine');
+    expect(mixed.why).not.toContain('o/r#7');
     expect(cardsOf(t.tables)).toHaveLength(0);
     expect(writesAfter(t.calls, t.mark, 'intake_proposals')).toHaveLength(0);
     expect(writesAfter(t.calls, t.mark, 'intake_runs')).toHaveLength(0);
@@ -826,17 +826,17 @@ describe('propose_verifier_outcomes', () => {
       expect(r2.result, ref).toBe('rejected');
       expect(r2.why).toContain(`could not verify scope of ${ref}`);
     }
-    // a non-brain ref with a note label is still just unverified
-    const ok = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'note:1', source: 'note' })] }));
+    // a PR ref (whatever its label) is not brain evidence: a failing lookup leaves it unverified
+    const ok = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'o/r#5', source: 'note' })] }));
     expect(ok.result).toBe('created');
   });
 
-  it('a verifier that throws on github (or any other non-brain) evidence leaves it unverified', async () => {
+  it('a verifier that throws on github evidence leaves it unverified, whatever the source label', async () => {
     const verify = verifierOf(async () => {
       throw new Error('gh failed');
     });
     const t = await started({}, { verify });
-    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'o/r#24', source: 'github', claim: 'merged' }), ev({ ref: 'tg:a', source: 'telegram' })] }));
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'o/r#24', source: 'github', claim: 'merged' }), ev({ ref: 'o/r#25', source: 'telegram' })] }));
     expect(r.result).toBe('created');
     expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.verified)).toEqual(['unverified', 'unverified']);
   });
@@ -847,6 +847,48 @@ describe('propose_verifier_outcomes', () => {
     const r = await propose(t.ctx, finding(run_id, { evidence: [ev({ ref: 'brain:doc_x', source: 'brain' })] }));
     expect(r.result).toBe('created');
     expect((cardsOf(t.tables)[0].evidence as Evidence[])[0].verified).toBe('unverified');
+  });
+
+  it('a ref that is neither brain:<doc_id> nor a GitHub PR is rejected, with or without a verifier, and nothing is written', async () => {
+    let asked = 0;
+    for (const extra of [{ verify: verifierOf(() => (asked++, 'verified')) }, {}]) {
+      const t = extra.verify ? await started({}, extra) : setup();
+      const run_id = extra.verify ? (t as { run_id: string }).run_id : (await intakeStart(t.ctx, { trigger: 'manual' })).run_id;
+      const mark = t.calls.length;
+      for (const bad of ['tg:chat/1', 'telegram:islombek/100', 'session:abc', 'note:1', 'a', 'doc_abc123', 'https://t.me/c/1/100', 'owner/repo', 'owner/repo#0', 'brain:']) {
+        for (const source of ['telegram', 'note', 'brain', 'github'] as const) {
+          const r = await propose(t.ctx, finding(run_id, { evidence: [ev({ source, ref: bad })] }));
+          expect(r.result, `${source} ${bad}`).toBe('rejected');
+          expect(r.why, bad).toContain('ref must be brain:<doc_id> or owner/repo#N');
+        }
+      }
+      // one bad ref among good ones is enough
+      const mixed = await propose(t.ctx, finding(run_id, { evidence: [ev({ ref: 'brain:doc_ok' }), ev({ ref: 'tg:chat/1' })] }));
+      expect(mixed.result).toBe('rejected');
+      expect(mixed.why).toContain('evidence[1].ref');
+      expect(cardsOf(t.tables)).toHaveLength(0);
+      expect(writesAfter(t.calls, mark, 'intake_proposals')).toHaveLength(0);
+      expect(writesAfter(t.calls, mark, 'intake_runs')).toHaveLength(0);
+    }
+    expect(asked).toBe(0); // refused before any source is asked
+  });
+
+  it('the accepted shapes pass: brain:<doc_id> in any case, owner/repo#N and a PR URL', async () => {
+    const t = await started();
+    let n = 0;
+    for (const ref of ['brain:doc_0a1b2c', 'Brain:doc_0a1b2c#3', 'BRAIN:doc_9f', 'owner/name#12', 'https://github.com/owner/name/pull/12']) {
+      const r = await propose(t.ctx, finding(t.run_id, { summary: `Shape ${n}`, payload: { title: `Shape ${n++}` }, evidence: [ev({ ref })] }));
+      expect(r.result, ref).toBe('created');
+    }
+  });
+
+  it('a repo outside the allowlist comes back excluded and is rejected as out of scope', async () => {
+    const t = await started({}, { verify: verifierOf((e) => (e.ref.startsWith('evil/') ? 'excluded' : 'verified')) });
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'evil/repo#1', source: 'github', claim: 'merged' })] }));
+    expect(r.result).toBe('rejected');
+    expect(r.why).toContain('out of scope');
+    expect(r.why).toContain('allowlist');
+    expect(cardsOf(t.tables)).toHaveLength(0);
   });
 });
 
@@ -913,10 +955,10 @@ describe('propose_secrets', () => {
   it('a secret in an evidence ref is masked in the card (the verifier still sees the real ref); a long id is kept', async () => {
     const seen: string[] = [];
     const t = await started({}, { verify: verifierOf((e) => (seen.push(e.ref), 'verified')) });
-    const uuidRef = 'brain:doc/3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607';
-    await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'tg:chat/ghp_abcdefghijkl1234' }), ev({ ref: uuidRef, source: 'brain' })] }));
-    expect(seen).toEqual(['tg:chat/ghp_abcdefghijkl1234', uuidRef]);
-    expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.ref)).toEqual(['tg:chat/[redacted]', uuidRef]);
+    const uuidRef = 'brain:doc_3f2a1b4c5d6e4f708a91b2c3d4e5f607';
+    await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'brain:doc_chat/ghp_abcdefghijkl1234' }), ev({ ref: uuidRef, source: 'brain' })] }));
+    expect(seen).toEqual(['brain:doc_chat/ghp_abcdefghijkl1234', uuidRef]);
+    expect((cardsOf(t.tables)[0].evidence as Evidence[]).map((e) => e.ref)).toEqual(['brain:doc_chat/[redacted]', uuidRef]);
   });
 });
 
@@ -945,13 +987,13 @@ describe('propose_cap_and_carry_over', () => {
   });
 
   it('a finding that is not valid is rejected at the cap, not held back', async () => {
-    const verify = verifierOf((e) => (e.ref === 'tg:fabricated' ? 'not_found' : 'verified'));
+    const verify = verifierOf((e) => (e.ref === 'brain:doc_fabricated' ? 'not_found' : 'verified'));
     const t = await started({ tasks: [taskRow({ status: 'done', done_at: ago(1) })] }, { verify });
     for (let i = 1; i <= MAX_NEW_PER_RUN; i++) await propose(t.ctx, distinct(t.run_id, i));
     // each kind of invalid finding: bad shape, a target in the wrong state, a fabricated quote
     const badShape = await propose(t.ctx, finding(t.run_id, { evidence: [] }));
     const wrongState = await propose(t.ctx, finding(t.run_id, { kind: 'mark_done', payload: { task_id: TASK_A } }));
-    const fabricated = await propose(t.ctx, { ...distinct(t.run_id, 12), evidence: [ev({ ref: 'tg:fabricated' })] });
+    const fabricated = await propose(t.ctx, { ...distinct(t.run_id, 12), evidence: [ev({ ref: 'brain:doc_fabricated' })] });
     expect([badShape.result, wrongState.result, fabricated.result]).toEqual(['rejected', 'rejected', 'rejected']);
     expect(runsOf(t.tables)[0].held_back ?? null).toBeNull();
     // a valid one at the cap is held back
@@ -963,7 +1005,7 @@ describe('propose_cap_and_carry_over', () => {
     const dismissedFp = fingerprintOf('new_task', { title: 'Dismissed thing' });
     const t = await started({ intake_proposals: [cardRow({ status: 'dismissed', fingerprint: dismissedFp, decided_at: ago(2), dismiss_reason: 'later' })] });
     for (let i = 1; i <= MAX_NEW_PER_RUN; i++) await propose(t.ctx, distinct(t.run_id, i));
-    expect((await propose(t.ctx, finding(t.run_id, { summary: 'Distinct task 3', payload: { title: 'Distinct task 3' }, evidence: [ev({ ref: 'tg:more' })] }))).result).toBe('merged');
+    expect((await propose(t.ctx, finding(t.run_id, { summary: 'Distinct task 3', payload: { title: 'Distinct task 3' }, evidence: [ev({ ref: 'brain:doc_more' })] }))).result).toBe('merged');
     expect((await propose(t.ctx, finding(t.run_id, { payload: { title: 'Dismissed thing' } }))).result).toBe('suppressed');
     expect(runsOf(t.tables)[0].held_back ?? null).toBeNull();
   });
@@ -1003,11 +1045,11 @@ describe('intakeFinish', () => {
       intake_proposals: [cardRow({ status: 'dismissed', fingerprint: dismissedFp, decided_at: ago(5), dismiss_reason: 'not_a_task' })],
     });
     const file = (over: Partial<ProposeInput>) => propose(t.ctx, finding(t.run_id, over));
-    expect((await file({ summary: 'Task A', payload: { title: 'Task A' }, evidence: [ev({ ref: 'tg:a' })] })).result).toBe('created');
-    expect((await file({ summary: 'Task B', payload: { title: 'Task B' }, evidence: [ev({ ref: 'tg:b' })] })).result).toBe('created');
-    expect((await file({ kind: 'mark_done', summary: 'Invoice sent', payload: { task_id: TASK_A }, evidence: [ev({ ref: 'tg:c' })] })).result).toBe('created');
-    expect((await file({ summary: 'Task A', payload: { title: 'task a!' }, evidence: [ev({ ref: 'tg:a2' })] })).result).toBe('merged');
-    expect((await file({ summary: 'Dismissed idea', payload: { title: 'Dismissed idea' }, evidence: [ev({ ref: 'tg:d' })] })).result).toBe('suppressed');
+    expect((await file({ summary: 'Task A', payload: { title: 'Task A' }, evidence: [ev({ ref: 'brain:doc_a' })] })).result).toBe('created');
+    expect((await file({ summary: 'Task B', payload: { title: 'Task B' }, evidence: [ev({ ref: 'brain:doc_b' })] })).result).toBe('created');
+    expect((await file({ kind: 'mark_done', summary: 'Invoice sent', payload: { task_id: TASK_A }, evidence: [ev({ ref: 'brain:doc_c' })] })).result).toBe('created');
+    expect((await file({ summary: 'Task A', payload: { title: 'task a!' }, evidence: [ev({ ref: 'brain:doc_a2' })] })).result).toBe('merged');
+    expect((await file({ summary: 'Dismissed idea', payload: { title: 'Dismissed idea' }, evidence: [ev({ ref: 'brain:doc_d' })] })).result).toBe('suppressed');
     expect((await file({ summary: 'bad', payload: { title: 'bad' }, evidence: [] })).result).toBe('rejected');
 
     t.setNow('2026-12-09T08:05:00.000Z');

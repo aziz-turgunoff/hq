@@ -31,8 +31,11 @@ const isoDate = z
   .refine((s) => Number.isFinite(Date.parse(s)), { message: 'must be an ISO date' });
 
 const evidenceItem = z.object({
-  source: z.enum(EVIDENCE_SOURCES).describe('where the evidence comes from'),
-  ref: z.string().min(1).describe('stable reference: brain:<doc_id>, owner/repo#12, tg:<chat>/<msg>, ...'),
+  source: z.enum(EVIDENCE_SOURCES).describe('what the material is (telegram, session, mail, meeting, note, brain, github); the ref decides how it is checked'),
+  ref: z
+    .string()
+    .min(1)
+    .describe('exactly one of: brain:<doc_id> (the doc_id from the brain search, timeline or get_document, for anything read from the brain, whatever the source label) or owner/repo#12 / a github.com PR URL (a pull request). Any other form is rejected.'),
   at: z.string().min(1).describe('when it was said or happened (ISO)'),
   snippet: z.string().min(1).describe('the exact words from the source (the server checks them against it where it can)'),
   link: z.string().optional(),
@@ -53,7 +56,7 @@ export const LOCAL_TOOLS: ToolDef[] = [
   },
   {
     name: 'hq_propose',
-    description: `File one finding as a card in Azizbek's inbox (he accepts or dismisses it in the app; nothing changes in tasks or projects until he does). Give one finding per call with at least one piece of evidence. The server decides: it validates the shape, dedupes against open and recently dismissed cards, caps new cards at ${MAX_NEW_PER_RUN} per run, and verifies each piece of evidence against its real source. Getting back rejected, suppressed or held_back is normal, not an error: read "why", do not retry the same finding, move on. Never put secrets in the snippet.`,
+    description: `File one finding as a card in Azizbek's inbox (he accepts or dismisses it in the app; nothing changes in tasks or projects until he does). Give one finding per call with at least one piece of evidence. The server decides: it validates the shape, dedupes against open and recently dismissed cards, caps new cards at ${MAX_NEW_PER_RUN} per run, and verifies each piece of evidence against its real source. Getting back rejected, suppressed or held_back is normal, not an error: read "why", do not retry the same finding, move on. Every piece of evidence needs a ref that is brain:<doc_id> or owner/repo#N; any other ref is rejected. Never put secrets in the snippet.`,
     schema: {
       run_id: z.string().uuid().describe('run id from hq_intake_start'),
       kind: z.enum(INTAKE_KINDS).describe('new_task | mark_done | set_status | new_project'),

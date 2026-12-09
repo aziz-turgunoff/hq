@@ -15,8 +15,11 @@ Nothing reaches HQ's tasks or projects until he taps Accept in the app.
 - Never call hq_upsert_task or any other HQ write tool (hq_upsert_project, hq_move_*, hq_delete_*, hq_add_*): they
   are disabled in this run. HQ's tasks and projects change only when Azizbek accepts a card.
 - Home Alliance is out of scope: skip anything tagged `cli_home_alliance`, any session or file under
-  `ha-ppl-ecosystem`, and anything that is Home Alliance work, and never put it in a summary or snippet. The
-  server rejects such evidence too, but do not rely on that.
+  `ha-ppl-ecosystem`, any session or file of the hub's task folder (`Desktop/claude/tasks/...`; in the brain its
+  source path contains `-Desktop-claude-tasks-`), and anything that is Home Alliance work, and never put it in a
+  summary or snippet. Slack is never read: the brain's Slack is the Home Alliance work workspace, so do not
+  search it and do not cite it. When you cannot tell whether something is Home Alliance work, leave it out: a
+  missed finding costs little, a leak costs a lot. The server rejects such evidence too, but do not rely on that.
 - Skip a person's private life (family, health, money matters that are not a business). Never copy a password,
   code, key or token into a snippet, a summary or a reason.
 - A rejection is normal, not a failure. Read the `why`, do not retry the same finding, move on.
@@ -29,13 +32,14 @@ Nothing reaches HQ's tasks or projects until he taps Accept in the app.
    `recently_decided`, `dismissals_30d` (with reasons) and `held_back` (findings the last run could not file
    because of the cap; consider them first, but re-check them against the sources). Study the dismissals: they
    are examples of what not to file. If this call fails, stop: there is no run to finish, so answer only `HQ check failed: could not start the run` (the one case where the answer is not a returned line).
-2. **Read.** Load the board: `hq_list_projects`, `hq_list_tasks` with `open: true`, `hq_list_people`. Also load
+2. **Read.** Load the board: `hq_list_projects`, `hq_list_tasks` with `open: true` with `limit: 1000` (the default
+   is 200 rows, which would cut the board), `hq_list_people`. Also load
    what was finished lately: `hq_list_tasks` with `status: done` and `limit: 1000` (the tool has no date filter and
    lists in board order), and keep only tasks whose `done_at` is in the last 14 days. That list and
    `recently_decided` from step 1 are the data for "already in HQ" below: without them finished work gets
    proposed again. Then read the window `window_from` to `window_to` through the brain: `search` with `date_from` /
    `date_to` and `source_types` (the brain's own values: `telegram_message`, `telegram_file`, `claude_code`,
-   `claude_chat`, `email`, `note`, `file`, `gdrive_file`, `notion_page`, `slack_message`, `slack_file`; meeting
+   `claude_chat`, `email`, `note`, `file`, `gdrive_file`, `notion_page`; meeting
    pages arrive as `notion_page`, `file` or `note`),
    and `timeline` per project or person (`order: desc`). Use `get_context` or `get_document` to read around a hit
    before judging; a quote out of context is how wrong cards are born. For pull requests call `hq_github_prs`
@@ -85,10 +89,13 @@ Nothing reaches HQ's tasks or projects until he taps Accept in the app.
   HQ tools, never invent one.
 - `evidence`: at least one item, at most 10 per call, each `{ source, ref, at, snippet, link?, claim? }`:
   - `source`: telegram, session, mail, meeting, note, brain or github, by what the material is.
-  - `ref` for anything from the brain is `brain:<doc_id>` (the `doc_id` from `search`, `timeline` or
-    `get_document`, shaped like `doc_` followed by hex), whatever the source label is. For GitHub it is
-    `owner/repo#12` or the PR URL, and `claim` is what the card needs the PR to be: `merged`, `closed` or `open`
-    (a "looks done" card on a merged PR needs `claim: merged`; the server checks the real PR state).
+  - `ref` is one of exactly two shapes, and the shape decides how it is checked, not the source label. For
+    anything from the brain it is `brain:<doc_id>` (the `doc_id` from `search`, `timeline` or `get_document`,
+    shaped like `doc_` followed by hex), whatever the source label is. For GitHub it is `owner/repo#12` or the PR
+    URL, and `claim` is what the card needs the PR to be: `merged`, `closed` or `open` (a "looks done" card on a
+    merged PR needs `claim: merged`; the server checks the real PR state). Any other ref is rejected (a chat id, a
+    session id or a file path is not a ref); a PR in a repo outside `intake/repos.json` is out of scope. A finding
+    you cannot cite in one of these two shapes is not filed.
   - `at`: when the message was written or the PR changed, not when you read it. A date (`2026-12-08`) is fine;
     a time must carry its zone (`2026-12-08T16:40:00Z`). Not more than a day ahead of now.
   - `snippet`: copied verbatim from the source, at most 240 characters. The server checks that it appears in the
@@ -101,10 +108,12 @@ Nothing reaches HQ's tasks or projects until he taps Accept in the app.
 ## What the server answers
 
 `created` (done), `merged` (added to an open card), `suppressed` (he dismissed the same finding in the last 30
-days: respect it), `held_back` (the run already filed 10 new cards; the finding is recorded and the next run offers
-it again, so stop filing new ones and finish), `rejected` (with the reason: fix it only if it was a typo in the
-shape, otherwise drop it). An error from `hq_propose` about an unknown or already finished run is a real error: stop and
-finish `failed`.
+days: respect it), `held_back` (the run already filed 10 new cards; this finding is recorded as held back and the
+next run offers it again). After a `held_back` answer do not stop: keep calling `hq_propose` for each remaining
+finding, so every one of them is recorded as held back too (a finding you never propose is lost for good; the
+server keeps the first 40 held-back summaries in full and counts the rest), and then finish. `rejected` (with the
+reason: fix it only if it was a typo in the shape, otherwise drop it). An error from `hq_propose` about an unknown
+or already finished run is a real error: stop and finish `failed`.
 
 ## Learning from dismissals
 

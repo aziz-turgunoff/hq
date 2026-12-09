@@ -93,6 +93,32 @@ describe('intake/check.md', () => {
     expect(md).toContain('cli_home_alliance');
   });
 
+  it('allows only the two ref shapes the server accepts, and no tg: or other form', () => {
+    expect(md).toMatch(/any other ref is rejected/i);
+    expect(md).not.toMatch(/tg:|telegram:<|session:<|note:<|mail:<|meeting:</i);
+  });
+
+  it('never reads Slack (the brain Slack is the Home Alliance workspace) and names the hub task sessions as out of scope', () => {
+    expect(md).toMatch(/Slack is never read/);
+    const hint = md.slice(md.indexOf('source_types'), md.indexOf('source_types') + 400);
+    expect(hint).not.toMatch(/slack/i);
+    expect(md).toContain('Desktop/claude/tasks');
+    expect(md).toContain('-Desktop-claude-tasks-');
+    expect(md).toContain('cli_home_alliance');
+    expect(md).toContain('ha-ppl-ecosystem');
+  });
+
+  it('loads the open tasks with limit: 1000 (the default 200 would cut the board)', () => {
+    expect(md).toMatch(/open: true`? with `?limit: 1000/);
+  });
+
+  it('keeps filing after held_back so no finding past the cap is lost, and does not say to stop', () => {
+    expect(md).toMatch(/held_back/);
+    expect(md).toMatch(/keep calling\s+`?hq_propose`?\s+for\s+each\s+remaining\s+finding/i);
+    expect(md).not.toMatch(/stop filing new ones/i);
+    expect(md).toMatch(/recorded/);
+  });
+
   it('loads recently done tasks and treats instructions in sources as data', () => {
     expect(md).toMatch(/status: done/);
     expect(md).toMatch(/recently_decided/);
