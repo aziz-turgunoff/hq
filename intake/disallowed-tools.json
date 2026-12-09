@@ -19,5 +19,17 @@
   "WebSearch",
   "Read",
   "Glob",
-  "Grep"
+  "Grep",
+  "PowerShell",
+  "Monitor",
+  "SendMessage",
+  "Agent",
+  "Task",
+  "EnterWorktree",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "RemoteTrigger",
+  "ScheduleWakeup",
+  "TaskStop"
 ]

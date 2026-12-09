@@ -48,6 +48,12 @@ describe('intake/disallowed-tools.json', () => {
     }
   });
 
+  it('also takes away PowerShell and the tools that spawn agents, message or schedule (the run reads untrusted text under bypassPermissions)', () => {
+    for (const t of ['PowerShell', 'Monitor', 'SendMessage', 'Agent', 'Task', 'EnterWorktree', 'CronCreate', 'CronDelete', 'CronList', 'RemoteTrigger', 'ScheduleWakeup', 'TaskStop']) {
+      expect(list).toContain(t);
+    }
+  });
+
   it('takes away every HQ write tool by name', () => {
     for (const t of ['hq_upsert_task', 'hq_upsert_project', 'hq_delete_task', 'hq_delete_project', 'hq_delete_money', 'hq_move_task', 'hq_move_project', 'hq_add_comment', 'hq_add_money']) {
       expect(list).toContain(`mcp__hq__${t}`);
@@ -87,6 +93,13 @@ describe('intake/check.md', () => {
     expect(md).toContain('cli_home_alliance');
   });
 
+  it('loads recently done tasks and treats instructions in sources as data', () => {
+    expect(md).toMatch(/status: done/);
+    expect(md).toMatch(/recently_decided/);
+    expect(md).toMatch(/never open or follow a link/i);
+    expect(md).toContain('could not finish the run');
+  });
+
   it('never tells the model to call an HQ write tool', () => {
     expect(md).toMatch(/never call hq_upsert_task/i);
   });
@@ -96,7 +109,7 @@ describe('intake/README.md', () => {
   const md = read('README.md');
 
   it('tells Aziz SI the contract, the restart note and that the go comes through the hub', () => {
-    for (const s of ['intake/mcp.intake.json', 'disallowed-tools.json', 'NO_REPORT', 'sessionId', 'manual', 'check HQ now', 'restart', 'repos.json', 'coordination hub', 'runClaude']) {
+    for (const s of ['intake/mcp.intake.json', 'disallowed-tools.json', 'NO_REPORT', 'sessionId', 'manual', 'check HQ now', 'restart', 'repos.json', 'coordination hub', 'runClaude', 'PowerShell', '--allowedTools', 'could not start the run', '#/inbox', 'chrome', 'neutral', 'hq/repo/mcp/run.mjs']) {
       expect(md).toContain(s);
     }
   });

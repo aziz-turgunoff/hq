@@ -8,13 +8,20 @@ is small: a new reminder kind that runs `check.md` in a restricted, fresh Claude
 project, so it is the hub session in `2nd-brain`; ask it, and wait for the relay). Until that relayed go arrives, only read and prepare; do not add a schedule entry, do not edit
 `.mcp.json`, do not send a Telegram line. The first run is by hand (see "Test it").
 
+## Prerequisite
+
+`mcp.intake.json` points at the main checkout, `C:/Users/azizbek/Desktop/claude/hq/repo/mcp/run.mjs`. That
+checkout has no intake tools (`hq_intake_start`, `hq_propose`, `hq_intake_finish`, `hq_github_prs`) until the
+`feat/intake-inbox` branch is merged to `main` and the connector is rebuilt and restarted (the launcher rebuilds
+on start; a connector already running keeps its old code). Without that, a run has no intake tools.
+
 ## Files here
 
 | File | Purpose |
 | --- | --- |
 | `check.md` | The procedure the model follows. Versioned with the code: changing the rules is a commit here |
 | `mcp.intake.json` | The only connectors the run gets: `brain` and `hq` (actor `aziz-si`). No Telegram, Google, Jira or Chrome |
-| `disallowed-tools.json` | JSON array of tools taken away at the CLI: brain writes, every HQ write tool, Bash, Write, Edit, NotebookEdit, WebFetch, WebSearch, Read, Glob, Grep |
+| `disallowed-tools.json` | JSON array of tools taken away at the CLI: brain writes, every HQ write tool, and the built-ins that write, run commands, reach the network, spawn agents or schedule (Bash, PowerShell, Write, Edit, NotebookEdit, WebFetch, WebSearch, Read, Glob, Grep, Agent, Task, SendMessage, Monitor, Cron*, RemoteTrigger, ...) |
 | `repos.json` | The GitHub repos `hq_github_prs` may read |
 
 The service key is never in these files: `mcp.intake.json` holds `${HQ_SUPABASE_SERVICE_KEY}`, expanded from the
@@ -30,11 +37,27 @@ A reminder `kind: "intake"` in `data/reminders.json` that, when due, calls `runC
   to this folder; say so in your report.)
 - `mcpConfig`: absolute path of `intake/mcp.intake.json`. `runClaude` already passes `--strict-mcp-config`, so
   nothing else loads.
-- `disallowedTools`: the array in `disallowed-tools.json`, read at run time.
+- `disallowedTools`: the array in `disallowed-tools.json`, read at run time. **Recommended instead: an
+  allowlist** (`--tools` / `--allowedTools`) for the `intake` kind: only `hq_intake_start`, `hq_propose`,
+  `hq_intake_finish`, `hq_github_prs`, the HQ read tools (`hq_today`, `hq_list_projects`, `hq_get_project`,
+  `hq_list_tasks`, `hq_list_people`, `hq_overdue`, `hq_money_summary`, `hq_brain_search`; all prefixed
+  `mcp__hq__`) and the brain's `search`, `timeline`, `get_context`, `get_document` (`mcp__brain__`). The run
+  reads untrusted chat text under `bypassPermissions`, and a denylist is only as complete as the CLI's built-in
+  tool list on the day it was written (this Windows setup, for instance, has a `PowerShell` tool as well as
+  `Bash`). **If the allowlist is not done, the denylist must be re-checked against the CLI's built-in tool set
+  before each registration** and whenever the CLI is updated.
 - **No `sessionId`: a fresh session every time.** Never the main conversation: the run reads untrusted chat
   text and must not mix it into his normal assistant.
 - `quietWhen: 'NO_REPORT'`: the model's answer is exactly the line `hq_intake_finish` returned, or `NO_REPORT`
   when nothing new was filed. Send the line to Azizbek through the listener; send nothing on `NO_REPORT`.
+  Two answers are deliberate failure lines: `HQ check failed: could not start the run` and
+  `HQ check failed: could not finish the run`. Aziz SI sends anything that is not exactly `NO_REPORT`, so a
+  broken check is not silent; it may repeat every day until it is fixed.
+- Keep `chrome` and `guard` off, and give the run a neutral `cwd` (an empty folder, for example one under the
+  system temp directory). `runClaude` defaults `cwd` to the dean-ai root, which would load Aziz SI's own
+  `CLAUDE.md` and memory into a run that reads untrusted text.
+- `HQ_SUPABASE_SERVICE_KEY` must be in the listener's own environment (it is inherited by the CLI and expanded
+  into the MCP config). If it was added after the listener started, restart the listener.
 - Schedule: daily at 23:59 Tashkent, with the existing catch-up (a missed run stays due until the listener is
   back; start it with trigger `catchup`). Check that the PC's clock or the entry's time zone really is Tashkent.
 - Phrase: "check HQ now" runs the same job with trigger `manual`.
@@ -73,7 +96,8 @@ Read these files in `dean-ai/app` first (read-only, do not edit anything else):
 2. Expect: the answer is one `HQ Inbox: N new ...` line or `NO_REPORT`; a run row exists (`intake_runs`, actor
    `aziz-si`, status `ok`); new cards show in the app's Inbox. If the `hq` tools answer with an authorisation
    error, the `${HQ_SUPABASE_SERVICE_KEY}` placeholder did not expand: check the User environment variable.
-3. Read the Inbox (the app's `#/inbox`, or `hq_intake_start`'s `open_cards` in a throwaway `claude` run). Check:
+3. Read the Inbox in the app (`#/inbox`). Do not call `hq_intake_start` in another run to read `open_cards`: it
+   opens a `running` run row and expires old cards. Check:
    no card from Home Alliance, no secret in a snippet, every card has evidence you can open, and nothing in HQ's
    tasks changed. Record the cost of the run if the CLI JSON reports `total_cost_usd`.
 4. Report to the hub what you saw. Azizbek reviews the cards; his accept rate is the baseline. Only after his
