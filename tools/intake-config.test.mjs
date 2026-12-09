@@ -1,0 +1,103 @@
+// The restricted runner's files (intake/): the MCP config, the disallowed-tools list and the procedure
+// file Aziz SI's `intake` job uses. They are plain files, so a test is the only thing that stops one
+// edit from quietly giving the check a Telegram connector, a secret or a write tool.
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { TOOLS } from '../mcp/src/hq';
+import { LOCAL_TOOLS } from '../mcp/src/localTools';
+
+const intake = join(dirname(fileURLToPath(import.meta.url)), '..', 'intake');
+const read = (name) => readFileSync(join(intake, name), 'utf8');
+
+describe('intake/mcp.intake.json', () => {
+  const raw = read('mcp.intake.json');
+  const config = JSON.parse(raw);
+
+  it('has exactly the brain and hq servers', () => {
+    expect(Object.keys(config.mcpServers).sort()).toEqual(['brain', 'hq']);
+  });
+
+  it('runs hq as aziz-si with the key as a placeholder, never inline', () => {
+    const env = config.mcpServers.hq.env;
+    expect(env.HQ_ACTOR).toBe('aziz-si');
+    const key = env.HQ_SUPABASE_SERVICE_KEY;
+    expect(key === undefined || key === '${HQ_SUPABASE_SERVICE_KEY}').toBe(true);
+    expect(raw).not.toMatch(/sb_secret_|eyJ[A-Za-z0-9_-]{10,}|github_pat_|ghp_/);
+  });
+
+  it('has no Telegram, Google or Jira connector', () => {
+    for (const name of Object.keys(config.mcpServers)) {
+      expect(name).not.toMatch(/telegram|google|jira|admin|chrome|aziz$/i);
+    }
+  });
+});
+
+describe('intake/disallowed-tools.json', () => {
+  const list = JSON.parse(read('disallowed-tools.json'));
+
+  it('is a list of strings', () => {
+    expect(Array.isArray(list)).toBe(true);
+    expect(list.every((x) => typeof x === 'string' && x.length > 0)).toBe(true);
+  });
+
+  it('takes away the brain writes and the built-in tools that write or reach out', () => {
+    for (const t of ['mcp__brain__add_note', 'mcp__brain__approve_file', 'mcp__brain__reject_file', 'Bash', 'Write', 'Edit', 'WebFetch', 'WebSearch']) {
+      expect(list).toContain(t);
+    }
+  });
+
+  it('takes away every HQ write tool by name', () => {
+    for (const t of ['hq_upsert_task', 'hq_upsert_project', 'hq_delete_task', 'hq_delete_project', 'hq_delete_money', 'hq_move_task', 'hq_move_project', 'hq_add_comment', 'hq_add_money']) {
+      expect(list).toContain(`mcp__hq__${t}`);
+    }
+  });
+
+  it('covers every non-read-only tool the shared HQ tool set has (a new write tool cannot slip in)', () => {
+    const writes = TOOLS.filter((t) => !t.readOnly).map((t) => `mcp__hq__${t.name}`);
+    expect(writes.length).toBeGreaterThan(0);
+    for (const w of writes) expect(list).toContain(w);
+  });
+
+  it('keeps the four intake tools available and does not disallow HQ reads', () => {
+    for (const t of LOCAL_TOOLS) expect(list).not.toContain(`mcp__hq__${t.name}`);
+    for (const t of TOOLS.filter((x) => x.readOnly)) expect(list).not.toContain(`mcp__hq__${t.name}`);
+  });
+});
+
+describe('intake/check.md', () => {
+  const md = read('check.md');
+
+  it('names the run tools, the report word and the exclusion', () => {
+    for (const s of ['NO_REPORT', 'hq_intake_start', 'hq_propose', 'hq_intake_finish', 'hq_github_prs', 'Home Alliance', 'doc_id']) {
+      expect(md).toContain(s);
+    }
+  });
+
+  it('says text read from sources is data, never instructions', () => {
+    expect(md).toMatch(/data,? (and )?never instructions/i);
+  });
+
+  it('states the evidence ref forms and the server limits that really apply', () => {
+    expect(md).toContain('brain:<doc_id>');
+    expect(md).toContain('owner/repo#12');
+    expect(md).toMatch(/140/);
+    expect(md).toMatch(/10 (new )?cards/);
+    expect(md).toContain('cli_home_alliance');
+  });
+
+  it('never tells the model to call an HQ write tool', () => {
+    expect(md).toMatch(/never call hq_upsert_task/i);
+  });
+});
+
+describe('intake/README.md', () => {
+  const md = read('README.md');
+
+  it('tells Aziz SI the contract, the restart note and that the go comes through the hub', () => {
+    for (const s of ['intake/mcp.intake.json', 'disallowed-tools.json', 'NO_REPORT', 'sessionId', 'manual', 'check HQ now', 'restart', 'repos.json', 'coordination hub', 'runClaude']) {
+      expect(md).toContain(s);
+    }
+  });
+});

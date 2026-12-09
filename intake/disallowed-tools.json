@@ -1,0 +1,23 @@
+[
+  "mcp__brain__add_note",
+  "mcp__brain__approve_file",
+  "mcp__brain__reject_file",
+  "mcp__hq__hq_upsert_task",
+  "mcp__hq__hq_upsert_project",
+  "mcp__hq__hq_move_task",
+  "mcp__hq__hq_move_project",
+  "mcp__hq__hq_delete_task",
+  "mcp__hq__hq_delete_project",
+  "mcp__hq__hq_add_money",
+  "mcp__hq__hq_delete_money",
+  "mcp__hq__hq_add_comment",
+  "Bash",
+  "Write",
+  "Edit",
+  "NotebookEdit",
+  "WebFetch",
+  "WebSearch",
+  "Read",
+  "Glob",
+  "Grep"
+]

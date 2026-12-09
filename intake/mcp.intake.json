@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "brain": {
+      "command": "node",
+      "args": [
+        "--import",
+        "file:///C:/Users/azizbek/Desktop/claude/2nd-brain/second-brain/node_modules/tsx/dist/loader.mjs",
+        "C:/Users/azizbek/Desktop/claude/2nd-brain/second-brain/apps/mcp-server/src/stdio.ts"
+      ]
+    },
+    "hq": {
+      "command": "node",
+      "args": ["C:/Users/azizbek/Desktop/claude/hq/repo/mcp/run.mjs"],
+      "env": {
+        "HQ_SUPABASE_URL": "https://svqldsxelocvsslgifpn.supabase.co",
+        "HQ_SUPABASE_SERVICE_KEY": "${HQ_SUPABASE_SERVICE_KEY}",
+        "HQ_ACTOR": "aziz-si"
+      }
+    }
+  }
+}
