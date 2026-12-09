@@ -810,6 +810,21 @@ describe('propose_verifier_outcomes', () => {
     expect(writesAfter(t.calls, t.mark, 'intake_runs')).toHaveLength(0);
   });
 
+  it('a brain: ref fails closed whatever its source label says', async () => {
+    const verify = verifierOf(async () => {
+      throw new Error('brain unreachable');
+    });
+    const t = await started({}, { verify });
+    const r = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'brain:doc_n', source: 'note' })] }));
+    expect(r.result).toBe('rejected');
+    expect(r.why).toContain('could not verify scope of brain:doc_n');
+    expect(cardsOf(t.tables)).toHaveLength(0);
+    expect(writesAfter(t.calls, t.mark, 'intake_proposals')).toHaveLength(0);
+    // a non-brain ref with a note label is still just unverified
+    const ok = await propose(t.ctx, finding(t.run_id, { evidence: [ev({ ref: 'note:1', source: 'note' })] }));
+    expect(ok.result).toBe('created');
+  });
+
   it('a verifier that throws on github (or any other non-brain) evidence leaves it unverified', async () => {
     const verify = verifierOf(async () => {
       throw new Error('gh failed');

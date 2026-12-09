@@ -407,7 +407,7 @@ async function verifyAll(ctx: HqContext, items: Evidence[]): Promise<Verdict[]> 
       try {
         return await ctx.verify({ ...e });
       } catch {
-        return e.source === 'brain' ? 'scope_unknown' : 'unverified';
+        return e.source === 'brain' || e.ref.startsWith('brain:') ? 'scope_unknown' : 'unverified';
       }
     }),
   );
