@@ -253,7 +253,7 @@ export default function Inbox() {
       {body}
       {state === 'ready' && (
         <footer className="inbox-foot">
-          {run !== undefined && <p>{run ? t('inbox.lastCheck', { time: runTime }) : t('inbox.lastCheckNone')}</p>}
+          <p>{run === undefined ? t('inbox.lastCheckUnknown') : run ? t('inbox.lastCheck', { time: runTime }) : t('inbox.lastCheckNone')}</p>
           {total > 0 && stats && <p>{t('inbox.stats', { accepted: stats.accepted, total })}</p>}
         </footer>
       )}

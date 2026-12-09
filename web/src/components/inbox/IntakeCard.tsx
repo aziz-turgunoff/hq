@@ -27,14 +27,26 @@ function sourceLabel(source: string): string {
   return (EVIDENCE_SOURCES as readonly string[]).includes(source) ? t(`inbox.source.${source}` as TKey) : source;
 }
 
-function EvidenceItem({ e }: { e: Evidence }) {
+const plain = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+/** One evidence item. The jsonb is not trusted: a malformed item shows a placeholder, never blanks the screen. */
+function EvidenceItem({ item }: { item: unknown }) {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+    return (
+      <li className="inbox-ev">
+        <span className="inbox-ev-raw">{t('inbox.evidenceUnreadable')}</span>
+      </li>
+    );
+  }
+  const e = item as Partial<Evidence>;
   const when = whenOf(e.at);
   const href = safeHref(e.link);
   const rawLink = !href && typeof e.link === 'string' && e.link.trim() ? e.link : null;
+  const snippet = plain(e.snippet);
   return (
     <li className="inbox-ev">
       <div className="inbox-ev-head">
-        <span className="inbox-ev-source">{sourceLabel(String(e.source))}</span>
+        <span className="inbox-ev-source">{sourceLabel(plain(e.source))}</span>
         {when && <span>· {when}</span>}
         {e.verified === 'unverified' && (
           <span title={t('inbox.unverifiedHint')}>
@@ -47,7 +59,7 @@ function EvidenceItem({ e }: { e: Evidence }) {
           </a>
         )}
       </div>
-      {e.snippet && <blockquote className="inbox-ev-snippet">{e.snippet}</blockquote>}
+      {snippet && <blockquote className="inbox-ev-snippet">{snippet}</blockquote>}
       {rawLink && <span className="inbox-ev-raw">{rawLink}</span>}
     </li>
   );
@@ -72,14 +84,14 @@ export function IntakeCard({ card, project, targetTitle, audience, busy, onAccep
         )}
       </div>
 
-      <p className="inbox-summary">{card.summary}</p>
+      <p className="inbox-summary">{plain(card.summary)}</p>
       {targetTitle && <p className="inbox-target">{t('inbox.task', { title: targetTitle })}</p>}
-      {card.reason && <p className="inbox-reason">{card.reason}</p>}
+      {plain(card.reason) && <p className="inbox-reason">{plain(card.reason)}</p>}
 
       {evidence.length > 0 && (
         <ul className="inbox-evidence">
           {evidence.map((e, i) => (
-            <EvidenceItem key={i} e={e} />
+            <EvidenceItem key={i} item={e} />
           ))}
         </ul>
       )}

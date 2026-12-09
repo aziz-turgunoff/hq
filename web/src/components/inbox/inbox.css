@@ -176,3 +176,11 @@
 .inbox-foot p {
   margin: 0;
 }
+
+/* ---- Today chip when the check failed or is overdue ---- */
+.plan-goal-line.inbox-chip-warn > svg:first-child {
+  color: var(--warning);
+}
+.plan-goal-line.inbox-chip-warn .plan-goal-text {
+  color: var(--warning);
+}
