@@ -274,7 +274,7 @@ export function TaskSheet(props: TaskSheetProps) {
                 <p className="field-hint">{t('task.visHint')}</p>
               </div>
             )}
-            {note && note(draft) && <p className="field-hint">{note(draft)}</p>}
+            {note && note(draft) && <p className="field-hint intake-note">{note(draft)}</p>}
             <TextField label={t('task.due')} type="date" value={draft.due_date} onChange={(e) => set('due_date', e.target.value)} />
             {!intake && <RepeatField key={formEpoch} value={draft.repeat_rule} onChange={(rule, valid) => { set('repeat_rule', rule); setRepeatValid(valid); }} />}
             <div className="field">

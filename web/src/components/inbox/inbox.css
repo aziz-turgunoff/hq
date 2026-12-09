@@ -97,7 +97,9 @@
 }
 .inbox-ev-link {
   margin-left: auto;
-  padding: var(--s-1) 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
   color: var(--tint-text);
   font-weight: 600;
   text-decoration: none;
@@ -150,6 +152,11 @@
   color: var(--warning);
 }
 
+/* ---- edit sheet note ---- */
+.field-hint.intake-note {
+  margin-bottom: var(--s-2);
+}
+
 /* ---- actions ---- */
 .inbox-actions {
   display: flex;
@@ -172,7 +179,17 @@
 .inbox-reasons {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s-2);
+  gap: var(--s-3);
+  margin-top: var(--s-3);
+}
+.inbox-reasons .chip {
+  min-height: 40px;
+}
+.inbox-dismiss .icon-btn svg {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.inbox-dismiss .icon-btn[aria-expanded='true'] svg {
+  transform: rotate(180deg);
 }
 
 /* ---- screen ---- */
@@ -213,6 +230,8 @@
 .plan-goal-line.inbox-chip-warn > svg:first-child {
   color: var(--warning);
 }
+
 .plan-goal-line.inbox-chip-warn .plan-goal-text {
   color: var(--warning);
+  white-space: normal;
 }
