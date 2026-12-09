@@ -78,12 +78,15 @@ export interface IntakeRun {
 
 // ---------------------------------------------------------------- normalising
 
-// Apostrophe-like marks: ' (ASCII), ‘ ’ (quotes), ʻ ʼ ʹ (modifier letters used in Uzbek o' g'),
-// ` and ´ (backtick, acute), ′ (prime). They are dropped, not turned into spaces, so that
-// o'zgarish, oʻzgarish and o’zgarish all become "ozgarish".
-const APOSTROPHES = /['‘’ʻʼʹ`´′]/g;
+// Apostrophe-like marks, written as \u escapes so no look-alike character sits in the source:
+// ' (ASCII), U+2018 and U+2019 (curly quotes), U+02BB, U+02BC and U+02B9 (modifier letters used in
+// Uzbek o' g'), backtick, U+00B4 (acute accent), U+2032 (prime). They are dropped, not turned into
+// spaces, so o'zgarish, o<U+02BB>zgarish and o<U+2019>zgarish all become "ozgarish". NFKC turns
+// U+00B4 into a space plus U+0301, so that pair is dropped too (this also drops Russian stress marks,
+// which NFKC cannot compose).
+const APOSTROPHES = /['\u2018\u2019\u02BB\u02BC\u02B9`\u00B4\u2032]| ?\u0301/g;
 // Zero-width characters and the soft hyphen.
-const INVISIBLE = /[​-‍⁠﻿­]/g;
+const INVISIBLE = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
 
 /**
  * The one normaliser behind both titles (fingerprints) and snippet matching: Unicode-normalised
@@ -92,8 +95,8 @@ const INVISIBLE = /[​-‍⁠﻿­]/g;
  */
 export function normaliseTitle(s: string): string {
   return String(s)
-    .replace(APOSTROPHES, '')
     .normalize('NFKC')
+    .replace(APOSTROPHES, '')
     .replace(INVISIBLE, '')
     .toLowerCase()
     .replace(/ё/g, 'е')
@@ -101,17 +104,21 @@ export function normaliseTitle(s: string): string {
     .trim();
 }
 
+// Ids and statuses compare case-insensitively (validatePayload accepts uppercase uuids), so the same
+// task always gets the same fingerprint and cannot slip past the unique index or a dismissal.
+const lower = (v: string | undefined): string => (v ?? '').toLowerCase();
+
 export function fingerprintOf(
   kind: IntakeKind,
   p: { task_id?: string; status?: string; project_id?: string | null; title?: string; name?: string },
 ): string {
   switch (kind) {
     case 'mark_done':
-      return `mark_done|task:${p.task_id ?? ''}`;
+      return `mark_done|task:${lower(p.task_id)}`;
     case 'set_status':
-      return `set_status|task:${p.task_id ?? ''}|${p.status ?? ''}`;
+      return `set_status|task:${lower(p.task_id)}|${lower(p.status)}`;
     case 'new_task':
-      return `new_task|project:${p.project_id ?? 'personal'}|${normaliseTitle(p.title ?? '')}`;
+      return `new_task|project:${p.project_id ? lower(p.project_id) : 'personal'}|${normaliseTitle(p.title ?? '')}`;
     case 'new_project':
       return `new_project|${normaliseTitle(p.name ?? '')}`;
   }
@@ -142,12 +149,18 @@ const TARGET_STATUSES = ['todo', 'doing', 'blocked'] as const;
 
 type FieldCheck = (v: unknown) => string | null; // null = fine, else what is wrong
 
+// NUL cannot be stored in Postgres text or jsonb; a lone surrogate is not valid Unicode and breaks
+// JSON encoding on the way to the database.
+const BAD_CHARS = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** `named` = a title or name: it must still have a letter or digit after normaliseTitle (it is the fingerprint). */
 const text =
-  (max: number, required: boolean, nullable: boolean): FieldCheck =>
+  (max: number, named: boolean, nullable: boolean): FieldCheck =>
   (v) => {
     if (v === null) return nullable ? null : 'must not be null';
     if (typeof v !== 'string') return 'must be a string';
-    if (required && v.trim().length < 1) return 'must not be empty';
+    if (BAD_CHARS.test(v)) return 'must not contain NUL or broken Unicode';
+    if (named && normaliseTitle(v) === '') return 'must contain a letter or a digit';
     if (v.length > max) return `must be at most ${max} characters`;
     return null;
   };
@@ -195,8 +208,9 @@ export function validatePayload(
   kind: IntakeKind,
   payload: unknown,
 ): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
+  // INTAKE_KINDS, not a lookup on FIELDS: 'constructor', 'toString' and '__proto__' are "found" there.
+  if (!(INTAKE_KINDS as readonly unknown[]).includes(kind)) return { ok: false, error: `unknown kind "${String(kind)}"` };
   const spec = FIELDS[kind];
-  if (!spec) return { ok: false, error: `unknown kind "${String(kind)}"` };
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
     return { ok: false, error: 'payload must be an object' };
   }
@@ -233,7 +247,7 @@ const SECRET_PATTERNS: RegExp[] = [
   new RegExp(String.raw`${BOUNDARY}Bearer\s+[A-Za-z0-9._~+/=-]{8,}`, 'giu'),
   // a password word followed by its value: "password: x", "parol x", "пароль: x", "password is x"
   new RegExp(
-    String.raw`${BOUNDARY}(?:password|passwd|pwd|parol|пароль|парол)\p{L}*[\s:=\-–—]+(?:(?:is|это)\s+)?\S+`,
+    String.raw`${BOUNDARY}(?:password|passwd|pwd|parol|пароль|парол)\p{L}*[\s:=\-\u2013\u2014]+(?:(?:is|это)\s+)?\S+`,
     'giu',
   ),
   // a 4-8 digit number after code / код / kod

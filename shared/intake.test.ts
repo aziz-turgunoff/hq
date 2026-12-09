@@ -298,3 +298,112 @@ describe('intakeLine', () => {
     );
   });
 });
+
+// ---------------------------------------------------------------- fix round 1
+
+const ch = (code: number) => String.fromCharCode(code);
+
+describe('fix round 1', () => {
+  it('validate_unknown_kind_never_throws', () => {
+    for (const kind of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf', 'nope', '']) {
+      let r: ReturnType<typeof validatePayload> | undefined;
+      expect(() => {
+        r = validatePayload(kind as never, { title: 'x' });
+      }, kind).not.toThrow();
+      expect(r?.ok, kind).toBe(false);
+    }
+    expect(() => validatePayload(undefined as never, {})).not.toThrow();
+    expect(validatePayload(null as never, {}).ok).toBe(false);
+  });
+
+  it('fingerprint_case_insensitive_ids', () => {
+    const up = U1.toUpperCase();
+    expect(up).not.toBe(U1);
+    expect(fingerprintOf('mark_done', { task_id: up })).toBe(fingerprintOf('mark_done', { task_id: U1 }));
+    expect(fingerprintOf('set_status', { task_id: up, status: 'BLOCKED' })).toBe(
+      fingerprintOf('set_status', { task_id: U1, status: 'blocked' }),
+    );
+    expect(fingerprintOf('new_task', { project_id: up, title: 'Raise the limit' })).toBe(
+      fingerprintOf('new_task', { project_id: U1, title: 'raise the limit' }),
+    );
+    expect(fingerprintOf('mark_done', { task_id: up })).toBe(`mark_done|task:${U1}`);
+  });
+
+  it('normalise_runs_nfkc_before_stripping_apostrophes', () => {
+    const plain = normaliseTitle("o'zgarish");
+    expect(plain).toBe('ozgarish');
+    // fullwidth apostrophe only becomes an ASCII one after NFKC
+    expect(normaliseTitle(`o${ch(0xff07)}zgarish`)).toBe(plain);
+    // acute accent decomposes to space + combining acute under NFKC
+    expect(normaliseTitle(`o${ch(0xb4)}zgarish`)).toBe(plain);
+    expect(normaliseTitle(`o${ch(0x2018)}zgarish`)).toBe(plain);
+    expect(normaliseTitle(`o${ch(0x2019)}zgarish`)).toBe(plain);
+    expect(normaliseTitle(`o${ch(0x2bb)}zgarish`)).toBe(plain);
+    expect(normaliseTitle(`o${ch(0x2bc)}zgarish`)).toBe(plain);
+    expect(normaliseTitle('o`zgarish')).toBe(plain);
+    expect(snippetInSource(`o${ch(0xb4)}zgarish kerak`, "Bu yerda o'zgarish kerak")).toBe(true);
+  });
+
+  it('normalise_strips_invisible_characters', () => {
+    expect(normaliseTitle(`a${ch(0x200b)}b${ch(0x200d)}c${ch(0xfeff)}d${ch(0xad)}e${ch(0x2060)}f`)).toBe('abcdef');
+  });
+
+  it('title_with_nothing_to_normalise_is_rejected', () => {
+    for (const t of ['!!!', "'''", '   ', '...', `${ch(0x200b)}${ch(0x200b)}`, `${ch(0x2019)}${ch(0x2bb)}`, '-_-']) {
+      expect(validatePayload('new_task', { title: t }).ok, JSON.stringify(t)).toBe(false);
+      expect(validatePayload('new_project', { name: t }).ok, JSON.stringify(t)).toBe(false);
+    }
+    expect(validatePayload('new_task', { title: '2026' }).ok).toBe(true);
+    expect(validatePayload('new_task', { title: 'Привет!' }).ok).toBe(true);
+  });
+
+  it('strings_with_nul_or_lone_surrogates_are_rejected', () => {
+    const nul = `a${ch(0)}b`;
+    const lonelyHigh = `a${ch(0xd800)}b`;
+    const lonelyLow = `a${ch(0xdc00)}b`;
+    for (const bad of [nul, lonelyHigh, lonelyLow, `${ch(0xd83d)}`, `x${ch(0xde00)}${ch(0xd83d)}`]) {
+      const label = JSON.stringify(bad);
+      expect(validatePayload('new_task', { title: bad }).ok, label).toBe(false);
+      expect(validatePayload('new_task', { title: 'x', notes: bad }).ok, label).toBe(false);
+      expect(validatePayload('new_project', { name: 'x', description: bad }).ok, label).toBe(false);
+      expect(validatePayload('new_project', { name: 'x', next_step: bad }).ok, label).toBe(false);
+    }
+    // a proper surrogate pair (emoji) is fine
+    expect(validatePayload('new_task', { title: 'Ship it \u{1F680}', notes: '\u{1F680}' }).ok).toBe(true);
+  });
+
+  it('redaction_and_matching_are_not_redos_prone', () => {
+    const n = 100_000;
+    const inputs = [
+      'password' + ':'.repeat(n),
+      'password ' + 'a'.repeat(n),
+      ('password: ').repeat(n / 10),
+      'Bearer ' + 'a'.repeat(n),
+      'Bearer ' + 'a'.repeat(n) + '!',
+      'a'.repeat(n),
+      'a'.repeat(n) + 'g',
+      '0'.repeat(n) + 'g',
+      'x1'.repeat(n / 2) + '!',
+      ('a-'.repeat(40) + ' ').repeat(n / 100),
+      'eyJ' + 'a'.repeat(n),
+      'eyJ' + 'a.'.repeat(n / 2),
+      'sk-' + '-'.repeat(n),
+      'code ' + '1'.repeat(n),
+      ('code 123 ').repeat(n / 10),
+      'ghp_' + 'a'.repeat(n) + '$',
+      'sb_secret_' + 'a'.repeat(n) + '$',
+      ('A1' + '='.repeat(3) + '/').repeat(n / 6),
+      '́ '.repeat(n / 2),
+    ];
+    for (const input of inputs) {
+      const t0 = performance.now();
+      const out = redactSnippet(input);
+      const t1 = performance.now();
+      snippetInSource(input, input);
+      const t2 = performance.now();
+      expect(out.length).toBeLessThanOrEqual(240);
+      expect(t1 - t0, `redact ${input.slice(0, 20)}`).toBeLessThan(1000);
+      expect(t2 - t1, `match ${input.slice(0, 20)}`).toBeLessThan(1000);
+    }
+  });
+});
