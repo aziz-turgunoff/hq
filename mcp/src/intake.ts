@@ -92,6 +92,12 @@ const MAX_LINK = 1000;
 const MAX_RAW_SNIPPET = 4000;
 const MAX_EVIDENCE_PER_CALL = 10;
 const MAX_ERROR = 1000;
+/** A run still 'running' after this long has crashed (a check takes minutes): it is closed as failed ('abandoned'). */
+const ABANDON_HOURS = 12;
+/** Held-back summaries written out in full on a run; further ones are only counted ("+N more"), so the text cannot grow without bound. */
+const MAX_HELD_BACK_LINES = 40;
+/** The payload fields that carry free text from the model: shown on the card and copied into HQ on Accept. */
+const PAYLOAD_TEXT_KEYS = ['title', 'name', 'notes', 'description', 'next_step'] as const;
 
 // Same test as shared/intake.ts applies to payload text: NUL cannot be stored in Postgres text or
 // jsonb, and a lone surrogate breaks the JSON on its way there.
@@ -306,8 +312,15 @@ function readFinding(input: unknown, nowMs: number): { ok: true; finding: Findin
     if (input === null || typeof input !== 'object') return bad('a finding must be an object');
     const i = input as Record<string, unknown>;
     const kind = i.kind as IntakeKind;
-    const payload = validatePayload(kind, i.payload);
-    if (!payload.ok) return bad(payload.error);
+    const checked = validatePayload(kind, i.payload);
+    if (!checked.ok) return bad(checked.error);
+    // The payload text is shown on the card and copied into tasks and projects on Accept, so secrets are masked
+    // here like a ref's (known token shapes only: an id or a commit hash in a note is left alone). A title that
+    // masking changes is kept as masked, not rejected. It is checked again: [redacted] can be longer than the secret.
+    const masked: Record<string, unknown> = { ...checked.payload };
+    for (const key of PAYLOAD_TEXT_KEYS) if (typeof masked[key] === 'string') masked[key] = maskSecrets(masked[key] as string, { generic: false });
+    const payload = validatePayload(kind, masked);
+    if (!payload.ok) return bad(`${payload.error} (after secrets in the text were masked)`);
     // Free text that is stored and shown (and, for a summary, copied into the run's held-back text) is masked like a snippet.
     const summary = maskSecrets(textField(i.summary, 'summary', MAX_SUMMARY * 4).replace(/\s+/g, ' ').trim());
     if (summary.length > MAX_SUMMARY) return bad(`summary must be at most ${MAX_SUMMARY} characters`);
@@ -421,6 +434,24 @@ async function verifyAll(ctx: HqContext, items: Evidence[]): Promise<Verdict[]> 
   );
 }
 
+/**
+ * The run's held-back text with one more summary: one summary per line, the first MAX_HELD_BACK_LINES in
+ * full, then a last line "+N more" that only counts. Summaries have no line break (readFinding collapses them).
+ */
+function withHeldBack(text: string | null, summary: string): string {
+  const lines = text ? text.split('\n') : [];
+  let more = 0;
+  const m = /^\+(\d+) more$/.exec(lines[lines.length - 1] ?? '');
+  if (m) {
+    more = Number(m[1]);
+    lines.pop();
+  }
+  if (more === 0 && lines.length < MAX_HELD_BACK_LINES) lines.push(summary);
+  else more += 1;
+  if (more > 0) lines.push(`+${more} more`);
+  return lines.join('\n');
+}
+
 /** The same proof twice: the same ref at the same instant. */
 const evidenceKey = (e: Evidence) => `${e.ref}\u0000${whenMs(e.at) ?? e.at}`;
 
@@ -464,7 +495,8 @@ function carriedOver(runs: { status: string; held_back: string | null }[]): stri
  * Opens a run and hands the model its window and its context. The window runs from the end of the
  * last successful run, minus a short overlap (the brain's ingestion lags), to now; the first run
  * looks back 7 days. A failed or unfinished run never moves it, so nothing is skipped. Open cards
- * older than 14 days expire first (marked expired, not applied).
+ * older than 14 days expire first (marked expired, not applied), and a run still 'running' after 12
+ * hours is closed as failed with the error 'abandoned' (a crashed run must not linger).
  */
 export async function intakeStart(ctx: HqContext, input: { trigger: 'schedule' | 'catchup' | 'manual' }): Promise<IntakeStartResult> {
   requireOwner(ctx);
@@ -477,6 +509,15 @@ export async function intakeStart(ctx: HqContext, input: { trigger: 'schedule' |
     .eq('status', 'open')
     .lt('first_seen', iso(nowMs - EXPIRE_DAYS * DAY));
   if (expired.error) fail(expired.error, 'expire old intake cards');
+
+  // A run that crashed never finished: it must not linger as 'running'. Closed as failed before the window is
+  // worked out (the window follows the last ok run, so this moves nothing).
+  const abandoned = await ctx.db
+    .from('intake_runs')
+    .update({ status: 'failed', error: 'abandoned', finished_at: iso(nowMs) })
+    .eq('status', 'running')
+    .lt('started_at', iso(nowMs - ABANDON_HOURS * HOUR));
+  if (abandoned.error) fail(abandoned.error, 'close abandoned intake runs');
 
   const lastOk = await ctx.db.from('intake_runs').select('window_to').eq('status', 'ok').order('window_to', { ascending: false }).limit(1);
   if (lastOk.error) fail(lastOk.error, 'read last intake run');
@@ -624,7 +665,7 @@ async function fileFinding(ctx: HqContext, runId: string, f: Finding, checked: E
   const made = await ctx.db.from('intake_proposals').select('id').eq('run_id', runId);
   if (made.error) fail(made.error, 'count intake cards');
   if (((made.data ?? []) as unknown[]).length >= MAX_NEW_PER_RUN) {
-    await tally(ctx, run, 'held_back', { held_back: run.held_back ? `${run.held_back}\n${f.summary}` : f.summary });
+    await tally(ctx, run, 'held_back', { held_back: withHeldBack(run.held_back, f.summary) });
     return { result: 'held_back', why: `this run already filed ${MAX_NEW_PER_RUN} new cards; the finding is recorded and offered again by the next run` };
   }
 

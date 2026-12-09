@@ -208,6 +208,23 @@ describe('intakeStart', () => {
     expect(r.open_cards.map((c) => c.id)).toEqual(['c-fresh']);
   });
 
+  it('start_marks_runs_still_running_after_12_hours_as_abandoned (a crashed run must not linger as running)', async () => {
+    const crashed = runRow({ id: 'r-crashed', status: 'running', finished_at: null, started_at: ago(0, 13), window_from: ago(1), window_to: ago(0, 13) });
+    const edge = runRow({ id: 'r-edge', status: 'running', finished_at: null, started_at: ago(0, 12), window_from: ago(1), window_to: ago(0, 12) });
+    const live = runRow({ id: 'r-live', status: 'running', finished_at: null, started_at: ago(0, 2), window_from: ago(1), window_to: ago(0, 2) });
+    const done = runRow({ id: 'r-done', status: 'ok', started_at: ago(5), finished_at: ago(5), window_to: ago(5) });
+    const { ctx, tables } = setup({ intake_runs: [crashed, edge, live, done] });
+    const r = await intakeStart(ctx, { trigger: 'schedule' });
+    const byId = (id: string) => runsOf(tables).find((x) => x.id === id)!;
+    expect(byId('r-crashed')).toMatchObject({ status: 'failed', error: 'abandoned', finished_at: NOW });
+    expect(byId('r-edge')).toMatchObject({ status: 'running' }); // exactly 12 hours is not older than 12 hours
+    expect(byId('r-live')).toMatchObject({ status: 'running' });
+    expect(byId('r-done')).toMatchObject({ status: 'ok' });
+    expect(byId(r.run_id)).toMatchObject({ status: 'running' });
+    // an abandoned run does not move the window
+    expect(r.window_from).toBe(new Date(Date.parse(ago(5)) - 2 * 3_600_000).toISOString());
+  });
+
   it('start_returns_context', async () => {
     const mk = (id: string, over: Row) => cardRow({ id, fingerprint: `fp|${id}`, summary: `summary ${id}`, ...over });
     const cards = [
@@ -923,6 +940,55 @@ describe('propose_secrets', () => {
     expect((cardsOf(t.tables)[0].evidence as Evidence[])[0].link).toBe(link);
   });
 
+  it('a secret in the payload text (title, notes) is stored masked; a title masking changed is kept, not rejected; ids and hashes stay', async () => {
+    const t = await started();
+    const hash = '0123456789abcdef0123456789abcdef01234567';
+    const r = await propose(
+      t.ctx,
+      finding(t.run_id, {
+        summary: 'Rotate the staging key',
+        payload: { title: 'Rotate key sk-abcdef123456789 now', notes: `He pasted "password: hunter2" and ghp_abcdefghijkl1234. See commit ${hash}.` },
+      }),
+    );
+    expect(r.result).toBe('created');
+    const row = cardsOf(t.tables)[0];
+    const payload = row.payload as { title: string; notes: string };
+    expect(payload.title).toBe('Rotate key [redacted] now');
+    expect(payload.notes).toContain('[redacted]');
+    expect(payload.notes).not.toContain('hunter2');
+    expect(payload.notes).not.toContain('ghp_');
+    expect(payload.notes).toContain(hash);
+    // the fingerprint is made from what is stored
+    expect(row.fingerprint).toBe(fingerprintOf('new_task', { title: 'Rotate key [redacted] now' }));
+  });
+
+  it('a secret in a new project (name, description, next_step) is stored masked too', async () => {
+    const t = await started();
+    const r = await propose(
+      t.ctx,
+      finding(t.run_id, {
+        kind: 'new_project',
+        summary: 'New venture Uno',
+        payload: { name: 'Uno', description: 'Staff app. Key sk-abcdef123456789 is in the chat.', next_step: 'Rotate the token ghp_abcdefghijkl1234 first' },
+      }),
+    );
+    expect(r.result).toBe('created');
+    const payload = cardsOf(t.tables)[0].payload as Record<string, string>;
+    expect(payload.name).toBe('Uno');
+    expect(payload.description).toBe('Staff app. Key [redacted] is in the chat.');
+    expect(payload.next_step).toBe('Rotate the token [redacted] first');
+  });
+
+  it('masking that makes the title too long is a rejection with a reason, never a Postgres error later', async () => {
+    const t = await started();
+    const title = `${'x'.repeat(190)} sk-abcdef`; // 9 characters of key become the 10 of [redacted]: 200 -> 201
+    expect(title.length).toBe(200);
+    const r = await propose(t.ctx, finding(t.run_id, { payload: { title } }));
+    expect(r.result).toBe('rejected');
+    expect(r.why).toMatch(/title/);
+    expect(cardsOf(t.tables)).toHaveLength(0);
+  });
+
   it('a token in the summary or the reason is stored masked', async () => {
     const t = await started();
     const r = await propose(
@@ -965,6 +1031,24 @@ describe('propose_secrets', () => {
 // ---------------------------------------------------------------- propose: the per-run cap
 
 describe('propose_cap_and_carry_over', () => {
+  it('every finding past the cap is recorded; the held-back text keeps 40 summaries and then counts the rest as "+N more"', async () => {
+    const t = await started();
+    for (let i = 1; i <= MAX_NEW_PER_RUN; i++) await propose(t.ctx, distinct(t.run_id, i));
+    for (let i = 11; i <= 60; i++) expect((await propose(t.ctx, distinct(t.run_id, i))).result, `finding ${i}`).toBe('held_back');
+    expect(cardsOf(t.tables)).toHaveLength(MAX_NEW_PER_RUN);
+    const text = String(runsOf(t.tables)[0].held_back);
+    const lines = text.split('\n');
+    expect(lines).toHaveLength(41);
+    expect(lines[0]).toBe('Distinct task 11');
+    expect(lines[39]).toBe('Distinct task 50');
+    expect(lines[40]).toBe('+10 more');
+    // the tally counts all 50, not only the 40 written out
+    expect((await intakeFinish(t.ctx, { run_id: t.run_id, status: 'ok' })).held_back).toBe(50);
+    // and the next run is handed the text as it is
+    t.setNow('2026-12-09T09:00:00.000Z');
+    expect((await intakeStart(t.ctx, { trigger: 'manual' })).held_back).toBe(text);
+  });
+
   it('propose_cap_and_carry_over: the 11th is held back, recorded on the run, and offered by the next start', async () => {
     const t = await started();
     for (let i = 1; i <= MAX_NEW_PER_RUN; i++) expect((await propose(t.ctx, distinct(t.run_id, i))).result).toBe('created');
