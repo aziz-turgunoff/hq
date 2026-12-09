@@ -4,7 +4,7 @@
 // (lib/connect.ts), shown outside the tabs.
 import { useSyncExternalStore } from 'react';
 
-export const TABS = ['today', 'board', 'money', 'people', 'settings'] as const;
+export const TABS = ['today', 'board', 'inbox', 'money', 'people', 'settings'] as const;
 export type Tab = (typeof TABS)[number];
 export type RouteName = Tab | 'gallery' | 'project' | 'connect';
 

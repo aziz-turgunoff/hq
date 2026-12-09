@@ -1,0 +1,178 @@
+/*
+ * The Inbox (auto-intake review). Same surfaces and tokens as the rest of HQ: cards on --surface,
+ * secondary text in --label-2, amber for the one main action. Phone first: one column, and the
+ * action row wraps instead of squeezing at 375 px.
+ */
+.inbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.inbox-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.inbox-card.is-busy {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.inbox-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.inbox-project {
+  min-width: 0;
+  font: var(--t-footnote);
+  color: var(--label-2);
+  overflow-wrap: anywhere;
+}
+.inbox-guess {
+  font-style: italic;
+}
+.inbox-summary {
+  margin: 0;
+  font: var(--t-headline);
+  overflow-wrap: anywhere;
+}
+.inbox-target,
+.inbox-reason {
+  margin: calc(var(--s-1) * -1) 0 0;
+  font: var(--t-subhead);
+  color: var(--label-2);
+  overflow-wrap: anywhere;
+}
+
+/* ---- evidence ---- */
+.inbox-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.inbox-ev-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.inbox-ev-source {
+  font-weight: 600;
+  color: var(--label);
+}
+.inbox-ev-link {
+  margin-left: auto;
+  padding: var(--s-1) 0;
+  color: var(--tint-text);
+  font-weight: 600;
+  text-decoration: none;
+}
+.inbox-ev-link:hover {
+  text-decoration: underline;
+}
+.inbox-ev-link:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+.inbox-ev-snippet {
+  margin: var(--s-1) 0 0;
+  padding: 2px 0 2px var(--s-3);
+  border-left: 2px solid var(--separator);
+  font: var(--t-subhead);
+  color: var(--label);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.inbox-ev-raw {
+  display: block;
+  margin-top: var(--s-1);
+  font: var(--t-caption);
+  color: var(--label-3);
+  overflow-wrap: anywhere;
+}
+
+/* ---- audience ---- */
+.inbox-aud {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.inbox-aud > svg {
+  flex: none;
+}
+.inbox-aud.is-people {
+  color: var(--label);
+}
+.inbox-aud.is-unknown {
+  color: var(--warning);
+}
+
+/* ---- actions ---- */
+.inbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.inbox-actions .btn {
+  padding: 0 var(--s-4);
+}
+.inbox-accept,
+.inbox-edit {
+  flex: 1 1 7rem;
+}
+.inbox-dismiss {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+.inbox-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+/* ---- screen ---- */
+.inbox-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  margin: 0 0 var(--s-3);
+  padding: var(--s-3);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
+  font: var(--t-subhead);
+}
+.inbox-banner > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.inbox-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.inbox-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: var(--s-5) 0 0;
+  font: var(--t-footnote);
+  color: var(--label-2);
+  text-align: center;
+}
+.inbox-foot p {
+  margin: 0;
+}

@@ -39,9 +39,21 @@ export interface TaskSheetProps {
   /** Rejects on failure; the sheet keeps the form and shows the error. */
   onSave: (draft: TaskFormValues, changes: TaskPatch) => Promise<void>;
   onDelete?: () => void;
+  /** A new task opened with these values (the Inbox's Edit: the card's payload). */
+  prefill?: Partial<TaskFormValues>;
+  /**
+   * The Inbox's Edit: only what Accept can apply is shown (no status, visibility, repeat, day or
+   * money flag), and turning on "waiting" clears the assignee (a waiting task is unassigned).
+   */
+  intake?: boolean;
+  /** Replaces the sheet title and the save button's text. */
+  heading?: string;
+  saveLabel?: string;
+  /** A line under the project and assignee fields, from the current draft (who will see the task). */
+  note?: (draft: TaskFormValues) => string | null;
 }
 
-function blank(d: TaskSheetProps['defaults'], meId: Uuid): TaskFormValues {
+function blank(d: TaskSheetProps['defaults'], meId: Uuid, prefill?: Partial<TaskFormValues>): TaskFormValues {
   return {
     title: '',
     notes: '',
@@ -56,6 +68,7 @@ function blank(d: TaskSheetProps['defaults'], meId: Uuid): TaskFormValues {
     status: d.status,
     money_flag: false,
     waiting_flag: false,
+    ...prefill,
   };
 }
 
@@ -73,8 +86,8 @@ export function ToggleRow({ label, checked, onChange, disabled }: { label: strin
 }
 
 export function TaskSheet(props: TaskSheetProps) {
-  const { open, task, defaults, access, members, ownerId, meId, isOwner, people, names, projects, projectName, onClose, onSave, onDelete } = props;
-  const [draft, setDraft] = useState<TaskFormValues>(() => (task ? formOf(task) : blank(defaults, meId)));
+  const { open, task, defaults, access, members, ownerId, meId, isOwner, people, names, projects, projectName, onClose, onSave, onDelete, prefill, intake, heading, saveLabel, note } = props;
+  const [draft, setDraft] = useState<TaskFormValues>(() => (task ? formOf(task) : blank(defaults, meId, prefill)));
   const [initial, setInitial] = useState<TaskFormValues>(draft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,7 +100,7 @@ export function TaskSheet(props: TaskSheetProps) {
 
   useEffect(() => {
     if (!open) return;
-    const d = task ? formOf(task) : blank(defaults, meId);
+    const d = task ? formOf(task) : blank(defaults, meId, prefill);
     setDraft(d);
     setInitial(d);
     setSaving(false);
@@ -116,6 +129,8 @@ export function TaskSheet(props: TaskSheetProps) {
       const next = { ...d, [k]: v };
       // Personal tasks are the owner's own; moving into a project leaves the assignee as it was.
       if (k === 'project_id' && v === null) next.assignee_id = meId;
+      if (intake && k === 'waiting_flag' && v === true) next.assignee_id = null;
+      if (intake && k === 'assignee_id' && v) next.waiting_flag = false;
       return next;
     });
     if (k === 'title' && String(v).trim()) setTitleError(false);
@@ -125,7 +140,7 @@ export function TaskSheet(props: TaskSheetProps) {
   // Only someone who may plan this task sees "Do on" (it is, or would be, his own or his personal
   // one), and never while the draft moves or reassigns it: the database clears do_on on that save.
   const doOn = doOnField({ isNew, access, saved: initial, draft, viewer: { id: meId, is_owner: isOwner } });
-  const showDoOn = doOn === 'edit';
+  const showDoOn = doOn === 'edit' && !intake;
 
   async function submit(e?: FormEvent) {
     e?.preventDefault();
@@ -153,7 +168,7 @@ export function TaskSheet(props: TaskSheetProps) {
 
   const editable = access.fields.size > 0;
   const targetMembers = draft.project_id === task?.project_id ? members : (projects.find((p) => p.id === draft.project_id)?.members ?? []);
-  const showVis = can('visibility') && showVisibility(draft.project_id, draft.assignee_id, targetMembers, ownerId);
+  const showVis = !intake && can('visibility') && showVisibility(draft.project_id, draft.assignee_id, targetMembers, ownerId);
   const nameOf = (id: Uuid | null) => (id ? (names.get(id) ?? t('comments.someone')) : t('task.nobody'));
   const projectLabel = draft.project_id === null ? t('task.personal') : (projects.find((p) => p.id === draft.project_id)?.name ?? projectName ?? '');
 
@@ -175,12 +190,12 @@ export function TaskSheet(props: TaskSheetProps) {
 
   const footer = editable ? (
     <Button size="lg" block loading={saving} disabled={!repeatValid} onClick={() => void submit()}>
-      {isNew ? t('task.create') : t('task.save')}
+      {saveLabel ?? (isNew ? t('task.create') : t('task.save'))}
     </Button>
   ) : undefined;
 
   return (
-    <Sheet open={open} onClose={onClose} title={isNew ? t('task.new') : t('task.title')} closeLabel={t('common.close')} footer={footer}>
+    <Sheet open={open} onClose={onClose} title={heading ?? (isNew ? t('task.new') : t('task.title'))} closeLabel={t('common.close')} footer={footer}>
       <form className="task-form" onSubmit={submit} noValidate>
         {can('title') ? (
           <TextField
@@ -197,7 +212,7 @@ export function TaskSheet(props: TaskSheetProps) {
           <h3 className="task-readonly-title">{draft.title}</h3>
         )}
 
-        {can('status') ? (
+        {intake ? null : can('status') ? (
           <div className="field">
             <span className="field-label">{t('task.status')}</span>
             {statusControl}
@@ -259,8 +274,9 @@ export function TaskSheet(props: TaskSheetProps) {
                 <p className="field-hint">{t('task.visHint')}</p>
               </div>
             )}
+            {note && note(draft) && <p className="field-hint">{note(draft)}</p>}
             <TextField label={t('task.due')} type="date" value={draft.due_date} onChange={(e) => set('due_date', e.target.value)} />
-            <RepeatField key={formEpoch} value={draft.repeat_rule} onChange={(rule, valid) => { set('repeat_rule', rule); setRepeatValid(valid); }} />
+            {!intake && <RepeatField key={formEpoch} value={draft.repeat_rule} onChange={(rule, valid) => { set('repeat_rule', rule); setRepeatValid(valid); }} />}
             <div className="field">
               <span className="field-label">{t('task.area')}</span>
               <div className="task-areas" role="group" aria-label={t('task.area')}>
@@ -272,7 +288,7 @@ export function TaskSheet(props: TaskSheetProps) {
               </div>
             </div>
             <ListGroup header={t('task.flags')}>
-              <ToggleRow label={t('task.flagMoney')} checked={draft.money_flag} onChange={(v) => set('money_flag', v)} />
+              {!intake && <ToggleRow label={t('task.flagMoney')} checked={draft.money_flag} onChange={(v) => set('money_flag', v)} />}
               <ToggleRow label={t('task.flagWaiting')} checked={draft.waiting_flag} onChange={(v) => set('waiting_flag', v)} />
             </ListGroup>
           </>
@@ -291,7 +307,7 @@ export function TaskSheet(props: TaskSheetProps) {
         {showDoOn && (
           <TextField label={t('task.doOn')} hint={t('task.doOnHint')} type="date" value={draft.do_on} onChange={(e) => set('do_on', e.target.value)} />
         )}
-        {doOn === 'moved' && (
+        {doOn === 'moved' && !intake && (
           <div className="field">
             <span className="field-label">{t('task.doOn')}</span>
             <p className="field-hint">{t('task.doOnMoved')}</p>

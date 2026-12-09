@@ -29,22 +29,30 @@ export interface ProjectSheetProps {
    * only, after the details form.
    */
   children?: ReactNode;
+  /** A new project opened with these values (the Inbox's Edit: the card's payload). */
+  prefill?: Partial<ProjectDraft>;
+  /** The Inbox's Edit: no stage field (an accepted project lands in "To review"). */
+  intake?: boolean;
+  /** Replaces the sheet title and the save button's text. */
+  heading?: string;
+  saveLabel?: string;
 }
 
-function draftOf(p: BoardProject | null, stage: Stage): ProjectDraft {
+function draftOf(p: BoardProject | null, stage: Stage, prefill?: Partial<ProjectDraft>): ProjectDraft {
   return {
     name: p?.name ?? '',
     stage: p?.stage ?? stage,
     description: p?.description ?? '',
     next_step: p?.next_step ?? '',
+    ...(p ? {} : prefill),
   };
 }
 
 /** Project details: name, stage ("Move to…" without dragging), description and next step. */
-export function ProjectSheet({ open, project, defaultStage = 'idea', canEdit, onClose, onSave, onDelete, children }: ProjectSheetProps) {
-  const [draft, setDraft] = useState<ProjectDraft>(() => draftOf(project, defaultStage));
+export function ProjectSheet({ open, project, defaultStage = 'idea', canEdit, onClose, onSave, onDelete, children, prefill, intake, heading, saveLabel }: ProjectSheetProps) {
+  const [draft, setDraft] = useState<ProjectDraft>(() => draftOf(project, defaultStage, prefill));
   // The values the form opened with: a save sends only what differs from these.
-  const [initial, setInitial] = useState<ProjectDraft>(() => draftOf(project, defaultStage));
+  const [initial, setInitial] = useState<ProjectDraft>(() => draftOf(project, defaultStage, prefill));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nameError, setNameError] = useState(false);
@@ -52,7 +60,7 @@ export function ProjectSheet({ open, project, defaultStage = 'idea', canEdit, on
   // A fresh form every time the sheet opens (or opens on another project).
   useEffect(() => {
     if (!open) return;
-    const d = draftOf(project, defaultStage);
+    const d = draftOf(project, defaultStage, prefill);
     setDraft(d);
     setInitial(d);
     setSaving(false);
@@ -85,7 +93,7 @@ export function ProjectSheet({ open, project, defaultStage = 'idea', canEdit, on
     }
   }
 
-  const title = isNew ? t('project.new') : t('project.title');
+  const title = heading ?? (isNew ? t('project.new') : t('project.title'));
 
   if (!canEdit && project) {
     return (
@@ -110,7 +118,7 @@ export function ProjectSheet({ open, project, defaultStage = 'idea', canEdit, on
       closeLabel={t('common.close')}
       footer={
         <Button size="lg" block loading={saving} onClick={() => void submit()}>
-          {isNew ? t('project.create') : t('project.save')}
+          {saveLabel ?? (isNew ? t('project.create') : t('project.save'))}
         </Button>
       }
     >
@@ -125,18 +133,20 @@ export function ProjectSheet({ open, project, defaultStage = 'idea', canEdit, on
           maxLength={120}
           {...(isNew ? { 'data-autofocus': true } : {})}
         />
-        <Select
-          label={t('project.stage')}
-          hint={isNew ? undefined : t('project.stageHint')}
-          value={draft.stage}
-          onChange={(e) => set('stage', e.target.value as Stage)}
-        >
-          {STAGES.map((s) => (
-            <option key={s} value={s}>
-              {stageLabel(s)}
-            </option>
-          ))}
-        </Select>
+        {!intake && (
+          <Select
+            label={t('project.stage')}
+            hint={isNew ? undefined : t('project.stageHint')}
+            value={draft.stage}
+            onChange={(e) => set('stage', e.target.value as Stage)}
+          >
+            {STAGES.map((s) => (
+              <option key={s} value={s}>
+                {stageLabel(s)}
+              </option>
+            ))}
+          </Select>
+        )}
         <TextField
           label={t('project.nextStep')}
           placeholder={t('project.nextStepPlaceholder')}

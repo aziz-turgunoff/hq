@@ -10,6 +10,7 @@ import { DayColumn, PlanSection } from '../components/plan/DayColumn';
 import { DayStrip } from '../components/plan/DayStrip';
 import { MoveSheet } from '../components/plan/MoveSheet';
 import { PlanCard, PlanCardFace, type CardKind } from '../components/plan/PlanCard';
+import { InboxChip } from '../components/inbox/InboxChip';
 import { GoalLine } from '../components/plan/GoalLine';
 import '../components/plan/plan.css';
 import { TaskSheet } from '../components/TaskSheet';
@@ -260,6 +261,7 @@ export default function Today() {
   const closeMove = () => setMove((m) => ({ ...m, open: false }));
   return (
     <PageShell title={t('nav.today')} eyebrow={todayLabel()} wide>
+      {b.isOwner && <InboxChip />}
       {b.isOwner && b.goal && <GoalLine month={b.goal.month} goal={b.goal.row} mutate={b.mutate} onSaved={(row) => b.setGoal((g) => (g ? { ...g, row } : g))} />}
       {body}
       {today && (

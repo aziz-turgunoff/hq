@@ -31,7 +31,8 @@ export type IconName =
   | 'clock'
   | 'arrowUp'
   | 'arrowDown'
-  | 'appearance';
+  | 'appearance'
+  | 'inbox';
 
 const paths: Record<IconName, JSX.Element> = {
   today: (
@@ -158,6 +159,12 @@ const paths: Record<IconName, JSX.Element> = {
   ),
   arrowUp: <path d="M7 17L17 7M8.75 7H17v8.25" />,
   arrowDown: <path d="M17 7L7 17M15.25 17H7V8.75" />,
+  inbox: (
+    <>
+      <path d="M3.25 13.5l2.4-7.2a1.75 1.75 0 0 1 1.66-1.2h9.38a1.75 1.75 0 0 1 1.66 1.2l2.4 7.2v4.25a2 2 0 0 1-2 2H5.25a2 2 0 0 1-2-2z" />
+      <path d="M3.25 13.5h5.1a3.65 3.65 0 0 0 7.3 0h5.1" />
+    </>
+  ),
   appearance: (
     <>
       <circle cx="12" cy="12" r="8.75" />

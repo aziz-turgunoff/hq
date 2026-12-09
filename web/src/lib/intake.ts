@@ -12,6 +12,7 @@
 // Reads and Dismiss pass the Postgres code through like the rest of data.ts; 'not_found' when 0 rows.
 //
 //   listOpenProposals()                         open cards, newest first_seen first
+//   countOpenProposals()                        how many are open (head count; the Today chip)
 //   acceptProposal(id, overrides?, confirm?)    one rpc hq_intake_accept; resolves to what it made or changed
 //   dismissProposal(id, reason?)                open -> dismissed; 0 rows -> 'not_found'
 //   lastRun()                                   latest ok or failed run, or null
@@ -50,6 +51,13 @@ export async function listOpenProposals(): Promise<IntakeProposal[]> {
     .order('first_seen', { ascending: false });
   if (error) fail(error, 'list inbox');
   return (data ?? []) as IntakeProposal[];
+}
+
+/** How many cards are open (the "Inbox · N" chip on Today): a head count, no rows. */
+export async function countOpenProposals(): Promise<number> {
+  const { count, error } = await supabase.from('intake_proposals').select('id', { count: 'exact', head: true }).eq('status', 'open');
+  if (error) fail(error, 'count open');
+  return count ?? 0;
 }
 
 /**

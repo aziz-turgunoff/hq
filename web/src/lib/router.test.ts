@@ -37,6 +37,10 @@ describe('router', () => {
   it('project_without_id_falls_back_to_board', () => {
     expect(parseHash('#/project')).toEqual({ name: 'board', params: [] });
   });
+  it('inbox_is_a_tab_route', () => {
+    expect(parseHash('#/inbox')).toEqual({ name: 'inbox', params: [] });
+    expect(tabOf({ name: 'inbox', params: [] })).toBe('inbox');
+  });
   it('project_pages_belong_to_the_board_tab', () => {
     expect(tabOf({ name: 'project', params: ['x'] })).toBe('board');
     expect(tabOf({ name: 'money', params: [] })).toBe('money');

@@ -14,6 +14,7 @@ import Board from './screens/Board';
 import Project from './screens/Project';
 import Money from './screens/Money';
 import People from './screens/People';
+import Inbox from './screens/Inbox';
 import Settings from './screens/Settings';
 import Consent, { ConsentNotAvailable } from './screens/Consent';
 import { ConfigError, Launch, NotInvited, ProfileError } from './screens/States';
@@ -48,9 +49,11 @@ interface TabDef {
   id: Tab;
   label: TKey;
   icon: IconName;
+  /** In the laptop sidebar only; on a phone it is reached from the chip on Today. */
+  sidebarOnly?: boolean;
 }
 
-const SCREENS: Record<Tab, ComponentType> = { today: Today, board: Board, money: Money, people: People, settings: Settings };
+const SCREENS: Record<Tab, ComponentType> = { today: Today, board: Board, inbox: Inbox, money: Money, people: People, settings: Settings };
 
 function Shell() {
   const { me, isOwner, isCofounder, meStatus, refreshMe } = useAuth();
@@ -97,6 +100,8 @@ function Shell() {
   const tabs: TabDef[] = [
     { id: 'today', label: 'nav.today', icon: 'today' },
     { id: 'board', label: 'nav.board', icon: 'board' },
+    // The Inbox (auto-intake review) is the owner's alone; phones reach it from the Today chip.
+    ...(isOwner ? [{ id: 'inbox' as const, label: 'nav.inbox' as const, icon: 'inbox' as const, sidebarOnly: true }] : []),
     ...(isOwner || isCofounder ? [{ id: 'money' as const, label: 'nav.money' as const, icon: 'money' as const }] : []),
     ...(isOwner ? [{ id: 'people' as const, label: 'nav.people' as const, icon: 'people' as const }] : []),
     { id: 'settings', label: 'nav.settings', icon: 'settings' },
@@ -178,12 +183,12 @@ function Shell() {
         </main>
 
         <nav className="tabbar" aria-label={t('app.name')}>
-          {tabs.map((x) => (
+          {tabs.filter((x) => !x.sidebarOnly).map((x) => (
             <button
               key={x.id}
               type="button"
               className="tab"
-              aria-current={active === x.id ? 'page' : undefined}
+              aria-current={active === x.id || (x.id === 'today' && active === 'inbox') ? 'page' : undefined}
               onClick={() => go(x.id)}
             >
               <Icon name={x.icon} size={25} weight={active === x.id ? 2 : 1.7} />
