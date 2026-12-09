@@ -19,6 +19,8 @@ It never sends a Telegram or any other message. `hq_overdue` only returns data.
 | `hq_add_comment` | Comment on a task (`task_id`, `body`), authored by the owner |
 | `hq_list_people` | People and their ids |
 | `hq_brain_search` | Second Brain search (`query`, `limit`) |
+| `hq_intake_start`, `hq_propose`, `hq_intake_finish` | Local-only, owner-only Inbox check: open a run, file one finding as a card (nothing changes in tasks or projects until Azizbek accepts it in the app), close the run and get the one-line report. Not in the hosted connector. See "Intake" below |
+| `hq_github_prs` | Local-only, owner-only. Read-only GitHub PRs of a repo listed in `intake/repos.json` (one PR with `number`, else those updated since `since`, default 7 days). Evidence for `mark_done` cards. Not in the hosted connector |
 | `hq_delete_project`, `hq_delete_task`, `hq_delete_money` | PERMANENT delete, explicit id required. The activity log keeps the deleted project/task/money row (a project delete also logs its cascaded tasks and money; members and comments are not logged). Ask Azizbek first |
 
 Writes use the service role, which bypasses RLS. Every request sends `x-hq-actor: <HQ_ACTOR>`, so the
@@ -31,6 +33,21 @@ saved with no rate and the web app's Money screen fills it in later.
 The same tool code also serves the hosted connector (Edge Function `mcp`, see "Hosted connector"
 below) with `viewer: { kind: 'person' }`; this local connector always runs with
 `viewer: { kind: 'service-owner' }` and behaves as described here.
+
+## Intake
+
+`hq_intake_start`, `hq_propose`, `hq_intake_finish` and `hq_github_prs` exist only on this local connector.
+They are not in the hosted connector (`HOSTED_TOOL_NAMES`), and each refuses any viewer but the service
+owner. They are driven by the daily Inbox check in `intake/` (see `intake/README.md`); the code is
+`mcp/src/intake.ts`, `localTools.ts` and `verify.ts`.
+
+- Window: from the last `ok` run's `window_to` minus 2 hours (overlap); the first run looks back 7 days.
+- Cap: at most 10 new cards per run. Extra findings come back `held_back` and are offered to the next run.
+- Verification is server-side: each piece of evidence is checked against its source (the snippet must appear
+  in the brain document, a PR's state must match its `claim`), Home Alliance material is excluded, and a
+  check that cannot be completed fails closed: the finding is rejected, not filed.
+- Cards expire after 14 days. A finding dismissed in the last 30 days comes back `suppressed`.
+- `intake/repos.json` is read once at startup: after editing it, restart the connector.
 
 ## Today board
 

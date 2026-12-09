@@ -10,6 +10,7 @@ Personal command centre: a PWA on GitHub Pages backed by Supabase (project `svql
 - `supabase/` - migrations and Edge Functions (`functions/_shared/` for shared helpers)
 - `docs/` - design and implementation plan
 - `tools/` - CLI helpers
+- `intake/` - the daily Inbox check (procedure, restricted MCP config, repo allowlist); see `intake/README.md`
 
 ## Tools
 
@@ -26,3 +27,5 @@ Personal command centre: a PWA on GitHub Pages backed by Supabase (project `svql
 ## Tests
 
 `npm install` then `npm test`.
+
+`npm run test:rls:local` runs every migration and `supabase/tests/rls.sql` on a throwaway local Postgres in Docker (container `hq-local-pg`, port 54329; Docker must be running). It never touches the live project. A pass ends with `TESTS_OK`.
