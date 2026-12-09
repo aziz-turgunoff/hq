@@ -1,0 +1,301 @@
+// Pure rules of the HQ360 auto-intake (the Inbox): shared by the local connector (Node) and the web
+// app (browser), so no imports beyond ./types and no Node-only APIs.
+// The payload whitelist per kind mirrors hq_intake_accept in supabase/migrations/007_intake.sql;
+// keep the two in sync. Bad values would otherwise surface as raw Postgres errors at Accept time.
+
+import { AREAS, type Timestamp, type Uuid } from './types';
+
+export const INTAKE_KINDS = ['new_task', 'mark_done', 'set_status', 'new_project'] as const;
+export type IntakeKind = (typeof INTAKE_KINDS)[number];
+
+export const INTAKE_STATUSES = ['open', 'accepted', 'dismissed', 'expired'] as const;
+export type IntakeStatus = (typeof INTAKE_STATUSES)[number];
+
+export const CONFIDENCES = ['high', 'medium'] as const;
+export type Confidence = (typeof CONFIDENCES)[number];
+
+export const EVIDENCE_SOURCES = ['telegram', 'session', 'mail', 'meeting', 'note', 'brain', 'github'] as const;
+export type EvidenceSource = (typeof EVIDENCE_SOURCES)[number];
+
+export const DISMISS_REASONS = ['not_a_task', 'already_done', 'not_mine', 'later', 'home_alliance'] as const;
+export type DismissReason = (typeof DISMISS_REASONS)[number];
+
+// From the spec, verbatim.
+export const MAX_NEW_PER_RUN = 10;
+export const MAX_SNIPPET = 240;
+export const OVERLAP_HOURS = 2;
+export const FIRST_LOOKBACK_DAYS = 7;
+export const EXPIRE_DAYS = 14;
+export const SUPPRESS_DAYS = 30;
+export const STALE_RUN_HOURS = 36;
+
+export interface Evidence {
+  source: EvidenceSource;
+  ref: string;
+  at: string;
+  snippet: string;
+  link?: string;
+  claim?: 'merged' | 'closed' | 'open';
+  verified?: 'verified' | 'unverified';
+}
+
+/** Row of public.intake_proposals. */
+export interface IntakeProposal {
+  id: Uuid;
+  run_id: Uuid | null;
+  kind: IntakeKind;
+  status: IntakeStatus;
+  fingerprint: string;
+  summary: string;
+  reason: string;
+  confidence: Confidence;
+  project_guess: boolean;
+  payload: Record<string, unknown>;
+  baseline: Timestamp | null;
+  evidence: Evidence[];
+  first_seen: Timestamp;
+  last_seen: Timestamp;
+  decided_at: Timestamp | null;
+  dismiss_reason: DismissReason | null;
+  applied_table: string | null;
+  applied_id: Uuid | null;
+}
+
+/** Row of public.intake_runs. */
+export interface IntakeRun {
+  id: Uuid;
+  trigger: 'schedule' | 'catchup' | 'manual';
+  started_at: Timestamp;
+  finished_at: Timestamp | null;
+  window_from: Timestamp;
+  window_to: Timestamp;
+  status: 'running' | 'ok' | 'failed';
+  counts: Record<string, number>;
+  held_back: string | null;
+  error: string | null;
+  actor: string;
+}
+
+// ---------------------------------------------------------------- normalising
+
+// Apostrophe-like marks: ' (ASCII), ‘ ’ (quotes), ʻ ʼ ʹ (modifier letters used in Uzbek o' g'),
+// ` and ´ (backtick, acute), ′ (prime). They are dropped, not turned into spaces, so that
+// o'zgarish, oʻzgarish and o’zgarish all become "ozgarish".
+const APOSTROPHES = /['‘’ʻʼʹ`´′]/g;
+// Zero-width characters and the soft hyphen.
+const INVISIBLE = /[​-‍⁠﻿­]/g;
+
+/**
+ * The one normaliser behind both titles (fingerprints) and snippet matching: Unicode-normalised
+ * (NFKC turns NBSP and similar into plain spaces), lower-cased (Cyrillic included, ё folded to е),
+ * apostrophe variants unified, punctuation removed, whitespace collapsed.
+ */
+export function normaliseTitle(s: string): string {
+  return String(s)
+    .replace(APOSTROPHES, '')
+    .normalize('NFKC')
+    .replace(INVISIBLE, '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+export function fingerprintOf(
+  kind: IntakeKind,
+  p: { task_id?: string; status?: string; project_id?: string | null; title?: string; name?: string },
+): string {
+  switch (kind) {
+    case 'mark_done':
+      return `mark_done|task:${p.task_id ?? ''}`;
+    case 'set_status':
+      return `set_status|task:${p.task_id ?? ''}|${p.status ?? ''}`;
+    case 'new_task':
+      return `new_task|project:${p.project_id ?? 'personal'}|${normaliseTitle(p.title ?? '')}`;
+    case 'new_project':
+      return `new_project|${normaliseTitle(p.name ?? '')}`;
+  }
+}
+
+// ---------------------------------------------------------------- payload
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v);
+
+/** A real calendar date, YYYY-MM-DD (rejects 2026-02-30 and anything with a time part). */
+function isDate(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (y < 1) return false;
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, mo - 1, d);
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+const MAX_TITLE = 200;
+const MAX_TEXT = 1000;
+const TARGET_STATUSES = ['todo', 'doing', 'blocked'] as const;
+
+type FieldCheck = (v: unknown) => string | null; // null = fine, else what is wrong
+
+const text =
+  (max: number, required: boolean, nullable: boolean): FieldCheck =>
+  (v) => {
+    if (v === null) return nullable ? null : 'must not be null';
+    if (typeof v !== 'string') return 'must be a string';
+    if (required && v.trim().length < 1) return 'must not be empty';
+    if (v.length > max) return `must be at most ${max} characters`;
+    return null;
+  };
+const uuid =
+  (nullable: boolean): FieldCheck =>
+  (v) => (v === null ? (nullable ? null : 'must not be null') : isUuid(v) ? null : 'must be a uuid');
+
+const FIELDS: Record<IntakeKind, { keys: Record<string, FieldCheck>; required: string[] }> = {
+  new_task: {
+    keys: {
+      title: text(MAX_TITLE, true, false),
+      notes: text(MAX_TEXT, false, true),
+      project_id: uuid(true),
+      area: (v) => ((AREAS as readonly unknown[]).includes(v) ? null : `must be one of ${AREAS.join(', ')}`),
+      due_date: (v) => (v === null || isDate(v) ? null : 'must be a real date YYYY-MM-DD or null'),
+      assignee_id: uuid(true),
+      waiting_flag: (v) => (typeof v === 'boolean' ? null : 'must be true or false'),
+    },
+    required: ['title'],
+  },
+  mark_done: { keys: { task_id: uuid(false) }, required: ['task_id'] },
+  set_status: {
+    keys: {
+      task_id: uuid(false),
+      status: (v) => ((TARGET_STATUSES as readonly unknown[]).includes(v) ? null : `must be one of ${TARGET_STATUSES.join(', ')}`),
+    },
+    required: ['task_id', 'status'],
+  },
+  new_project: {
+    keys: {
+      name: text(MAX_TITLE, true, false),
+      description: text(MAX_TEXT, false, true),
+      next_step: text(MAX_TEXT, false, true),
+    },
+    required: ['name'],
+  },
+};
+
+/**
+ * Whitelist and type-check a card payload before it is stored or shown. Extra keys are rejected, not
+ * dropped. Keys and values are returned exactly as given: the Accept function reads the presence of
+ * an assignee_id key (even null) as "assignee decided", so nothing is added or normalised here.
+ */
+export function validatePayload(
+  kind: IntakeKind,
+  payload: unknown,
+): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
+  const spec = FIELDS[kind];
+  if (!spec) return { ok: false, error: `unknown kind "${String(kind)}"` };
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, error: 'payload must be an object' };
+  }
+  const obj = payload as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!Object.prototype.hasOwnProperty.call(spec.keys, key)) return { ok: false, error: `key "${key}" is not allowed for ${kind}` };
+  }
+  for (const key of spec.required) {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) return { ok: false, error: `${kind}: "${key}" is required` };
+  }
+  for (const key of Object.keys(obj)) {
+    const problem = spec.keys[key](obj[key]);
+    if (problem) return { ok: false, error: `${kind}: "${key}" ${problem}` };
+  }
+  if (kind === 'new_task' && obj.waiting_flag === true && obj.assignee_id != null) {
+    return { ok: false, error: 'new_task: a waiting task must be unassigned (waiting_flag with assignee_id)' };
+  }
+  return { ok: true, payload: { ...obj } };
+}
+
+// ---------------------------------------------------------------- snippets
+
+const REDACTED = '[redacted]';
+const BOUNDARY = String.raw`(?<![\p{L}\p{N}_])`;
+const TOKEN_CHARS = 'A-Za-z0-9+/_-';
+
+// Order matters: specific shapes first, the catch-all long tokens last.
+const SECRET_PATTERNS: RegExp[] = [
+  new RegExp(String.raw`${BOUNDARY}sb_secret_[A-Za-z0-9_-]+`, 'gu'),
+  new RegExp(String.raw`${BOUNDARY}github_pat_[A-Za-z0-9_]{4,}`, 'gu'),
+  new RegExp(String.raw`${BOUNDARY}gh[pousr]_[A-Za-z0-9]{4,}`, 'gu'),
+  new RegExp(String.raw`${BOUNDARY}sk-[A-Za-z0-9_-]{6,}`, 'gu'),
+  new RegExp(String.raw`${BOUNDARY}eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+){0,2}`, 'gu'),
+  new RegExp(String.raw`${BOUNDARY}Bearer\s+[A-Za-z0-9._~+/=-]{8,}`, 'giu'),
+  // a password word followed by its value: "password: x", "parol x", "пароль: x", "password is x"
+  new RegExp(
+    String.raw`${BOUNDARY}(?:password|passwd|pwd|parol|пароль|парол)\p{L}*[\s:=\-–—]+(?:(?:is|это)\s+)?\S+`,
+    'giu',
+  ),
+  // a 4-8 digit number after code / код / kod
+  new RegExp(String.raw`${BOUNDARY}(?:code|код|kod)\p{L}*[\s:=#\-]*\d{4,8}(?!\d)`, 'giu'),
+  // long hex (hashes, keys)
+  new RegExp(String.raw`(?<![A-Za-z0-9])[0-9a-fA-F]{32,}(?![A-Za-z0-9])`, 'gu'),
+  // long base64-like tokens: 32+ characters mixing letters and digits
+  new RegExp(
+    String.raw`(?<![${TOKEN_CHARS}])(?=[${TOKEN_CHARS}]*\d)(?=[${TOKEN_CHARS}]*[A-Za-z])[${TOKEN_CHARS}]{32,}={0,2}(?![${TOKEN_CHARS}])`,
+    'gu',
+  ),
+];
+
+/** Collapse whitespace, mask secrets with [redacted], cut to MAX_SNIPPET characters (ending in …). */
+export function redactSnippet(s: string): string {
+  let out = String(s).replace(/\s+/g, ' ').trim();
+  for (const re of SECRET_PATTERNS) out = out.replace(re, REDACTED);
+  if (out.length > MAX_SNIPPET) {
+    let cut = out.slice(0, MAX_SNIPPET - 1);
+    const last = cut.charCodeAt(cut.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1); // do not leave half a surrogate pair
+    out = `${cut}…`;
+  }
+  return out;
+}
+
+/**
+ * Is the snippet a quote of the source, ignoring case, whitespace, punctuation and apostrophe
+ * variants, and a leading or trailing ellipsis? An empty snippet never matches. Call it on the
+ * snippet as the model quoted it, before redactSnippet (which rewrites secrets).
+ */
+export function snippetInSource(snippet: string, source: string): boolean {
+  const trimmed = String(snippet).trim().replace(/^(?:…|\.{3})+/, '').replace(/(?:…|\.{3})+$/, '');
+  const needle = normaliseTitle(trimmed);
+  if (needle === '') return false;
+  return normaliseTitle(source).includes(needle);
+}
+
+// ---------------------------------------------------------------- scope and report
+
+/** Home Alliance material is never read into HQ. */
+export function isOutOfScope(meta: { client_ids?: string[]; source_uri?: string }): boolean {
+  if (meta.client_ids?.includes('cli_home_alliance')) return true;
+  return (meta.source_uri ?? '').toLowerCase().includes('ha-ppl-ecosystem');
+}
+
+const LINE_PARTS: [IntakeKind, string, string][] = [
+  ['new_task', 'task', 'tasks'],
+  ['mark_done', 'looks done', 'looks done'],
+  ['set_status', 'status change', 'status changes'],
+  ['new_project', 'project', 'projects'],
+];
+
+/** The run's only output: a counted sentence, or exactly NO_REPORT when nothing new was filed. */
+export function intakeLine(created: Record<IntakeKind, number>): string {
+  const parts: string[] = [];
+  let total = 0;
+  for (const [kind, one, many] of LINE_PARTS) {
+    const n = created[kind] ?? 0;
+    if (n <= 0) continue;
+    total += n;
+    parts.push(`${n} ${n === 1 ? one : many}`);
+  }
+  return total === 0 ? 'NO_REPORT' : `HQ Inbox: ${total} new — ${parts.join(', ')}`;
+}
