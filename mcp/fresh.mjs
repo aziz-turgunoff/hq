@@ -33,17 +33,29 @@ export function needsBuild(root, distPath) {
 // `npm run build` is left out on purpose: the launcher runs before the MCP handshake, and a tsc run
 // (about 20 s warm, more when cold) can outlast the client's 30 s connect timeout. The bundle goes to a
 // temp file and is renamed into place, so two launchers starting at once never serve a half-written file.
-export async function rebuild(root, distPath) {
+// A bundle that has not finished after timeoutMs (a hung esbuild) is abandoned: rebuild rejects, the caller
+// starts the existing build, and a late finish only renames a complete file into place.
+export const REBUILD_TIMEOUT_MS = 10_000;
+
+async function bundleWithEsbuild(entry, outfile) {
   const { build } = await import('esbuild');
+  await build({ entryPoints: [entry], bundle: true, packages: 'external', platform: 'node', format: 'esm', target: 'node20', outfile, logLevel: 'silent' });
+}
+
+export async function rebuild(root, distPath, { timeoutMs = REBUILD_TIMEOUT_MS, bundle = bundleWithEsbuild } = {}) {
   const tmp = `${distPath}.${process.pid}.tmp`;
+  let timer;
   try {
-    await build({
-      entryPoints: [join(root, 'mcp', 'src', 'index.ts')],
-      bundle: true, packages: 'external', platform: 'node', format: 'esm', target: 'node20',
-      outfile: tmp, logLevel: 'silent',
-    });
+    await Promise.race([
+      bundle(join(root, 'mcp', 'src', 'index.ts'), tmp),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`rebuild timed out after ${timeoutMs} ms`)), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
     renameSync(tmp, distPath);
   } finally {
+    clearTimeout(timer);
     rmSync(tmp, { force: true });
   }
 }

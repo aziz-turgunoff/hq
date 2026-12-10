@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, utimesSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { needsBuild, newestSourceMtime, rebuild } from '../fresh.mjs';
+import { REBUILD_TIMEOUT_MS, needsBuild, newestSourceMtime, rebuild } from '../fresh.mjs';
 import { STALE_MESSAGE, staleGuard } from './fresh';
 
 function tree() {
@@ -53,25 +53,43 @@ describe('staleGuard', () => {
 });
 
 describe('rebuild', () => {
-  it('bundles the real connector source in well under the 30 s connect timeout, leaves no temp file, and does not type-check', async () => {
+  const dirWithOldBuild = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-rebuild-'));
+    writeFileSync(join(dir, 'index.js'), 'OLD');
+    return dir;
+  };
+
+  it('bundles the real connector source, leaves no temp file, and does not type-check', async () => {
     const root = join(__dirname, '..', '..');
     const dir = mkdtempSync(join(tmpdir(), 'hq-rebuild-'));
     const out = join(dir, 'index.js');
-    const t0 = Date.now();
-    await rebuild(root, out);
-    expect(Date.now() - t0).toBeLessThan(10_000);
-    expect(existsSync(out)).toBe(true);
+    await rebuild(root, out, { timeoutMs: 60_000 }); // speed is the launcher's timeout, tested below
     expect(readFileSync(out, 'utf8')).toContain('hq-mcp: missing environment variable');
     expect(readdirSync(dir)).toEqual(['index.js']);
-  }, 20_000);
+  }, 90_000);
+
   it('a failed bundle leaves the existing build untouched and no temp file behind', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'hq-rebuild-bad-'));
-    mkdirSync(join(root, 'mcp', 'src'), { recursive: true });
-    writeFileSync(join(root, 'mcp', 'src', 'index.ts'), 'import { x } from "./missing";\nconsole.log(x);\n');
-    const dist = join(root, 'index.js');
-    writeFileSync(dist, 'OLD');
-    await expect(rebuild(root, dist)).rejects.toThrow();
-    expect(readFileSync(dist, 'utf8')).toBe('OLD');
-    expect(readdirSync(root).sort()).toEqual(['index.js', 'mcp']);
-  }, 20_000);
+    const dir = dirWithOldBuild();
+    const bundle = async (_entry: string, outfile: string) => {
+      writeFileSync(outfile, 'PARTIAL');
+      throw new Error('bundle failed');
+    };
+    await expect(rebuild(dir, join(dir, 'index.js'), { bundle })).rejects.toThrow('bundle failed');
+    expect(readFileSync(join(dir, 'index.js'), 'utf8')).toBe('OLD');
+    expect(readdirSync(dir)).toEqual(['index.js']);
+  });
+
+  it('a bundle that never finishes is abandoned at the timeout and the existing build stays', async () => {
+    const dir = dirWithOldBuild();
+    const hung = () => new Promise<void>(() => {});
+    const t0 = Date.now();
+    await expect(rebuild(dir, join(dir, 'index.js'), { timeoutMs: 50, bundle: hung })).rejects.toThrow(/timed out after 50 ms/);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(readFileSync(join(dir, 'index.js'), 'utf8')).toBe('OLD');
+    expect(readdirSync(dir)).toEqual(['index.js']);
+  });
+
+  it('the launcher timeout is 10 s, well under the 30 s connect timeout', () => {
+    expect(REBUILD_TIMEOUT_MS).toBe(10_000);
+  });
 });
