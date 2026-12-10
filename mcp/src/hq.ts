@@ -66,6 +66,8 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
   const actor = env.HQ_ACTOR?.trim();
   const missing = [!url && 'HQ_SUPABASE_URL', !serviceKey && 'HQ_SUPABASE_SERVICE_KEY', !actor && 'HQ_ACTOR'].filter(Boolean);
   if (missing.length) throw new Error(`hq-mcp: missing environment variable(s): ${missing.join(', ')}`);
+  // A host that does not expand ${VAR} in its MCP config hands the text over as is; the connector would start and then answer every call with 'Invalid API key'.
+  if (serviceKey && /^\$\{.*\}$/.test(serviceKey)) throw new Error('hq-mcp: HQ_SUPABASE_SERVICE_KEY is an unexpanded placeholder; set the variable in the environment of the process that starts the connector');
   if (!ACTORS.includes(actor as Actor)) throw new Error(`hq-mcp: HQ_ACTOR must be one of ${ACTORS.join(' | ')}`);
   return { url: url!.replace(/\/+$/, ''), serviceKey: serviceKey!, actor: actor as Actor };
 }

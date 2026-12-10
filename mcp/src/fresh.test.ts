@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { needsBuild, newestSourceMtime } from '../fresh.mjs';
+import { needsBuild, newestSourceMtime, rebuild } from '../fresh.mjs';
 import { STALE_MESSAGE, staleGuard } from './fresh';
 
 function tree() {
@@ -50,4 +50,28 @@ describe('staleGuard', () => {
     const stale = staleGuard('/missing', () => { throw new Error('ENOENT'); });
     expect(stale()).toBe(false);
   });
+});
+
+describe('rebuild', () => {
+  it('bundles the real connector source in well under the 30 s connect timeout, leaves no temp file, and does not type-check', async () => {
+    const root = join(__dirname, '..', '..');
+    const dir = mkdtempSync(join(tmpdir(), 'hq-rebuild-'));
+    const out = join(dir, 'index.js');
+    const t0 = Date.now();
+    await rebuild(root, out);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    expect(existsSync(out)).toBe(true);
+    expect(readFileSync(out, 'utf8')).toContain('hq-mcp: missing environment variable');
+    expect(readdirSync(dir)).toEqual(['index.js']);
+  }, 20_000);
+  it('a failed bundle leaves the existing build untouched and no temp file behind', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'hq-rebuild-bad-'));
+    mkdirSync(join(root, 'mcp', 'src'), { recursive: true });
+    writeFileSync(join(root, 'mcp', 'src', 'index.ts'), 'import { x } from "./missing";\nconsole.log(x);\n');
+    const dist = join(root, 'index.js');
+    writeFileSync(dist, 'OLD');
+    await expect(rebuild(root, dist)).rejects.toThrow();
+    expect(readFileSync(dist, 'utf8')).toBe('OLD');
+    expect(readdirSync(root).sort()).toEqual(['index.js', 'mcp']);
+  }, 20_000);
 });

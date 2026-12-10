@@ -1,5 +1,5 @@
 // Is the built connector older than the code it is built from? Used by run.mjs at launch.
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 // The folders esbuild bundles into dist/index.js (see tsconfig.json "include").
@@ -27,4 +27,23 @@ export function distMtime(distPath) {
 export function needsBuild(root, distPath) {
   const dist = distMtime(distPath);
   return dist === 0 || newestSourceMtime(root) > dist;
+}
+
+// Bundles mcp/src/index.ts into distPath with esbuild only (about half a second). The type-check of
+// `npm run build` is left out on purpose: the launcher runs before the MCP handshake, and a tsc run
+// (about 20 s warm, more when cold) can outlast the client's 30 s connect timeout. The bundle goes to a
+// temp file and is renamed into place, so two launchers starting at once never serve a half-written file.
+export async function rebuild(root, distPath) {
+  const { build } = await import('esbuild');
+  const tmp = `${distPath}.${process.pid}.tmp`;
+  try {
+    await build({
+      entryPoints: [join(root, 'mcp', 'src', 'index.ts')],
+      bundle: true, packages: 'external', platform: 'node', format: 'esm', target: 'node20',
+      outfile: tmp, logLevel: 'silent',
+    });
+    renameSync(tmp, distPath);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }

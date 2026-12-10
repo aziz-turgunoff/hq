@@ -658,6 +658,8 @@ describe('config and secrets', () => {
     expect(() => configFromEnv({ HQ_SUPABASE_URL: 'u', HQ_SUPABASE_SERVICE_KEY: 'sb_secret_SHOULD_NOT_LEAK', HQ_ACTOR: 'bob' })).toThrow(
       expect.objectContaining({ message: expect.not.stringContaining('SHOULD_NOT_LEAK') }),
     );
+    // a host that did not expand ${VAR} hands the text over as is: refuse it at start-up, with the variable named and no value
+    expect(() => configFromEnv({ HQ_SUPABASE_URL: 'u', HQ_SUPABASE_SERVICE_KEY: '${HQ_SUPABASE_SERVICE_KEY}', HQ_ACTOR: 'aziz-si' })).toThrow(/HQ_SUPABASE_SERVICE_KEY is an unexpanded placeholder/);
     expect(configFromEnv({ HQ_SUPABASE_URL: 'https://x.co/', HQ_SUPABASE_SERVICE_KEY: 'k', HQ_ACTOR: 'claude' }).url).toBe('https://x.co');
   });
 
