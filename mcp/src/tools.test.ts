@@ -925,6 +925,33 @@ describe('person viewer (hosted connector)', () => {
     expect(tables.money_entries.at(-1)).not.toHaveProperty('created_by'); // the database sets authorship
   });
 
+  it('attribution: a non-owner caller never acts as the owner (create, done, personal, comment)', async () => {
+    const { ctx, calls, tables } = as(friendViewer);
+    const created = (await upsertTask(ctx, { title: 'friend made this', project_id: PROJ_PAYING, assignee_id: FRIEND })) as Row;
+    await moveTask(ctx, { id: T_FRIEND_DUE, status: 'done' });
+    await moveTask(ctx, { id: T_FRIEND_LATER, status: 'doing' });
+    const personal = (await upsertTask(ctx, { title: 'friend personal' })) as Row;
+    await addComment(ctx, { task_id: T_FRIEND_DUE, body: 'done from my AI' });
+
+    // the owner is never looked up: that is the only way an owner id could reach a write
+    expect(calls.some((c) => c.table === 'people' && c.eq.is_owner === true)).toBe(false);
+    // and no write payload names the owner as author, creator or (unasked) assignee
+    const writes = calls.filter((c) => c.op !== 'select');
+    expect(writes.length).toBeGreaterThan(0);
+    for (const w of writes) {
+      const v = (w.values ?? {}) as Row;
+      expect(v.author_id ?? FRIEND).toBe(FRIEND);
+      expect(v.created_by).toBeUndefined(); // the database sets it from the caller
+      expect(v.assignee_id ?? FRIEND).toBe(FRIEND);
+    }
+    expect(created.assignee_id).toBe(FRIEND);
+    expect(personal.assignee_id).toBe(FRIEND); // a personal task of a friend stays with the friend, not the owner
+    expect(tables.task_comments.map((c) => c.author_id)).toEqual([FRIEND]);
+    // the status writes carry no actor field at all: the activity log takes it from the caller's JWT
+    const done = writes.find((w) => w.op === 'update' && (w.values as Row).status === 'done')!;
+    expect(Object.keys(done.values as Row).sort()).toEqual(['position', 'status']);
+  });
+
   it('add comment: the caller is the author', async () => {
     const f = as(friendViewer);
     const c = (await addComment(f.ctx, { task_id: T_FRIEND_DUE, body: '  blocked on the brief  ' })) as Row;
