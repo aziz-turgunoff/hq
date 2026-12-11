@@ -443,7 +443,7 @@ export const en = {
   'inbox.reason.already_done': 'Already done',
   'inbox.reason.not_mine': 'Not mine',
   'inbox.reason.later': 'Later',
-  'inbox.reason.home_alliance': 'Home Alliance',
+  'inbox.reason.home_alliance': 'Employer work',
   'inbox.audience.onlyYou': 'Only you',
   'inbox.audience.visibleTo': 'Visible to: {names}',
   'inbox.audience.willSee': '{names} will see this change',

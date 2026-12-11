@@ -445,7 +445,7 @@ export const ru: Record<keyof typeof en, string> = {
   'inbox.reason.already_done': 'Уже сделано',
   'inbox.reason.not_mine': 'Не моё',
   'inbox.reason.later': 'Позже',
-  'inbox.reason.home_alliance': 'Home Alliance',
+  'inbox.reason.home_alliance': 'Работа на работодателя',
   'inbox.audience.onlyYou': 'Только вы',
   'inbox.audience.visibleTo': 'Увидят: {names}',
   'inbox.audience.willSee': 'Изменение увидят: {names}',
