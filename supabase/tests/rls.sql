@@ -1656,6 +1656,957 @@ begin
     if n <> 0 then raise exception 'FAIL % % task triggers left disabled after a failed backfill', v_check, n; end if;
   end;
 
+  -- ======================================================================== 010: agent questions
+  -- A question the agent asks the owner; answered in HQ or in Telegram, the first answer wins. The
+  -- table is the owner's alone (select only, even for him); every change a signed-in user makes goes
+  -- through the definer functions. Rows are made as service_role (the connector), and the answers are
+  -- given as the owner (via 'hq') or as service_role (via 'telegram', the relayed Telegram reply).
+  -- Fixture ids are random and every check is scoped to them, so the suite also passes on a database
+  -- holding real questions. Expected errors are caught with `exception when others` and compared by
+  -- sqlstate and message.
+  declare
+    q1  uuid := gen_random_uuid();   -- choice, allow_text, recommended b: owner_reads and the text of the telegram ids
+    q2  uuid := gen_random_uuid();   -- confirm
+    q3  uuid := gen_random_uuid();   -- first wins: the owner answers first
+    q4  uuid := gen_random_uuid();   -- first wins: the telegram reply comes first
+    q5  uuid := gen_random_uuid();   -- stays waiting (bad via, unknown calls, ack on a waiting one)
+    q6  uuid := gen_random_uuid();   -- answered through telegram
+    q7  uuid := gen_random_uuid();   -- bad options
+    q8  uuid := gen_random_uuid();   -- allow_text false
+    q9  uuid := gen_random_uuid();   -- allow_text true, text only
+    q10 uuid := gen_random_uuid();   -- allow_text true, option and text
+    q11 uuid := gen_random_uuid();   -- allow_text true, bad texts
+    q12 uuid := gen_random_uuid();   -- waiting, past expires_at
+    q13 uuid := gen_random_uuid();   -- cancelled, then answered
+    q14 uuid := gen_random_uuid();   -- waiting, past expires_at (swept by the owner)
+    q15 uuid := gen_random_uuid();   -- waiting, past expires_at (swept by service_role)
+    q16 uuid := gen_random_uuid();   -- nudge: due
+    q17 uuid := gen_random_uuid();   -- nudge: not due yet
+    q18 uuid := gen_random_uuid();   -- nudge: due but already nudged
+    q19 uuid := gen_random_uuid();   -- nudge: due but answered
+    q20 uuid := gen_random_uuid();   -- nudge: due but expired
+    q21 uuid := gen_random_uuid();   -- nudge: due but cancelled
+    q22 uuid := gen_random_uuid();   -- cancel
+    q_ex uuid := gen_random_uuid();  -- inserted by the validation checks (never exists)
+    v_opts constant jsonb := '[{"id":"a","label":"Option A","detail":"the first one"},{"id":"b","label":"Option B"},{"id":"c","label":"Option C","detail":null}]';
+    v_yn   constant jsonb := '[{"id":"yes","label":"Yes"},{"id":"no","label":"No"}]';
+    v_msg   text;
+    v_st    text;
+    v_res   jsonb;
+    v_uid   uuid;
+    v_arr   uuid[];
+    v_row   jsonb;
+    v_row2  jsonb;
+    v_fn    text;
+    u_own2  constant uuid := gen_random_uuid();
+    p_own2  constant uuid := gen_random_uuid();
+    pl_d1   constant date := '1999-02-01';
+    pl_d2   constant date := '1999-02-02';
+    pl_d3   constant date := '1999-02-03';
+    pl_d4   constant date := '1999-02-04';
+  begin
+    -- ---------------------------------------------------------- rows made by the connector
+    v_check := 'questions_owner_reads';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    insert into public.agent_questions (id, agent, kind, question, context, options, recommended, allow_text, nudge_at, expires_at) values
+      (q1,  'Aziz SI',          'choice',  'Which one?',  'Some context', v_opts, 'b',  true,  default, default),
+      (q2,  'Claude (HQ repo)', 'confirm', 'Ship it?',    null,           v_yn,   'yes', false, default, default),
+      (q3,  'Aziz SI', 'choice', 'First wins, owner first',    null, v_opts, null, false, default, default),
+      (q4,  'Aziz SI', 'choice', 'First wins, telegram first', null, v_opts, null, false, default, default),
+      (q5,  'Aziz SI', 'choice', 'Stays waiting',              null, v_opts, null, false, default, default),
+      (q6,  'Aziz SI', 'choice', 'Answered in telegram',       null, v_opts, null, true,  default, default),
+      (q7,  'Aziz SI', 'choice', 'Bad options',                null, v_opts, null, false, default, default),
+      (q8,  'Aziz SI', 'choice', 'No text',                    null, v_opts, null, false, default, default),
+      (q9,  'Aziz SI', 'choice', 'Text only',                  null, v_opts, null, true,  default, default),
+      (q10, 'Aziz SI', 'choice', 'Option and text',            null, v_opts, null, true,  default, default),
+      (q11, 'Aziz SI', 'choice', 'Bad texts',                  null, v_opts, null, true,  default, default),
+      (q12, 'Aziz SI', 'choice', 'Past expiry',                null, v_opts, null, true,  now() - interval '2 hours', now() - interval '1 hour'),
+      (q13, 'Aziz SI', 'choice', 'Cancelled, then answered',   null, v_opts, null, false, default, default),
+      (q14, 'Aziz SI', 'choice', 'Swept by the owner',         null, v_opts, null, false, now() - interval '2 hours', now() - interval '1 hour'),
+      (q15, 'Aziz SI', 'choice', 'Swept by the connector',     null, v_opts, null, false, now() - interval '2 hours', now() - interval '1 hour'),
+      (q16, 'Aziz SI', 'choice', 'Nudge due',                  null, v_opts, null, false, now() - interval '1 hour',  now() + interval '1 day'),
+      (q17, 'Aziz SI', 'choice', 'Nudge not due',              null, v_opts, null, false, now() + interval '1 hour',  now() + interval '1 day'),
+      (q18, 'Aziz SI', 'choice', 'Nudge already sent',         null, v_opts, null, false, now() - interval '1 hour',  now() + interval '1 day'),
+      (q19, 'Aziz SI', 'choice', 'Nudge, answered',            null, v_opts, null, false, now() - interval '1 hour',  now() + interval '1 day'),
+      (q20, 'Aziz SI', 'choice', 'Nudge, expired',             null, v_opts, null, false, now() - interval '3 hours', now() - interval '1 hour'),
+      (q21, 'Aziz SI', 'choice', 'Nudge, cancelled',           null, v_opts, null, false, now() - interval '1 hour',  now() + interval '1 day'),
+      (q22, 'Aziz SI', 'choice', 'Cancel',                     null, v_opts, null, false, default, default);
+
+    -- Defaults: waiting, nudge after 24 h, expiry after 48 h, nothing answered, acknowledged or sent.
+    select count(*) into n from public.agent_questions
+     where id = q1 and status = 'waiting' and nudge_at = asked_at + interval '24 hours'
+       and expires_at = asked_at + interval '48 hours' and nudged_at is null and agent_ack_at is null
+       and answered_at is null and answered_via is null and answer_option is null and answer_text is null
+       and telegram_chat_id is null and telegram_message_id is null and allow_text and recommended = 'b';
+    if n <> 1 then raise exception 'FAIL % the defaults of a new question are wrong', v_check; end if;
+
+    -- Stored grants, RLS and the one policy: nothing for anon or PUBLIC; authenticated reads and
+    -- nothing else; service_role reads, inserts and updates but never deletes; one owner-only select policy.
+    if not (select relrowsecurity from pg_class where oid = 'public.agent_questions'::regclass) then
+      raise exception 'FAIL % row level security is off', v_check;
+    end if;
+    if has_table_privilege('anon', 'public.agent_questions', 'select,insert,update,delete,truncate,references,trigger') then
+      raise exception 'FAIL % anon holds a privilege on agent_questions', v_check;
+    end if;
+    select count(*) into n from pg_class c cross join lateral aclexplode(c.relacl) a
+     where c.oid = 'public.agent_questions'::regclass and a.grantee = 0;
+    if n <> 0 then raise exception 'FAIL % PUBLIC holds a privilege on agent_questions', v_check; end if;
+    if not has_table_privilege('authenticated', 'public.agent_questions', 'select')
+       or has_table_privilege('authenticated', 'public.agent_questions', 'insert,update,delete,truncate,references,trigger') then
+      raise exception 'FAIL % authenticated must hold select and nothing else', v_check;
+    end if;
+    if not has_table_privilege('service_role', 'public.agent_questions', 'select')
+       or not has_table_privilege('service_role', 'public.agent_questions', 'insert')
+       or not has_table_privilege('service_role', 'public.agent_questions', 'update')
+       or has_table_privilege('service_role', 'public.agent_questions', 'delete,truncate,references,trigger') then
+      raise exception 'FAIL % service_role must hold select, insert, update and nothing else', v_check;
+    end if;
+    select count(*) into n from pg_policies where schemaname = 'public' and tablename = 'agent_questions';
+    if n <> 1 then raise exception 'FAIL % agent_questions has % policies (want 1)', v_check, n; end if;
+    select count(*) into n from pg_policies
+     where schemaname = 'public' and tablename = 'agent_questions' and roles = array['authenticated']::name[]
+       and cmd = 'SELECT' and qual like '%hq_is_owner()%';
+    if n <> 1 then raise exception 'FAIL % the policy is not an owner-only select', v_check; end if;
+
+    -- The owner reads them, with the options as stored.
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.agent_questions where id in (q1, q2, q3, q4, q5);
+    if n <> 5 then raise exception 'FAIL % owner sees % of 5 questions', v_check, n; end if;
+    select count(*) into n from public.agent_questions
+     where id = q1 and agent = 'Aziz SI' and kind = 'choice' and options = v_opts and context = 'Some context';
+    if n <> 1 then raise exception 'FAIL % owner does not read the question as stored', v_check; end if;
+
+    -- ---------------------------------------------------------- friends see nothing
+    v_check := 'questions_friend_sees_none';
+    foreach v_uid in array array[u_islom, u_f1, u_f2, u_none] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+      select count(*) into n from public.agent_questions;
+      if n <> 0 then raise exception 'FAIL % user % sees % questions', v_check, v_uid, n; end if;
+      -- Not even by id, and the owner-only functions refuse them inside (they do hold EXECUTE on these two).
+      select count(*) into n from public.agent_questions where id = q1;
+      if n <> 0 then raise exception 'FAIL % user % reads a question by id', v_check, v_uid; end if;
+      foreach v_text in array array[
+        format('select public.hq_answer_question(%L, ''a'', null, ''hq'')', q5),
+        'select public.hq_expire_questions()'] loop
+        begin
+          execute v_text;
+          ok := true;
+        exception when others then ok := false; v_st := sqlstate; v_msg := sqlerrm;
+        end;
+        if ok or v_st <> '42501' or v_msg <> 'not allowed' then
+          raise exception 'FAIL % user % ran "%" (ok=%, % %)', v_check, v_uid, v_text, ok, v_st, v_msg;
+        end if;
+      end loop;
+    end loop;
+    set local role anon;
+    perform set_config('request.jwt.claims', json_build_object('role', 'anon')::text, true);
+    foreach v_text in array array['select count(*) from public.agent_questions',
+                                  format('select public.hq_answer_question(%L, ''a'', null, ''hq'')', q5),
+                                  'select public.hq_expire_questions()'] loop
+      begin
+        execute v_text;
+        ok := true;
+      exception when insufficient_privilege then ok := false;
+      end;
+      if ok then raise exception 'FAIL % anon ran "%"', v_check, v_text; end if;
+    end loop;
+
+    -- ---------------------------------------------------------- no writes for signed-in users
+    v_check := 'questions_authenticated_cannot_write';
+    set local role authenticated;
+    foreach v_uid in array array[u_owner, u_islom, u_f1, u_f2, u_none] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+      foreach v_text in array array[
+        'insert into public.agent_questions default values',
+        'update public.agent_questions set status = ''cancelled''',
+        'delete from public.agent_questions',
+        'truncate public.agent_questions',
+        -- the service_role-only functions are not executable at all
+        'select * from public.hq_questions_due_nudge()',
+        format('select public.hq_question_mark_nudged(%L)', q5),
+        format('select public.hq_question_ack(%L)', q5),
+        format('select public.hq_question_cancel(%L)', q5),
+        'select public.hq_question_caller()'] loop
+        begin
+          execute v_text;
+          ok := true;
+        exception when insufficient_privilege then ok := false;
+        end;
+        if ok then raise exception 'FAIL % user % ran "%"', v_check, v_uid, v_text; end if;
+      end loop;
+    end loop;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    foreach v_text in array array['delete from public.agent_questions', 'truncate public.agent_questions',
+                                  'select public.hq_question_caller()'] loop
+      begin
+        execute v_text;
+        ok := true;
+      exception when insufficient_privilege then ok := false;
+      end;
+      if ok then raise exception 'FAIL % service_role ran "%"', v_check, v_text; end if;
+    end loop;
+    select count(*) into n from public.agent_questions where id = q5 and status = 'waiting';
+    if n <> 1 then raise exception 'FAIL % a question was changed by someone who may not write', v_check; end if;
+
+    -- Function definitions: all security definer with a pinned search_path; PUBLIC and anon hold no
+    -- EXECUTE; authenticated may call only the two that check the owner inside; service_role all six.
+    v_check := 'questions_function_privileges';
+    foreach v_fn in array array[
+      'public.hq_answer_question(uuid,text,text,text)', 'public.hq_expire_questions()',
+      'public.hq_questions_due_nudge()', 'public.hq_question_mark_nudged(uuid)',
+      'public.hq_question_ack(uuid)', 'public.hq_question_cancel(uuid)',
+      'public.hq_save_daily_plan(uuid,date,text,text,text,text[],text)'] loop
+      select count(*) into n from pg_proc p
+       where p.oid = v_fn::regprocedure and p.prosecdef and p.proconfig::text like '%search_path=public%';
+      if n <> 1 then raise exception 'FAIL % % is not security definer with a pinned search_path', v_check, v_fn; end if;
+      select count(*) into n from pg_proc p cross join lateral aclexplode(p.proacl) a
+       where p.oid = v_fn::regprocedure and a.grantee = 0;
+      if n <> 0 then raise exception 'FAIL % PUBLIC can execute %', v_check, v_fn; end if;
+      if has_function_privilege('anon', v_fn, 'execute') then raise exception 'FAIL % anon can execute %', v_check, v_fn; end if;
+      if not has_function_privilege('service_role', v_fn, 'execute') then
+        raise exception 'FAIL % service_role cannot execute %', v_check, v_fn;
+      end if;
+      if has_function_privilege('authenticated', v_fn, 'execute')
+         is distinct from (v_fn in ('public.hq_answer_question(uuid,text,text,text)', 'public.hq_expire_questions()')) then
+        raise exception 'FAIL % wrong EXECUTE for authenticated on %', v_check, v_fn;
+      end if;
+    end loop;
+    foreach v_fn in array array['public.hq_question_caller()', 'public.hq_agent_questions_validate()', 'public.hq_daily_plans_guard()'] loop
+      select count(*) into n from pg_proc p cross join lateral aclexplode(p.proacl) a
+       where p.oid = v_fn::regprocedure and a.grantee = 0;
+      if n <> 0 or has_function_privilege('anon', v_fn, 'execute') or has_function_privilege('authenticated', v_fn, 'execute')
+         or has_function_privilege('service_role', v_fn, 'execute') then
+        raise exception 'FAIL % % is executable by someone', v_check, v_fn;
+      end if;
+    end loop;
+
+    -- ---------------------------------------------------------- first answer wins
+    v_check := 'questions_answer_first_wins';
+    -- The owner answers in HQ first ...
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    v_res := public.hq_answer_question(q3, 'a', null, 'hq');
+    if v_res ->> 'ok' <> 'true' or v_res ->> 'status' <> 'answered'
+       or v_res -> 'row' ->> 'answer_option' <> 'a' or v_res -> 'row' ->> 'answered_via' <> 'hq'
+       or v_res -> 'row' ->> 'status' <> 'answered' or (v_res -> 'row' ->> 'answered_at') is null
+       or (v_res -> 'row' ->> 'answer_text') is not null then
+      raise exception 'FAIL % the owner''s answer: %', v_check, v_res;
+    end if;
+    -- ... the relayed Telegram reply comes second and loses: nothing changes, and it gets the winner.
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    select to_jsonb(q) into v_row from public.agent_questions q where id = q3;
+    v_res := public.hq_answer_question(q3, 'b', null, 'telegram');
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'already_answered'
+       or v_res -> 'row' ->> 'answer_option' <> 'a' or v_res -> 'row' ->> 'answered_via' <> 'hq' then
+      raise exception 'FAIL % the late telegram answer: %', v_check, v_res;
+    end if;
+    select to_jsonb(q) into v_row2 from public.agent_questions q where id = q3;
+    if v_row2 is distinct from v_row then raise exception 'FAIL % the losing answer changed the row', v_check; end if;
+    -- The same the other way round: Telegram first, then the owner in HQ.
+    v_res := public.hq_answer_question(q4, 'c', null, 'telegram');
+    if v_res ->> 'ok' <> 'true' or v_res -> 'row' ->> 'answered_via' <> 'telegram' or v_res -> 'row' ->> 'answer_option' <> 'c' then
+      raise exception 'FAIL % the telegram answer: %', v_check, v_res;
+    end if;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    v_res := public.hq_answer_question(q4, 'a', null, 'hq');
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'already_answered'
+       or v_res -> 'row' ->> 'answer_option' <> 'c' or v_res -> 'row' ->> 'answered_via' <> 'telegram' then
+      raise exception 'FAIL % the late HQ answer: %', v_check, v_res;
+    end if;
+    -- The owner who answers twice in a row gets the conflict too, not a second answer.
+    v_res := public.hq_answer_question(q3, 'c', null, 'hq');
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'already_answered' or v_res -> 'row' ->> 'answer_option' <> 'a' then
+      raise exception 'FAIL % the owner''s second answer: %', v_check, v_res;
+    end if;
+    -- Who may answer, and with which via; an unknown id is a clear error.
+    foreach v_text in array array[
+      format('select public.hq_answer_question(%L, ''a'', null, ''telegram'')', q5),
+      format('select public.hq_answer_question(%L, ''a'', null, null)', q5),
+      format('select public.hq_answer_question(%L, ''a'', null, ''web'')', q5)] loop
+      begin execute v_text; ok := true;
+      exception when others then ok := false; v_st := sqlstate; v_msg := sqlerrm; end;
+      if ok or v_msg <> 'bad_via' then raise exception 'FAIL % owner ran "%" (ok=%, % %)', v_check, v_text, ok, v_st, v_msg; end if;
+    end loop;
+    begin perform public.hq_answer_question(gen_random_uuid(), 'a', null, 'hq'); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'question_not_found' then raise exception 'FAIL % unknown id: ok=% % %', v_check, ok, v_st, v_msg; end if;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    begin perform public.hq_answer_question(q5, 'a', null, 'hq'); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'bad_via' then raise exception 'FAIL % service_role answered with via hq (ok=%, % %)', v_check, ok, v_st, v_msg; end if;
+    begin perform public.hq_answer_question(gen_random_uuid(), 'a', null, 'telegram'); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'question_not_found' then raise exception 'FAIL % unknown id (service): ok=% % %', v_check, ok, v_st, v_msg; end if;
+    select count(*) into n from public.agent_questions where id = q5 and status = 'waiting' and answered_at is null;
+    if n <> 1 then raise exception 'FAIL % a refused answer changed the question', v_check; end if;
+
+    -- ---------------------------------------------------------- an answer relayed from Telegram
+    v_check := 'questions_answer_via_telegram';
+    v_res := public.hq_answer_question(q6, 'b', null, 'telegram');
+    if v_res ->> 'ok' <> 'true' or v_res ->> 'status' <> 'answered' then raise exception 'FAIL % %', v_check, v_res; end if;
+    select count(*) into n from public.agent_questions
+     where id = q6 and status = 'answered' and answer_option = 'b' and answer_text is null
+       and answered_via = 'telegram' and answered_at = now() and agent_ack_at is null;
+    if n <> 1 then raise exception 'FAIL % the stored answer is wrong', v_check; end if;
+    -- The owner sees it in HQ as answered through Telegram.
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.agent_questions where id = q6 and status = 'answered' and answered_via = 'telegram';
+    if n <> 1 then raise exception 'FAIL % the owner does not see the telegram answer', v_check; end if;
+    -- The two telegram message ids are stored by the agent after it posted the question, both or neither.
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    update public.agent_questions set telegram_chat_id = 5000000001, telegram_message_id = 77 where id = q1;
+    get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % could not store the telegram ids', v_check; end if;
+    begin update public.agent_questions set telegram_message_id = null where id = q1; ok := true;
+    exception when check_violation then ok := false; end;
+    if ok then raise exception 'FAIL % one telegram id without the other was accepted', v_check; end if;
+    begin update public.agent_questions set telegram_chat_id = 5000000001 where id = q2; ok := true;
+    exception when check_violation then ok := false; end;
+    if ok then raise exception 'FAIL % a chat id without a message id was accepted', v_check; end if;
+    select count(*) into n from public.agent_questions where id = q1 and telegram_chat_id = 5000000001 and telegram_message_id = 77;
+    if n <> 1 then raise exception 'FAIL % the telegram ids are not as stored', v_check; end if;
+
+    -- ---------------------------------------------------------- an option that is not on the question
+    v_check := 'questions_bad_option_rejected';
+    foreach v_text in array array[
+      format('select public.hq_answer_question(%L, ''zzz'', null, ''telegram'')', q7),
+      format('select public.hq_answer_question(%L, ''A'', null, ''telegram'')', q7),     -- ids are exact
+      format('select public.hq_answer_question(%L, ''yes'', null, ''telegram'')', q7),   -- an option of another question
+      format('select public.hq_answer_question(%L, ''zzz'', ''text'', ''telegram'')', q9)] loop
+      begin execute v_text; ok := true;
+      exception when others then ok := false; v_st := sqlstate; v_msg := sqlerrm; end;
+      if ok or v_msg <> 'bad_option' then raise exception 'FAIL % "%" (ok=%, % %)', v_check, v_text, ok, v_st, v_msg; end if;
+    end loop;
+    foreach v_text in array array[
+      format('select public.hq_answer_question(%L, null, null, ''telegram'')', q7),
+      format('select public.hq_answer_question(%L, '''', ''   '', ''telegram'')', q7)] loop
+      begin execute v_text; ok := true;
+      exception when others then ok := false; v_st := sqlstate; v_msg := sqlerrm; end;
+      if ok or v_msg <> 'empty_answer' then raise exception 'FAIL % "%" (ok=%, % %)', v_check, v_text, ok, v_st, v_msg; end if;
+    end loop;
+    -- The same as the owner in HQ.
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    begin perform public.hq_answer_question(q7, 'zzz', null, 'hq'); ok := true;
+    exception when others then ok := false; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'bad_option' then raise exception 'FAIL % the owner could answer with an unknown option', v_check; end if;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    select count(*) into n from public.agent_questions where id in (q7, q9) and status = 'waiting' and answered_at is null;
+    if n <> 2 then raise exception 'FAIL % a refused answer changed the question', v_check; end if;
+
+    -- ---------------------------------------------------------- text answers
+    v_check := 'questions_text_only_when_allowed';
+    foreach v_text in array array[
+      format('select public.hq_answer_question(%L, null, ''my own words'', ''telegram'')', q8),
+      format('select public.hq_answer_question(%L, ''a'', ''and a note'', ''telegram'')', q8)] loop
+      begin execute v_text; ok := true;
+      exception when others then ok := false; v_st := sqlstate; v_msg := sqlerrm; end;
+      if ok or v_msg <> 'text_not_allowed' then raise exception 'FAIL % "%" (ok=%, % %)', v_check, v_text, ok, v_st, v_msg; end if;
+    end loop;
+    -- allow_text false still takes an option, and blank text next to it is just ignored.
+    v_res := public.hq_answer_question(q8, 'a', '  ', 'telegram');
+    if v_res ->> 'ok' <> 'true' or (v_res -> 'row' ->> 'answer_text') is not null then raise exception 'FAIL % option with blank text: %', v_check, v_res; end if;
+    -- allow_text true: a text alone (trimmed, no option) ...
+    v_res := public.hq_answer_question(q9, null, '  something else  ', 'telegram');
+    if v_res ->> 'ok' <> 'true' or v_res -> 'row' ->> 'answer_text' <> 'something else' or (v_res -> 'row' ->> 'answer_option') is not null then
+      raise exception 'FAIL % text only: %', v_check, v_res;
+    end if;
+    -- ... or an option with a text.
+    v_res := public.hq_answer_question(q10, 'c', 'but later', 'telegram');
+    if v_res ->> 'ok' <> 'true' or v_res -> 'row' ->> 'answer_option' <> 'c' or v_res -> 'row' ->> 'answer_text' <> 'but later' then
+      raise exception 'FAIL % option and text: %', v_check, v_res;
+    end if;
+    begin perform public.hq_answer_question(q11, null, repeat('x', 1001), 'telegram'); ok := true;
+    exception when others then ok := false; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'text_too_long' then raise exception 'FAIL % 1001 characters: ok=% %', v_check, ok, v_msg; end if;
+    v_res := public.hq_answer_question(q11, null, repeat('x', 1000), 'telegram');
+    if v_res ->> 'ok' <> 'true' then raise exception 'FAIL % 1000 characters refused: %', v_check, v_res; end if;
+    -- The owner's text in HQ is the same function.
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    begin perform public.hq_answer_question(q5, null, 'text on a no-text question', 'hq'); ok := true;
+    exception when others then ok := false; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'text_not_allowed' then raise exception 'FAIL % the owner''s text was taken by a no-text question', v_check; end if;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+
+    -- ---------------------------------------------------------- expired and cancelled questions are closed
+    v_check := 'questions_expired_cannot_be_answered';
+    -- Past expires_at but still marked waiting (the sweep has not run): refused, nothing changes.
+    select to_jsonb(q) into v_row from public.agent_questions q where id = q12;
+    v_res := public.hq_answer_question(q12, 'a', null, 'telegram');
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'expired' then raise exception 'FAIL % telegram: %', v_check, v_res; end if;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    v_res := public.hq_answer_question(q12, 'a', null, 'hq');
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'expired' then raise exception 'FAIL % hq: %', v_check, v_res; end if;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    select to_jsonb(q) into v_row2 from public.agent_questions q where id = q12;
+    if v_row2 is distinct from v_row then raise exception 'FAIL % the refused answer changed the row', v_check; end if;
+    -- Cancelled: the same refusal, with its own reason.
+    perform public.hq_question_cancel(q13);
+    v_res := public.hq_answer_question(q13, 'a', null, 'telegram');
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'cancelled' or v_res -> 'row' ->> 'status' <> 'cancelled' then
+      raise exception 'FAIL % cancelled: %', v_check, v_res;
+    end if;
+    select count(*) into n from public.agent_questions where id = q13 and status = 'cancelled' and answered_at is null and answer_option is null;
+    if n <> 1 then raise exception 'FAIL % a cancelled question was answered', v_check; end if;
+
+    -- ---------------------------------------------------------- the expiry sweep
+    v_check := 'questions_expire_sweep';
+    -- A friend may not run it; the owner may, and so may service_role.
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+    begin perform public.hq_expire_questions(); ok := true;
+    exception when others then ok := false; v_st := sqlstate; v_msg := sqlerrm; end;
+    if ok or v_st <> '42501' then raise exception 'FAIL % a friend ran the sweep', v_check; end if;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    select count(*) into n from public.agent_questions where id in (q12, q14, q15, q20) and status = 'waiting';
+    if n <> 4 then raise exception 'FAIL % setup: % past-expiry questions are waiting (want 4)', v_check, n; end if;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    n := public.hq_expire_questions();
+    if n < 4 then raise exception 'FAIL % the owner''s sweep returned % (want at least 4)', v_check, n; end if;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    select count(*) into n from public.agent_questions where id in (q12, q14, q15, q20) and status = 'expired' and answered_at is null;
+    if n <> 4 then raise exception 'FAIL % the sweep expired % of 4', v_check, n; end if;
+    -- Not yet expired, answered, cancelled: untouched. A second sweep finds nothing of ours.
+    select count(*) into n from public.agent_questions where (id = q1 and status = 'waiting')
+       or (id = q3 and status = 'answered') or (id = q13 and status = 'cancelled');
+    if n <> 3 then raise exception 'FAIL % the sweep touched a question that was not expired', v_check; end if;
+    -- service_role may run it as well: a question that runs out after the first sweep.
+    update public.agent_questions set nudge_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' where id = q17;
+    n := public.hq_expire_questions();
+    if n < 1 then raise exception 'FAIL % the connector''s sweep returned %', v_check, n; end if;
+    select count(*) into n from public.agent_questions where id = q17 and status = 'expired';
+    if n <> 1 then raise exception 'FAIL % the connector''s sweep did not expire the question', v_check; end if;
+    -- An expired question is closed for answers too, and "row" shows it as expired.
+    v_res := public.hq_answer_question(q14, 'a', null, 'telegram');
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'expired' or v_res -> 'row' ->> 'status' <> 'expired' then
+      raise exception 'FAIL % answer after the sweep: %', v_check, v_res;
+    end if;
+    -- A swept question stays swept: no way back to waiting, and no answer written onto it.
+    begin update public.agent_questions set status = 'waiting' where id = q14; ok := true;
+    exception when others then ok := false; v_st := sqlstate; end;
+    if ok or v_st <> '55000' then raise exception 'FAIL % an expired question went back to waiting', v_check; end if;
+
+    -- ---------------------------------------------------------- the one reminder
+    v_check := 'questions_nudge_due_once';
+    perform public.hq_question_mark_nudged(q18);
+    perform public.hq_answer_question(q19, 'a', null, 'telegram');
+    perform public.hq_question_cancel(q21);
+    -- (q20 and q17 were expired by the sweep above.) Of all these, only q16 is due.
+    select array_agg(d.id order by d.id) into v_arr from public.hq_questions_due_nudge() d
+     where d.id in (q16, q17, q18, q19, q20, q21);
+    if v_arr is distinct from array[q16] then raise exception 'FAIL % due now: % (want only q16)', v_check, v_arr; end if;
+    perform public.hq_question_mark_nudged(q16);
+    select count(*) into n from public.agent_questions where id = q16 and nudged_at = now() and status = 'waiting';
+    if n <> 1 then raise exception 'FAIL % nudged_at was not set', v_check; end if;
+    select count(*) into n from public.hq_questions_due_nudge() d where d.id in (q16, q17, q18, q19, q20, q21);
+    if n <> 0 then raise exception 'FAIL % a nudged question is still due (%)', v_check, n; end if;
+    -- A second call (a retry) does not move the time: only the first one counts.
+    update public.agent_questions set nudged_at = now() - interval '3 hours' where id = q16;
+    perform public.hq_question_mark_nudged(q16);
+    select count(*) into n from public.agent_questions where id = q16 and nudged_at = now() - interval '3 hours';
+    if n <> 1 then raise exception 'FAIL % a second mark_nudged moved nudged_at', v_check; end if;
+    begin perform public.hq_question_mark_nudged(gen_random_uuid()); ok := true;
+    exception when others then ok := false; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'question_not_found' then raise exception 'FAIL % mark_nudged on an unknown id: ok=% %', v_check, ok, v_msg; end if;
+    -- Nothing in the nudge answers to a question the owner has answered.
+    select count(*) into n from public.agent_questions where id = q19 and nudged_at is null;
+    if n <> 1 then raise exception 'FAIL % an answered question was nudged', v_check; end if;
+
+    -- ---------------------------------------------------------- the agent has read the answer
+    v_check := 'questions_ack';
+    select count(*) into n from public.agent_questions where id = q3 and agent_ack_at is null;
+    if n <> 1 then raise exception 'FAIL % setup: q3 was acknowledged already', v_check; end if;
+    perform public.hq_question_ack(q3);
+    select count(*) into n from public.agent_questions where id = q3 and agent_ack_at = now() and status = 'answered' and answer_option = 'a';
+    if n <> 1 then raise exception 'FAIL % agent_ack_at was not set, or the answer moved', v_check; end if;
+    update public.agent_questions set agent_ack_at = now() - interval '5 hours' where id = q3;
+    perform public.hq_question_ack(q3);
+    select count(*) into n from public.agent_questions where id = q3 and agent_ack_at = now() - interval '5 hours';
+    if n <> 1 then raise exception 'FAIL % a second ack moved agent_ack_at', v_check; end if;
+    -- Not answered (waiting, cancelled, expired): nothing to acknowledge, nothing changes.
+    perform public.hq_question_ack(q5);
+    perform public.hq_question_ack(q13);
+    perform public.hq_question_ack(q14);
+    select count(*) into n from public.agent_questions where id in (q5, q13, q14) and agent_ack_at is null;
+    if n <> 3 then raise exception 'FAIL % a question that was not answered was acknowledged', v_check; end if;
+    begin perform public.hq_question_ack(gen_random_uuid()); ok := true;
+    exception when others then ok := false; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'question_not_found' then raise exception 'FAIL % ack on an unknown id: ok=% %', v_check, ok, v_msg; end if;
+    -- The column is only for answered questions, also for a direct write.
+    begin update public.agent_questions set agent_ack_at = now() where id = q5; ok := true;
+    exception when check_violation then ok := false; end;
+    if ok then raise exception 'FAIL % a waiting question was acknowledged by a direct update', v_check; end if;
+
+    -- ---------------------------------------------------------- the agent withdraws a question
+    v_check := 'questions_cancel_only_waiting';
+    v_res := public.hq_question_cancel(q22);
+    if v_res ->> 'ok' <> 'true' or v_res ->> 'status' <> 'cancelled' or v_res -> 'row' ->> 'status' <> 'cancelled' then
+      raise exception 'FAIL % cancel a waiting question: %', v_check, v_res;
+    end if;
+    select count(*) into n from public.agent_questions where id = q22 and status = 'cancelled' and answered_at is null and answer_option is null and answered_via is null;
+    if n <> 1 then raise exception 'FAIL % the cancelled row is wrong', v_check; end if;
+    v_res := public.hq_question_cancel(q22);
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'cancelled' then raise exception 'FAIL % cancel twice: %', v_check, v_res; end if;
+    v_res := public.hq_question_cancel(q3);
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'already_answered' or v_res -> 'row' ->> 'answer_option' <> 'a' then
+      raise exception 'FAIL % cancel an answered question: %', v_check, v_res;
+    end if;
+    v_res := public.hq_question_cancel(q14);
+    if v_res ->> 'ok' <> 'false' or v_res ->> 'reason' <> 'expired' then raise exception 'FAIL % cancel an expired question: %', v_check, v_res; end if;
+    select count(*) into n from public.agent_questions where (id = q3 and status = 'answered') or (id = q14 and status = 'expired');
+    if n <> 2 then raise exception 'FAIL % cancel changed a question that was not waiting', v_check; end if;
+    begin perform public.hq_question_cancel(gen_random_uuid()); ok := true;
+    exception when others then ok := false; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'question_not_found' then raise exception 'FAIL % cancel on an unknown id: ok=% %', v_check, ok, v_msg; end if;
+
+    -- ---------------------------------------------------------- the option rules
+    v_check := 'questions_options_validation';
+    -- Every one of these is refused as a check violation (the validation trigger, with its own message).
+    foreach v_text in array array[
+      '[]',
+      '[{"id":"a","label":"Only one"}]',
+      '[{"id":"a","label":"A"},{"id":"b","label":"B"},{"id":"c","label":"C"},{"id":"d","label":"D"},{"id":"e","label":"E"},{"id":"f","label":"F"},{"id":"g","label":"G"}]',
+      '{"id":"a","label":"A"}',
+      '"a"',
+      '[{"id":"a","label":"A"},{"id":"a","label":"A again"}]',
+      '[{"id":"","label":"A"},{"id":"b","label":"B"}]',
+      '[{"id":"   ","label":"A"},{"id":"b","label":"B"}]',
+      '[{"id":"a ","label":"A"},{"id":"b","label":"B"}]',
+      '[{"id":1,"label":"A"},{"id":"b","label":"B"}]',
+      '[{"label":"A"},{"id":"b","label":"B"}]',
+      '[{"id":"a","label":""},{"id":"b","label":"B"}]',
+      '[{"id":"a","label":"   "},{"id":"b","label":"B"}]',
+      '[{"id":"a"},{"id":"b","label":"B"}]',
+      '[{"id":"a","label":7},{"id":"b","label":"B"}]',
+      '[{"id":"a","label":"A","detail":5},{"id":"b","label":"B"}]',
+      '["a","b"]',
+      '[{"id":"a","label":"A","color":"red"},{"id":"b","label":"B"}]',
+      '[null,{"id":"b","label":"B"}]'] loop
+      begin
+        execute format('insert into public.agent_questions (id, agent, kind, question, options) values (%L, ''Aziz SI'', ''choice'', ''q'', %L::jsonb)', q_ex, v_text);
+        ok := true;
+      exception when check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % options accepted: %', v_check, v_text; end if;
+    end loop;
+    -- Long values.
+    foreach v_text in array array[
+      format('[{"id":"a","label":%s},{"id":"b","label":"B"}]', to_jsonb(repeat('x', 81))),
+      format('[{"id":%s,"label":"A"},{"id":"b","label":"B"}]', to_jsonb(repeat('x', 41))),
+      format('[{"id":"a","label":"A","detail":%s},{"id":"b","label":"B"}]', to_jsonb(repeat('x', 301)))] loop
+      begin
+        execute format('insert into public.agent_questions (id, agent, kind, question, options) values (%L, ''Aziz SI'', ''choice'', ''q'', %L::jsonb)', q_ex, v_text);
+        ok := true;
+      exception when check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % a too long option value was accepted', v_check; end if;
+    end loop;
+    -- The other columns: blank or too long text, an unknown kind, a recommended id that is not an option,
+    -- nudge after expiry, bad statuses.
+    foreach v_text in array array[
+      $q$(agent, kind, question, options) values ('', 'choice', 'q', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, question, options) values ('   ', 'choice', 'q', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, question, options) values (repeat('x', 41), 'choice', 'q', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, question, options) values ('Aziz SI', 'choice', '', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, question, options) values ('Aziz SI', 'choice', '  ', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, question, options) values ('Aziz SI', 'choice', repeat('x', 401), '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, question, context, options) values ('Aziz SI', 'choice', 'q', repeat('x', 601), '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, question, options) values ('Aziz SI', 'poll', 'q', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, question, options, recommended) values ('Aziz SI', 'choice', 'q', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]', 'zzz')$q$,
+      $q$(agent, kind, question, options, nudge_at, expires_at) values ('Aziz SI', 'choice', 'q', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]', now() + interval '3 days', now() + interval '2 days')$q$,
+      $q$(agent, kind, question, options, status) values ('Aziz SI', 'choice', 'q', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]', 'open')$q$,
+      $q$(agent, kind, question, options, telegram_chat_id) values ('Aziz SI', 'choice', 'q', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]', 1)$q$] loop
+      begin
+        execute 'insert into public.agent_questions ' || v_text;
+        ok := true;
+      exception when check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % accepted: %', v_check, v_text; end if;
+    end loop;
+    -- A missing agent, question or options is refused (not-null, or the validation trigger's own message).
+    foreach v_text in array array[
+      $q$(kind, question, options) values ('choice', 'q', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, options) values ('Aziz SI', 'choice', '[{"id":"a","label":"A"},{"id":"b","label":"B"}]')$q$,
+      $q$(agent, kind, question) values ('Aziz SI', 'choice', 'q')$q$] loop
+      begin
+        execute 'insert into public.agent_questions ' || v_text;
+        ok := true;
+      exception when not_null_violation or check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % accepted: %', v_check, v_text; end if;
+    end loop;
+    -- The edges that are allowed: 6 options, an id and label at their limits, a null detail, a context of 600
+    -- characters, a question of 400, an agent of 40.
+    insert into public.agent_questions (id, agent, kind, question, context, options)
+      values (q_ex, repeat('a', 40), 'choice', repeat('q', 400), repeat('c', 600),
+              jsonb_build_array(
+                jsonb_build_object('id', repeat('i', 40), 'label', repeat('l', 80), 'detail', repeat('d', 300)),
+                '{"id":"b","label":"B","detail":null}'::jsonb,
+                '{"id":"c","label":"C"}'::jsonb, '{"id":"d","label":"D"}'::jsonb, '{"id":"e","label":"E"}'::jsonb, '{"id":"f","label":"F"}'::jsonb));
+    select count(*) into n from public.agent_questions where id = q_ex and jsonb_array_length(options) = 6;
+    if n <> 1 then raise exception 'FAIL % a question at the limits was not stored', v_check; end if;
+
+    -- ---------------------------------------------------------- a confirm question has exactly two options
+    v_check := 'questions_confirm_needs_two';
+    foreach v_text in array array[
+      '[{"id":"yes","label":"Yes"},{"id":"no","label":"No"},{"id":"later","label":"Later"}]',
+      '[{"id":"yes","label":"Yes"}]'] loop
+      begin
+        execute format('insert into public.agent_questions (agent, kind, question, options) values (''Aziz SI'', ''confirm'', ''q'', %L::jsonb)', v_text);
+        ok := true;
+      exception when check_violation then ok := false; v_msg := sqlerrm;
+      end;
+      if ok then raise exception 'FAIL % a confirm question with these options was accepted: %', v_check, v_text; end if;
+    end loop;
+    begin
+      insert into public.agent_questions (agent, kind, question, options)
+        values ('Aziz SI', 'confirm', 'q', '[{"id":"yes","label":"Yes"},{"id":"no","label":"No"},{"id":"later","label":"Later"}]');
+      ok := true;
+    exception when check_violation then ok := false; v_msg := sqlerrm;
+    end;
+    if ok or v_msg not like '%exactly 2 options%' then raise exception 'FAIL % the error does not say why: %', v_check, v_msg; end if;
+    -- Two is fine (q2 was made so), and a choice question may have two as well as six.
+    insert into public.agent_questions (agent, kind, question, options)
+      values ('Aziz SI', 'choice', 'q', '[{"id":"x","label":"X"},{"id":"y","label":"Y"}]');
+    select count(*) into n from public.agent_questions where id = q2 and kind = 'confirm' and jsonb_array_length(options) = 2;
+    if n <> 1 then raise exception 'FAIL % the two-option confirm question is missing', v_check; end if;
+    -- A question's options cannot be turned into three afterwards either.
+    begin
+      update public.agent_questions set options = '[{"id":"yes","label":"Yes"},{"id":"no","label":"No"},{"id":"later","label":"Later"}]' where id = q2;
+      ok := true;
+    exception when others then ok := false; v_st := sqlstate;
+    end;
+    if ok or v_st <> '55000' then raise exception 'FAIL % the options of an asked question were changed (% %)', v_check, ok, v_st; end if;
+
+    -- ---------------------------------------------------------- what a status may look like
+    v_check := 'questions_status_consistency';
+    -- Each of these is a write straight to the table (the connector can do that), and each is refused.
+    foreach v_text in array array[
+      format('update public.agent_questions set status = ''answered'' where id = %L', q5),
+      format('update public.agent_questions set status = ''answered'', answered_at = now(), answered_via = ''hq'' where id = %L', q5),
+      format('update public.agent_questions set status = ''answered'', answered_via = ''hq'', answer_option = ''a'' where id = %L', q5),
+      format('update public.agent_questions set status = ''answered'', answered_at = now(), answer_option = ''a'' where id = %L', q5),
+      format('update public.agent_questions set status = ''answered'', answered_at = now(), answered_via = ''hq'', answer_option = ''zzz'' where id = %L', q5),
+      format('update public.agent_questions set status = ''answered'', answered_at = now(), answered_via = ''web'', answer_option = ''a'' where id = %L', q5),
+      format('update public.agent_questions set status = ''answered'', answered_at = now(), answered_via = ''hq'', answer_text = '''' where id = %L', q5),
+      format('update public.agent_questions set status = ''cancelled'', answer_option = ''a'' where id = %L', q5),
+      format('update public.agent_questions set status = ''expired'', answered_at = now() where id = %L', q5),
+      format('update public.agent_questions set answer_option = ''a'' where id = %L', q5),
+      format('update public.agent_questions set answered_via = ''telegram'' where id = %L', q5),
+      format('update public.agent_questions set status = ''unknown'' where id = %L', q5)] loop
+      begin execute v_text; ok := true;
+      exception when check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % accepted: %', v_check, v_text; end if;
+    end loop;
+    select count(*) into n from public.agent_questions where id = q5 and status = 'waiting' and answer_option is null and answered_at is null;
+    if n <> 1 then raise exception 'FAIL % a refused write changed the question', v_check; end if;
+    -- A consistent answered row is fine (nothing here is stricter than the functions).
+    update public.agent_questions set status = 'answered', answered_at = now(), answered_via = 'telegram', answer_text = 'by hand'
+     where id = q5;
+    get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % a consistent answered row was refused', v_check; end if;
+    -- A decided question never reopens and its answer never changes, for a direct write as for the function.
+    foreach v_text in array array[
+      format('update public.agent_questions set status = ''waiting'', answered_at = null, answered_via = null, answer_text = null where id = %L', q5),
+      format('update public.agent_questions set answer_text = ''changed'' where id = %L', q5),
+      format('update public.agent_questions set status = ''cancelled'', answered_at = null, answered_via = null, answer_text = null where id = %L', q5),
+      format('update public.agent_questions set status = ''waiting'', answered_at = null, answered_via = null, answer_option = null where id = %L', q3),
+      format('update public.agent_questions set answer_option = ''b'' where id = %L', q3),
+      format('update public.agent_questions set status = ''waiting'' where id = %L', q13),
+      format('update public.agent_questions set status = ''waiting'' where id = %L', q14)] loop
+      begin execute v_text; ok := true;
+      exception when others then ok := false; v_st := sqlstate;
+      end;
+      if ok or v_st <> '55000' then raise exception 'FAIL % a decided question was changed: "%" (ok=%, %)', v_check, v_text, ok, v_st; end if;
+    end loop;
+    select count(*) into n from public.agent_questions where id = q3 and status = 'answered' and answer_option = 'a' and answered_via = 'hq';
+    if n <> 1 then raise exception 'FAIL % the answer of q3 changed', v_check; end if;
+
+    -- What was asked cannot be rewritten: the owner answers the question he saw.
+    v_check := 'questions_content_frozen';
+    foreach v_text in array array[
+      format('update public.agent_questions set question = ''Another question?'' where id = %L', q1),
+      format('update public.agent_questions set context = ''other'' where id = %L', q1),
+      format('update public.agent_questions set agent = ''Someone else'' where id = %L', q1),
+      format('update public.agent_questions set kind = ''confirm'' where id = %L', q1),
+      format('update public.agent_questions set recommended = ''a'' where id = %L', q1),
+      format('update public.agent_questions set allow_text = false where id = %L', q1),
+      format('update public.agent_questions set asked_at = asked_at - interval ''1 day'' where id = %L', q1),
+      format('update public.agent_questions set options = options || ''[{"id":"d","label":"D"}]''::jsonb where id = %L', q1)] loop
+      begin execute v_text; ok := true;
+      exception when others then ok := false; v_st := sqlstate;
+      end;
+      if ok or v_st <> '55000' then raise exception 'FAIL % the content of a question was changed: "%" (ok=%, %)', v_check, v_text, ok, v_st; end if;
+    end loop;
+    -- The things around it may change: the schedule of a waiting question, the telegram ids, the bookkeeping.
+    update public.agent_questions set expires_at = now() + interval '3 days', nudge_at = now() + interval '2 days' where id = q1;
+    get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % the schedule of a waiting question could not move', v_check; end if;
+
+    -- ---------------------------------------------------------- not in the activity log
+    v_check := 'questions_not_logged';
+    select count(*) into n from public.activity_log where table_name in ('agent_questions', 'daily_plans');
+    if n <> 0 then raise exception 'FAIL % activity_log has % rows about questions or plans', v_check, n; end if;
+    select count(*) into n from public.activity_log
+     where row_id in (select id from public.agent_questions union select id from public.daily_plans);
+    if n <> 0 then raise exception 'FAIL % activity_log names % of their rows by id', v_check, n; end if;
+    select count(*) into n from pg_trigger
+     where tgrelid in ('public.agent_questions'::regclass, 'public.daily_plans'::regclass) and not tgisinternal
+       and tgname not in ('agent_questions_validate', 'agent_questions_updated_at', 'daily_plans_guard', 'daily_plans_updated_at');
+    if n <> 0 then raise exception 'FAIL % questions or plans have % unexpected triggers', v_check, n; end if;
+
+    -- ======================================================================== 011: daily plans
+    -- The morning plan Aziz SI writes for the owner. Owner only and only the person's own plan; written
+    -- through hq_save_daily_plan by service_role; a failed run never replaces a ready plan.
+    reset role;
+    insert into auth.users (id, aud, role, email) values (u_own2, 'authenticated', 'authenticated', 'rls-owner2@hq360.test');
+    insert into public.people (id, auth_user_id, name, telegram_username, telegram_user_id, language, is_owner) values
+      (p_own2, u_own2, 'Owner Two', 'rls_owner2', 999999990020, 'en', true);
+
+    v_check := 'plans_owner_reads_own';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    select to_jsonb(s) into v_row from public.hq_save_daily_plan(
+      p_owner, pl_d1, 'ready', E'First paragraph.\n\nSecond paragraph.', null, array['tasks', 'calendar', 'last-night-check'], 'aziz-si') s;
+    if v_row ->> 'status' <> 'ready' or v_row ->> 'body' <> E'First paragraph.\n\nSecond paragraph.'
+       or (v_row ->> 'error_note') is not null or v_row ->> 'written_by' <> 'aziz-si'
+       or v_row -> 'sources' <> '["tasks", "calendar", "last-night-check"]'::jsonb
+       or v_row ->> 'person_id' <> p_owner::text or v_row ->> 'plan_date' <> pl_d1::text then
+      raise exception 'FAIL % the saved plan is wrong: %', v_check, v_row;
+    end if;
+    -- Defaults: a null p_sources is an empty list, a blank p_by is aziz-si.
+    select to_jsonb(s) into v_row2 from public.hq_save_daily_plan(p_owner, pl_d4, 'ready', 'Defaults.', null, null, '  ') s;
+    if v_row2 -> 'sources' <> '[]'::jsonb or v_row2 ->> 'written_by' <> 'aziz-si' then
+      raise exception 'FAIL % defaults: %', v_check, v_row2;
+    end if;
+    -- Stored grants, RLS and the one policy.
+    if not (select relrowsecurity from pg_class where oid = 'public.daily_plans'::regclass) then
+      raise exception 'FAIL % row level security is off', v_check;
+    end if;
+    if has_table_privilege('anon', 'public.daily_plans', 'select,insert,update,delete,truncate,references,trigger') then
+      raise exception 'FAIL % anon holds a privilege on daily_plans', v_check;
+    end if;
+    select count(*) into n from pg_class c cross join lateral aclexplode(c.relacl) a
+     where c.oid = 'public.daily_plans'::regclass and a.grantee = 0;
+    if n <> 0 then raise exception 'FAIL % PUBLIC holds a privilege on daily_plans', v_check; end if;
+    if not has_table_privilege('authenticated', 'public.daily_plans', 'select')
+       or has_table_privilege('authenticated', 'public.daily_plans', 'insert,update,delete,truncate,references,trigger') then
+      raise exception 'FAIL % authenticated must hold select and nothing else', v_check;
+    end if;
+    if not has_table_privilege('service_role', 'public.daily_plans', 'select')
+       or not has_table_privilege('service_role', 'public.daily_plans', 'insert')
+       or not has_table_privilege('service_role', 'public.daily_plans', 'update')
+       or has_table_privilege('service_role', 'public.daily_plans', 'delete,truncate,references,trigger') then
+      raise exception 'FAIL % service_role must hold select, insert, update and nothing else', v_check;
+    end if;
+    select count(*) into n from pg_policies where schemaname = 'public' and tablename = 'daily_plans';
+    if n <> 1 then raise exception 'FAIL % daily_plans has % policies (want 1)', v_check, n; end if;
+    select count(*) into n from pg_policies
+     where schemaname = 'public' and tablename = 'daily_plans' and roles = array['authenticated']::name[] and cmd = 'SELECT'
+       and qual like '%hq_me()%' and qual like '%hq_is_owner()%';
+    if n <> 1 then raise exception 'FAIL % the policy is not "own plan and owner" select only', v_check; end if;
+    -- The owner reads his plan, as written.
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.daily_plans where person_id = p_owner and plan_date in (pl_d1, pl_d4);
+    if n <> 2 then raise exception 'FAIL % the owner sees % of his 2 plans', v_check, n; end if;
+    select count(*) into n from public.daily_plans
+     where person_id = p_owner and plan_date = pl_d1 and status = 'ready' and body = E'First paragraph.\n\nSecond paragraph.'
+       and sources = array['tasks', 'calendar', 'last-night-check'];
+    if n <> 1 then raise exception 'FAIL % the owner does not read the plan as written', v_check; end if;
+
+    v_check := 'plans_friend_sees_none';
+    foreach v_uid in array array[u_islom, u_f1, u_f2, u_none] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+      select count(*) into n from public.daily_plans;
+      if n <> 0 then raise exception 'FAIL % user % sees % plans', v_check, v_uid, n; end if;
+    end loop;
+    set local role anon;
+    perform set_config('request.jwt.claims', json_build_object('role', 'anon')::text, true);
+    foreach v_text in array array['select count(*) from public.daily_plans',
+                                  format('select public.hq_save_daily_plan(%L, %L, ''ready'', ''x'', null, null, null)', p_owner, pl_d2)] loop
+      begin execute v_text; ok := true;
+      exception when insufficient_privilege then ok := false;
+      end;
+      if ok then raise exception 'FAIL % anon ran "%"', v_check, v_text; end if;
+    end loop;
+    -- A plan cannot be written for a friend at all (nobody could read it, and it would be a way to keep
+    -- a friend's data in the owner's table), nor for somebody who does not exist.
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    foreach v_text in array array[
+      format('select public.hq_save_daily_plan(%L, %L, ''ready'', ''x'', null, null, null)', p_f1, pl_d2),
+      format('select public.hq_save_daily_plan(%L, %L, ''ready'', ''x'', null, null, null)', p_islom, pl_d2)] loop
+      begin execute v_text; ok := true;
+      exception when others then ok := false; v_msg := sqlerrm;
+      end;
+      if ok or v_msg <> 'person_not_owner' then raise exception 'FAIL % a plan for a non-owner: ok=% %', v_check, ok, v_msg; end if;
+    end loop;
+    begin perform public.hq_save_daily_plan(gen_random_uuid(), pl_d2, 'ready', 'x', null, null, null); ok := true;
+    exception when others then ok := false; v_msg := sqlerrm; end;
+    if ok or v_msg <> 'person_not_found' then raise exception 'FAIL % a plan for nobody: ok=% %', v_check, ok, v_msg; end if;
+    select count(*) into n from public.daily_plans where person_id in (p_f1, p_islom);
+    if n <> 0 then raise exception 'FAIL % a plan exists for a non-owner', v_check; end if;
+
+    v_check := 'plans_authenticated_cannot_write';
+    set local role authenticated;
+    foreach v_uid in array array[u_owner, u_islom, u_f1, u_f2, u_none] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+      foreach v_text in array array[
+        'insert into public.daily_plans default values',
+        'update public.daily_plans set body = ''hijack''',
+        'delete from public.daily_plans',
+        'truncate public.daily_plans',
+        format('select public.hq_save_daily_plan(%L, %L, ''ready'', ''x'', null, null, null)', p_owner, pl_d2)] loop
+        begin execute v_text; ok := true;
+        exception when insufficient_privilege then ok := false;
+        end;
+        if ok then raise exception 'FAIL % user % ran "%"', v_check, v_uid, v_text; end if;
+      end loop;
+    end loop;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    foreach v_text in array array['delete from public.daily_plans', 'truncate public.daily_plans'] loop
+      begin execute v_text; ok := true;
+      exception when insufficient_privilege then ok := false;
+      end;
+      if ok then raise exception 'FAIL % service_role ran "%"', v_check, v_text; end if;
+    end loop;
+    select count(*) into n from public.daily_plans where person_id = p_owner and plan_date = pl_d1 and body like 'First%';
+    if n <> 1 then raise exception 'FAIL % a plan was changed by someone who may not write', v_check; end if;
+
+    -- ---------------------------------------------------------- a failed run, then a good one
+    v_check := 'plans_upsert_replaces_failed';
+    select to_jsonb(s) into v_row from public.hq_save_daily_plan(p_owner, pl_d2, 'failed', null, 'calendar did not answer', array['tasks'], 'aziz-si') s;
+    if v_row ->> 'status' <> 'failed' or (v_row ->> 'body') is not null or v_row ->> 'error_note' <> 'calendar did not answer' then
+      raise exception 'FAIL % the failed plan: %', v_check, v_row;
+    end if;
+    -- Failed again: the newer note replaces the older one, still one row.
+    select to_jsonb(s) into v_row2 from public.hq_save_daily_plan(p_owner, pl_d2, 'failed', null, 'tasks did not answer either', null, 'aziz-si') s;
+    if v_row2 ->> 'id' <> v_row ->> 'id' or v_row2 ->> 'error_note' <> 'tasks did not answer either' or v_row2 -> 'sources' <> '[]'::jsonb then
+      raise exception 'FAIL % a second failure: %', v_check, v_row2;
+    end if;
+    -- Then the retry works: the same row becomes the ready plan and the error is gone.
+    select to_jsonb(s) into v_row2 from public.hq_save_daily_plan(p_owner, pl_d2, 'ready', 'Good morning.', null, array['tasks', 'calendar'], 'aziz-si') s;
+    if v_row2 ->> 'id' <> v_row ->> 'id' or v_row2 ->> 'status' <> 'ready' or v_row2 ->> 'body' <> 'Good morning.'
+       or (v_row2 ->> 'error_note') is not null or v_row2 -> 'sources' <> '["tasks", "calendar"]'::jsonb then
+      raise exception 'FAIL % the retry: %', v_check, v_row2;
+    end if;
+    select count(*) into n from public.daily_plans where person_id = p_owner and plan_date = pl_d2;
+    if n <> 1 then raise exception 'FAIL % % rows for one person and day', v_check, n; end if;
+    -- A later ready plan replaces an earlier ready one (a re-run).
+    select to_jsonb(s) into v_row2 from public.hq_save_daily_plan(p_owner, pl_d2, 'ready', 'Good morning, updated.', null, array['tasks'], 'aziz-si') s;
+    if v_row2 ->> 'body' <> 'Good morning, updated.' or v_row2 ->> 'id' <> v_row ->> 'id' then
+      raise exception 'FAIL % a ready plan was not replaced by a later ready plan: %', v_check, v_row2;
+    end if;
+
+    v_check := 'plans_failed_never_overwrites_ready';
+    select to_jsonb(p) into v_row from public.daily_plans p where person_id = p_owner and plan_date = pl_d1;
+    select to_jsonb(s) into v_row2 from public.hq_save_daily_plan(p_owner, pl_d1, 'failed', null, 'a later run failed', array['tasks'], 'aziz-si') s;
+    if v_row2 ->> 'status' <> 'ready' or v_row2 ->> 'body' <> E'First paragraph.\n\nSecond paragraph.' or (v_row2 ->> 'error_note') is not null then
+      raise exception 'FAIL % the returned row is not the ready plan: %', v_check, v_row2;
+    end if;
+    if (select to_jsonb(p) from public.daily_plans p where person_id = p_owner and plan_date = pl_d1) is distinct from v_row then
+      raise exception 'FAIL % a failed run changed the ready plan', v_check;
+    end if;
+    -- Also by a direct write (the connector can do that): refused. A person or day cannot move either.
+    begin update public.daily_plans set status = 'failed', body = null, error_note = 'x' where person_id = p_owner and plan_date = pl_d1; ok := true;
+    exception when others then ok := false; v_st := sqlstate; end;
+    if ok or v_st <> '55000' then raise exception 'FAIL % a direct update replaced a ready plan with a failed one (% %)', v_check, ok, v_st; end if;
+    begin update public.daily_plans set plan_date = pl_d3 where person_id = p_owner and plan_date = pl_d1; ok := true;
+    exception when others then ok := false; v_st := sqlstate; end;
+    if ok or v_st <> '55000' then raise exception 'FAIL % a plan was moved to another day (% %)', v_check, ok, v_st; end if;
+    begin update public.daily_plans set person_id = p_own2 where person_id = p_owner and plan_date = pl_d1; ok := true;
+    exception when others then ok := false; v_st := sqlstate; end;
+    if ok or v_st <> '55000' then raise exception 'FAIL % a plan was moved to another person (% %)', v_check, ok, v_st; end if;
+
+    v_check := 'plans_status_body_consistency';
+    -- Through the function ...
+    foreach v_text in array array[
+      format('select public.hq_save_daily_plan(%L, %L, ''ready'', null, null, null, null)', p_owner, pl_d3),
+      format('select public.hq_save_daily_plan(%L, %L, ''ready'', ''   '', null, null, null)', p_owner, pl_d3),
+      format('select public.hq_save_daily_plan(%L, %L, ''ready'', '''', null, null, null)', p_owner, pl_d3),
+      format('select public.hq_save_daily_plan(%L, %L, ''failed'', ''some text'', ''why'', null, null)', p_owner, pl_d3),
+      format('select public.hq_save_daily_plan(%L, %L, ''ready'', ''text'', ''an error on a ready plan'', null, null)', p_owner, pl_d3),
+      format('select public.hq_save_daily_plan(%L, %L, ''weird'', ''text'', null, null, null)', p_owner, pl_d3),
+      format('select public.hq_save_daily_plan(%L, %L, null, ''text'', null, null, null)', p_owner, pl_d3),
+      format('select public.hq_save_daily_plan(%L, %L, ''ready'', %L, null, null, null)', p_owner, pl_d3, repeat('x', 4001)),
+      format('select public.hq_save_daily_plan(%L, %L, ''failed'', null, %L, null, null)', p_owner, pl_d3, repeat('x', 301)),
+      format('select public.hq_save_daily_plan(%L, %L, ''ready'', ''text'', null, null, %L)', p_owner, pl_d3, repeat('x', 41))] loop
+      begin execute v_text; ok := true;
+      exception when check_violation or not_null_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % accepted: %', v_check, v_text; end if;
+    end loop;
+    begin perform public.hq_save_daily_plan(p_owner, null, 'ready', 'text', null, null, null); ok := true;
+    exception when not_null_violation then ok := false; end;
+    if ok then raise exception 'FAIL % a plan without a date was accepted', v_check; end if;
+    -- ... and by a direct insert.
+    foreach v_text in array array[
+      format('(person_id, plan_date, status, body) values (%L, %L, ''ready'', null)', p_owner, pl_d3),
+      format('(person_id, plan_date, status, body) values (%L, %L, ''ready'', ''  '')', p_owner, pl_d3),
+      format('(person_id, plan_date, status, body) values (%L, %L, ''failed'', ''text'')', p_owner, pl_d3),
+      format('(person_id, plan_date, status, body, error_note) values (%L, %L, ''ready'', ''text'', ''err'')', p_owner, pl_d3),
+      format('(person_id, plan_date, status) values (%L, %L, ''done'')', p_owner, pl_d3),
+      format('(person_id, plan_date, status, body, written_by) values (%L, %L, ''ready'', ''text'', '''')', p_owner, pl_d3)] loop
+      begin execute 'insert into public.daily_plans ' || v_text; ok := true;
+      exception when check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % accepted: insert % ', v_check, v_text; end if;
+    end loop;
+    select count(*) into n from public.daily_plans where person_id = p_owner and plan_date = pl_d3;
+    if n <> 0 then raise exception 'FAIL % a refused plan left a row', v_check; end if;
+    -- The limits are allowed: 4000 characters, a 300-character note, a 40-character author.
+    perform public.hq_save_daily_plan(p_owner, pl_d3, 'ready', repeat('x', 4000), null, null, repeat('a', 40));
+    perform public.hq_save_daily_plan(p_own2, pl_d3, 'failed', null, repeat('e', 300), null, null);
+    select count(*) into n from public.daily_plans
+     where (person_id = p_owner and plan_date = pl_d3 and char_length(body) = 4000 and char_length(written_by) = 40)
+        or (person_id = p_own2 and plan_date = pl_d3 and status = 'failed' and char_length(error_note) = 300);
+    if n <> 2 then raise exception 'FAIL % a plan at the limits was not stored', v_check; end if;
+    -- A plan goes away with its person, not with anything else (the cascade is in the table definition).
+    select count(*) into n from pg_constraint
+     where conrelid = 'public.daily_plans'::regclass and contype = 'f' and confdeltype = 'c' and confrelid = 'public.people'::regclass;
+    if n <> 1 then raise exception 'FAIL % plans do not follow their person on delete', v_check; end if;
+
+    -- ---------------------------------------------------------- one owner never sees another's plan
+    v_check := 'plans_person_isolation';
+    perform public.hq_save_daily_plan(p_own2, pl_d1, 'ready', 'The other owner''s plan.', null, array['tasks'], 'aziz-si');
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.daily_plans where plan_date = pl_d1 and person_id in (p_owner, p_own2);
+    if n <> 1 then raise exception 'FAIL % the owner sees % plans for the day (want only his own)', v_check, n; end if;
+    select count(*) into n from public.daily_plans where person_id = p_own2;
+    if n <> 0 then raise exception 'FAIL % the owner reads the other owner''s plans', v_check; end if;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_own2, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.daily_plans where plan_date = pl_d1 and person_id in (p_owner, p_own2);
+    if n <> 1 then raise exception 'FAIL % the second owner sees % plans for the day (want only his own)', v_check, n; end if;
+    select count(*) into n from public.daily_plans where person_id = p_own2 and plan_date = pl_d1 and body = 'The other owner''s plan.';
+    if n <> 1 then raise exception 'FAIL % the second owner does not see his own plan', v_check; end if;
+    select count(*) into n from public.daily_plans where person_id = p_owner;
+    if n <> 0 then raise exception 'FAIL % the second owner reads the first owner''s plans', v_check; end if;
+    -- Both questions and plans: the second owner is an owner, so he reads questions (the table has one
+    -- owner role, by design) but cannot write them.
+    select count(*) into n from public.agent_questions where id = q1;
+    if n <> 1 then raise exception 'FAIL % an owner does not see the questions', v_check; end if;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+  end;
+
+
   raise exception 'TESTS_OK';
 exception when others then
   if sqlerrm = 'TESTS_OK' or sqlerrm like 'FAIL %' then
