@@ -288,6 +288,7 @@ export const ru: Record<keyof typeof en, string> = {
   'fin.uncategorised': 'Без категории',
   'fin.whereEmpty': 'В этом месяце трат по картам нет.',
   'fin.lastFull': 'Весь {month}: {amount}',
+  'fin.catPrev': '1–{day} {month}: {amount}',
   'fin.showAllCats': 'Показать все категории ({n})',
   'fin.kinds': 'На картах {card} · наличные {cash} · накопления {savings}',
   'fin.unknownSide': 'другая карта',

@@ -329,7 +329,7 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
                         <span className={r.category ? 'fin-bar-fill' : 'fin-bar-fill is-none'} style={{ width: `${Math.round((r.amount / maxCat) * 100)}%` }} />
                       </div>
                       {r.previous > 0 && (
-                        <div className="fin-cat-meta tnum">{`${prevName}: ${formatMoney(r.previous, 'UZS', lang, { compact: true })}${d === null ? '' : ` (${d > 0 ? '+' : ''}${d}%)`}`}</div>
+                        <div className="fin-cat-meta tnum">{`${t('fin.catPrev', { day: throughDay, month: prevName, amount: formatMoney(r.previous, 'UZS', lang, { compact: true }) })}${d === null ? '' : ` (${d > 0 ? '+' : ''}${d}%)`}`}</div>
                       )}
                     </li>
                   );

@@ -77,3 +77,14 @@ the Projects view under "Personal"; another reason to keep that order.) The fill
 ### As built (test version)
 `hq_record_payment` has no `balance_after` (not built; Aziz SI sends the balance with `hq_set_balance`). Tools are in
 `mcp/src/financeTools.ts`, the work is done by the database functions `hq_fin_*` in migration 015 (service_role only).
+
+### When the owner has changed an entry (v2.3)
+Azizbek can turn a saved payment into a transfer between his accounts, or a transfer back into a payment. The external id
+goes with it. If you then repeat the call (a retry, or the second side of a transfer that he already turned into a
+payment), HQ treats it as his decision: it changes nothing, creates no account, no fee entry and no second row, and
+answers with a success, not an error, so you do not retry:
+* `hq_record_payment` -> `{ entry: null, transfer_id, already_existed: true, changed_by_owner: true, created_account: false }`
+* `hq_record_transfer` / `hq_exchange` -> `{ transfer_id: null, entry_id, complete: false, already_existed: true, changed_by_owner: true, filled: [] }`
+
+Stop sending that external id; do not try to "fix" it. (Known edge: a transfer he turned back into income through its
+receiving side, then a repeated payment of kind spend, is a `conflict`: the owner's rows differ from the mail.)

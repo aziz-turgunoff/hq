@@ -3248,6 +3248,122 @@ begin
     -- a half transfer waits and moves nothing it does not know
     select count(*) into n from public.money_transfers where external_id = 'fin-tr-2' and from_account_id is not null and to_account_id is not null;
     if n <> 1 then raise exception 'FAIL % the half transfer is not complete in the table', v_check; end if;
+
+    -- ---- the owner converts, then the agent retries: nothing is saved twice (the owner has decided)
+    v_check := 'finance_retry_after_conversion';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    -- (a) payment saved, owner turns it into a transfer, agent repeats the payment
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-cv-1', 'kind', 'spend', 'amount', 70000,
+      'occurred_at', '2026-12-24T10:00:00+05:00', 'shop', 'Conv shop', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS')));
+    v_id := (v_j->'entry'->>'id')::uuid;
+    reset role;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    perform public.hq_entry_to_transfer(v_id, a_oth, null);
+    reset role;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-cv-1', 'kind', 'spend', 'amount', 70000,
+      'occurred_at', '2026-12-24T10:00:00+05:00', 'shop', 'Conv shop', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS')));
+    if (v_j->>'already_existed')::boolean is not true or (v_j->>'changed_by_owner')::boolean is not true then
+      raise exception 'FAIL % payment retry after conversion: %', v_check, v_j;
+    end if;
+    reset role;
+    select count(*) into n from public.money_entries where external_id = 'fin-cv-1';
+    if n <> 0 then raise exception 'FAIL % the retried payment made a second entry (%)', v_check, n; end if;
+    select count(*) into n from public.money_transfers where external_id = 'fin-cv-1';
+    if n <> 1 then raise exception 'FAIL % the owner''s transfer is gone (%)', v_check, n; end if;
+    -- (a2) a retry for a payment on a card never seen before must not create that card either
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-cv-1', 'kind', 'spend', 'amount', 70000,
+      'occurred_at', '2026-12-24T10:00:00+05:00', 'shop', 'Conv shop', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '9191', 'currency', 'UZS')));
+    reset role;
+    select count(*) into n from public.money_accounts where last4 = '9191';
+    if n <> 0 then raise exception 'FAIL % a retry after conversion created an account', v_check; end if;
+
+    -- (b) transfer saved, owner turns it into spending, agent repeats the transfer
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-cv-2', 'occurred_at', '2026-12-24T11:00:00+05:00',
+      'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 80000,
+      'to', jsonb_build_object('last4', '6262', 'currency', 'UZS'), 'to_amount', 80000));
+    v_id := (v_j->>'transfer_id')::uuid;
+    reset role;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    perform public.hq_transfer_to_entry(v_id, 'from', null, null);
+    reset role;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-cv-2', 'occurred_at', '2026-12-24T11:00:00+05:00',
+      'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 80000,
+      'to', jsonb_build_object('last4', '6262', 'currency', 'UZS'), 'to_amount', 80000));
+    if (v_j->>'already_existed')::boolean is not true or (v_j->>'changed_by_owner')::boolean is not true then
+      raise exception 'FAIL % transfer retry after conversion: %', v_check, v_j;
+    end if;
+    reset role;
+    select count(*) into n from public.money_transfers where external_id = 'fin-cv-2';
+    if n <> 0 then raise exception 'FAIL % the retried transfer came back (%)', v_check, n; end if;
+    select count(*) into n from public.money_entries where external_id = 'fin-cv-2';
+    if n <> 1 then raise exception 'FAIL % the owner''s entry is not the only one (%)', v_check, n; end if;
+
+    -- (c) one side saved, owner turns it into spending, the second side arrives later
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-cv-3', 'occurred_at', '2026-12-24T12:00:00+05:00',
+      'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 90000));
+    v_id := (v_j->>'transfer_id')::uuid;
+    reset role;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    perform public.hq_transfer_to_entry(v_id, 'from', null, null);
+    reset role;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-cv-3', 'occurred_at', '2026-12-24T12:00:00+05:00',
+      'to', jsonb_build_object('last4', '8484', 'currency', 'UZS'), 'to_amount', 90000));
+    if (v_j->>'already_existed')::boolean is not true or (v_j->>'changed_by_owner')::boolean is not true then
+      raise exception 'FAIL % second side after conversion: %', v_check, v_j;
+    end if;
+    reset role;
+    select count(*) into n from public.money_transfers where external_id = 'fin-cv-3';
+    if n <> 0 then raise exception 'FAIL % the second side made a transfer again (%)', v_check, n; end if;
+    select count(*) into n from public.money_accounts where last4 = '8484';
+    if n <> 0 then raise exception 'FAIL % the second side created an account', v_check; end if;
+
+    -- (d) the same with a fee: no second fee entry
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-cv-4', 'occurred_at', '2026-12-24T13:00:00+05:00',
+      'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 100500,
+      'to', jsonb_build_object('last4', '6262', 'currency', 'UZS'), 'to_amount', 100000, 'fee', jsonb_build_object('amount', 500)));
+    v_id := (v_j->>'transfer_id')::uuid;
+    reset role;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    perform public.hq_transfer_to_entry(v_id, 'from', null, null);
+    reset role;
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-cv-4', 'occurred_at', '2026-12-24T13:00:00+05:00',
+      'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 100500,
+      'to', jsonb_build_object('last4', '6262', 'currency', 'UZS'), 'to_amount', 100000, 'fee', jsonb_build_object('amount', 500)));
+    if (v_j->>'changed_by_owner')::boolean is not true then raise exception 'FAIL % transfer with fee retried after conversion: %', v_check, v_j; end if;
+    reset role;
+    select count(*) into n from public.money_entries where external_id = 'fin-cv-4:fee';
+    if n <> 1 then raise exception 'FAIL % the fee was saved again (%)', v_check, n; end if;
+    select count(*) into n from public.money_transfers where external_id = 'fin-cv-4';
+    if n <> 0 then raise exception 'FAIL % the transfer with a fee came back (%)', v_check, n; end if;
+    -- an exchange follows the same path (it calls record_transfer)
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_exchange(jsonb_build_object('external_id', 'fin-ex-1', 'occurred_at', '2026-12-24T09:00:00+05:00',
+      'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417'), 'from', jsonb_build_object('amount', 1215000, 'currency', 'UZS'),
+      'to', jsonb_build_object('amount', 100, 'currency', 'USD')));
+    if (v_j->>'already_existed')::boolean is not true then raise exception 'FAIL % exchange repeat: %', v_check, v_j; end if;
+    reset role;
     perform set_config('request.jwt.claims', '', true);
   end;
 

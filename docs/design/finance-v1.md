@@ -48,7 +48,7 @@ added; if there are any, the figure is an **estimate** and is labelled so. No sn
 guess presented as a bank figure).
 
 Transfers: `hq_entry_to_transfer` turns a wrongly saved entry into a transfer (other card; other amount when the
-currency differs) and `hq_transfer_to_entry` turns it back. The entry's external id moves with it, so an agent retry
+currency differs) and `hq_transfer_to_entry` turns it back. The entry's external id moves with it, and both agent functions look in the other table too (an owner conversion is a decision: they change nothing, create nothing and answer `already_existed` + `changed_by_owner`), so an agent retry
 cannot add it twice.
 
 ## What changes in existing code

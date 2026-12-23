@@ -286,6 +286,7 @@ export const en = {
   'fin.uncategorised': 'No category',
   'fin.whereEmpty': 'No spending on your cards this month.',
   'fin.lastFull': 'Whole {month}: {amount}',
+  'fin.catPrev': '1–{day} {month}: {amount}',
   'fin.showAllCats': 'Show all {n} categories',
   'fin.kinds': 'On cards {card} · cash {cash} · savings {savings}',
   'fin.unknownSide': 'other card',

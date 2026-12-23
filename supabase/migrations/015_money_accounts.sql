@@ -402,6 +402,7 @@ declare
   v_acc    uuid;
   v_new    boolean;
   v_acc_cur text;
+  v_tr     uuid;
   e        public.money_entries;
 begin
   perform public.hq_fin_caller_check();
@@ -423,6 +424,13 @@ begin
       raise exception 'conflict' using errcode = '23505', detail = 'an entry with this external_id exists with other values';
     end if;
     return jsonb_build_object('entry', to_jsonb(e), 'category', e.category, 'created_account', false, 'already_existed', true);
+  end if;
+  -- the owner may have turned this payment into a transfer: that is his decision, so nothing is saved again, no
+  -- account is created, and the answer is a success (an error would make the agent retry for ever)
+  select id into v_tr from public.money_transfers where created_by = v_owner and external_id = v_ext;
+  if found then
+    return jsonb_build_object('entry', null, 'transfer_id', v_tr, 'category', null, 'created_account', false,
+                              'already_existed', true, 'changed_by_owner', true);
   end if;
 
   select a.account_id, a.created into v_acc, v_new from public.hq_fin_account(p->'account', 'auto', true) a;
@@ -492,6 +500,7 @@ declare
   v_to_cur text;
   v_filled text[] := '{}';
   v_now_fee boolean := false;
+  oe       public.money_entries;
 begin
   perform public.hq_fin_caller_check();
   v_owner := public.hq_fin_owner();
@@ -507,6 +516,16 @@ begin
   if v_at is null then raise exception 'bad_input' using detail = 'occurred_at', errcode = '22023'; end if;
   if (v_fa is not null and v_fa <= 0) or (v_ta is not null and v_ta <= 0) or (v_fee is not null and v_fee <= 0) then
     raise exception 'bad_input' using detail = 'amounts must be above zero', errcode = '22023';
+  end if;
+  -- the owner may have turned this transfer into a payment (hq_transfer_to_entry keeps the external id): that is his
+  -- decision, so nothing is saved or filled in, no account is created (a late second side included), and the answer is
+  -- a success. Checked before any account is touched.
+  if not exists (select 1 from public.money_transfers where created_by = v_owner and external_id = v_ext) then
+    select * into oe from public.money_entries where created_by = v_owner and external_id = v_ext and account_id is not null;
+    if found then
+      return jsonb_build_object('transfer_id', null, 'entry_id', oe.id, 'complete', false, 'already_existed', true,
+                                'changed_by_owner', true, 'filled', '[]'::jsonb);
+    end if;
   end if;
   if (p ? 'from') and p->'from' is not null and jsonb_typeof(p->'from') = 'object' then
     if v_fa is null then raise exception 'bad_input' using detail = 'from needs from_amount', errcode = '22023'; end if;
