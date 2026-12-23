@@ -35,6 +35,8 @@ const WORDS = {
     overdue: 'Overdue',
     waiting: 'Waiting on others',
     upcoming: 'Next days',
+    doing: 'In progress',
+    undated: (n: number) => (n === 1 ? '1 more open task has no date.' : `${n} more open tasks have no date.`),
     clear: 'Nothing due today and nothing overdue.',
     more: (n: number) => `+${n} more`,
     late: (n: number) => (n === 1 ? '1 day late' : `${n} days late`),
@@ -47,6 +49,8 @@ const WORDS = {
     overdue: 'Просрочено',
     waiting: 'Ждёте от других',
     upcoming: 'Ближайшие дни',
+    doing: 'В работе',
+    undated: (n: number) => `Ещё без срока: ${n}.`,
     clear: 'На сегодня ничего нет, просроченного тоже.',
     more: (n: number) => `ещё ${n}`,
     late: (n: number) => `опоздание ${n} дн.`,
@@ -99,6 +103,14 @@ export function buildMorningSummary(board: MorningBoard, now: Date, opts: { test
     tasks: d.items.filter((i) => i.kind === 'mine').map((i) => i.task),
   }));
 
+  // Beyond the dated lists: what is in progress, then how many open tasks have no date at all.
+  const listed = new Set([...todayList, ...overdue, ...waiting, ...upcoming.flatMap((d) => d.tasks)].map((t) => t.id));
+  const mineElsewhere = [...plan.none, ...plan.later, ...plan.days.slice(UPCOMING_DAYS).flatMap((d) => d.items)]
+    .filter((i) => i.kind === 'mine' && !listed.has(i.task.id))
+    .map((i) => i.task);
+  const doing = mineElsewhere.filter((t) => t.status === 'doing');
+  const undated = plan.none.filter((i) => i.kind === 'mine' && !listed.has(i.task.id) && i.task.status !== 'doing').length;
+
   const where = (t: Task) => (t.project_id ? projects.get(t.project_id)?.name : null);
   const line = (t: Task, extra: (string | null | undefined)[] = []) => {
     const bits = [where(t), ...extra].filter((x): x is string => !!x);
@@ -130,10 +142,11 @@ export function buildMorningSummary(board: MorningBoard, now: Date, opts: { test
       out.push(cap(fmt(lang, d.date, { weekday: 'short', day: 'numeric', month: 'short' })), ...list(d.tasks, (t) => line(t)));
     }
   }
+  if (doing.length) out.push('', `🔄 ${w.doing} (${doing.length})`, ...list(doing, (t) => line(t)));
+  if (undated) out.push('', `📥 ${w.undated(undated)}`);
   out.push('', w.off);
 
   let text = out.join('\n');
   if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT - 1)}…`;
-  const ids = new Set([...todayList, ...overdue, ...waiting, ...next.flatMap((d) => d.tasks)].map((t) => t.id));
-  return { text, count: ids.size };
+  return { text, count: listed.size + doing.length };
 }

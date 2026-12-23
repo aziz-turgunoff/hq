@@ -64,8 +64,9 @@ describe('buildMorningSummary', () => {
     expect(s.text).toContain('⏳ Ждёте от других (1)\n• Design review — Kadr · Friend One');
     expect(s.text).toContain('🗓 Ближайшие дни');
     expect(s.text).toContain('• Plan sprint — Kadr');
-    // An undated task is not on any of these lists, and the handed-out task is not "mine".
+    // An undated task is only counted, and the handed-out task is not "mine".
     expect(s.text).not.toContain('Someday');
+    expect(s.text).toContain('📥 Ещё без срока: 1.');
     expect(s.text.match(/Design review/g)).toHaveLength(1);
     expect(s.text).toContain('Отключить: HQ → Настройки → Утренняя сводка.');
     expect(s.count).toBe(4);
@@ -90,6 +91,26 @@ describe('buildMorningSummary', () => {
     expect(s.text).toContain('✅ Nothing due today and nothing overdue.');
     expect(s.text).not.toContain('Later');
     expect(s.count).toBe(0);
+  });
+
+  it('lists_tasks_in_progress_and_counts_undated_ones', () => {
+    const s = buildMorningSummary(
+      board(
+        [
+          task({ title: 'Building the bot', status: 'doing' }),
+          task({ title: 'Idea one' }),
+          task({ title: 'Idea two' }),
+          task({ title: 'Due later, doing', status: 'doing', due_date: '2027-03-01' }),
+        ],
+        { language: 'en' },
+      ),
+      NOW,
+    );
+    expect(s.text).toContain('✅ Nothing due today and nothing overdue.');
+    expect(s.text).toContain('🔄 In progress (2)\n• Building the bot — Kadr\n• Due later, doing — Kadr');
+    expect(s.text).toContain('📥 2 more open tasks have no date.');
+    expect(s.text).not.toContain('Idea one');
+    expect(s.count).toBe(2);
   });
 
   it('marks_a_test_send_and_caps_long_sections', () => {
