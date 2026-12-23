@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import type { Language } from '../../../shared/types';
+import { ToggleRow } from '../components/TaskSheet';
 import { t, useLang } from '../i18n';
 import { useAuth } from '../lib/auth';
 import { MCP_URL } from '../lib/connect';
+import { setMyMorningSummary } from '../lib/data';
 import { promptInstall, useInstall } from '../lib/install';
-import { inTelegram } from '../lib/telegram';
+import { getTelegram, inTelegram } from '../lib/telegram';
 import { Avatar, Button, ListGroup, ListRow, Logo, PageShell, SegmentedControl, Sheet, useToast } from '../ui';
 
 function buildDate(lang: Language): string {
@@ -35,11 +37,28 @@ export function AboutSheet({ open, onClose }: { open: boolean; onClose: () => vo
 }
 
 export default function Settings() {
-  const { me, signOut } = useAuth();
+  const { me, signOut, refreshMe } = useAuth();
   const { lang, setLang } = useLang();
   const { canInstall, installed } = useInstall();
   const toast = useToast();
   const [about, setAbout] = useState(false);
+  // The switch shows the pick at once; a failed save puts it back.
+  const [morning, setMorning] = useState<boolean | null>(null);
+  const morningOn = morning ?? !!me?.morning_summary;
+
+  async function toggleMorning(on: boolean) {
+    setMorning(on);
+    // Inside the Mini App, let the bot write to this chat (a person who never pressed Start).
+    if (on) getTelegram()?.requestWriteAccess?.();
+    try {
+      await setMyMorningSummary(on);
+      toast.show({ message: t(on ? 'settings.morningOn' : 'settings.morningOff'), icon: 'check' });
+      await refreshMe();
+    } catch {
+      setMorning(!on);
+      toast.show({ message: t('settings.morningSaveFailed'), tone: 'error', icon: 'alert' });
+    }
+  }
 
   async function copyMcpUrl() {
     try {
@@ -95,6 +114,10 @@ export default function Settings() {
             </span>
           }
         />
+      </ListGroup>
+
+      <ListGroup footer={t('settings.morningHint')}>
+        <ToggleRow label={t('settings.morning')} checked={morningOn} disabled={!me} onChange={(v) => void toggleMorning(v)} />
       </ListGroup>
 
       {/* Hosted MCP connector: everyone in HQ can add it to their own AI app (lib/connect.ts). */}

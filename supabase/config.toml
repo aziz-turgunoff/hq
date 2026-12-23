@@ -17,3 +17,8 @@ verify_jwt = false
 # must reach the function without a token. It verifies every bearer token itself (getClaims).
 [functions.mcp]
 verify_jwt = false
+
+# Morning summary: called by pg_cron (013) with the shared secret header x-hq-cron, no user JWT.
+# The function checks the secret itself and refuses everything else.
+[functions.morning-summary]
+verify_jwt = false

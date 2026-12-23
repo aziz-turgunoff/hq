@@ -50,6 +50,8 @@ export interface Person {
   is_owner: boolean;
   can_create_projects: boolean;
   active: boolean;
+  /** the daily Telegram summary of their own board is on (012); missing before 012 is applied */
+  morning_summary?: boolean;
   created_at: Timestamp;
 }
 

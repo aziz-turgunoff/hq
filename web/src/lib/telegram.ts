@@ -35,6 +35,8 @@ export interface TelegramWebApp {
   setBottomBarColor?(color: string): void;
   disableVerticalSwipes?(): void;
   onEvent(event: 'themeChanged', cb: () => void): void;
+  /** Bot API 6.9+: asks the user to let the bot message them (the morning summary needs it). */
+  requestWriteAccess?(cb?: (granted: boolean) => void): void;
   HapticFeedback?: {
     impactOccurred(style: 'light' | 'medium' | 'heavy' | 'rigid' | 'soft'): void;
     notificationOccurred(type: 'error' | 'success' | 'warning'): void;
