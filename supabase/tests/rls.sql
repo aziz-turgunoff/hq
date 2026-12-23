@@ -2891,6 +2891,366 @@ begin
   end;
 
 
+
+  -- ======================================================================== 015: money accounts, balances, transfers
+  -- Owner only. Islom (co-founder of pr1), friends, a user outside HQ, anon and the morning summary see nothing; a
+  -- card entry has no project, so project money cannot contain it; the agent functions run for service_role only and
+  -- follow the agreed rules (idempotent by external_id, never guess).
+  declare
+    a_uzs constant uuid := 'e0000000-0000-4000-8000-000000000150';
+    a_usd constant uuid := 'e0000000-0000-4000-8000-000000000151';
+    a_oth constant uuid := 'e0000000-0000-4000-8000-000000000152';
+    e_one constant uuid := 'e0000000-0000-4000-8000-000000000153';
+    e_two constant uuid := 'e0000000-0000-4000-8000-000000000154';
+    e_prj constant uuid := 'e0000000-0000-4000-8000-000000000155';
+    v_j   jsonb;
+    v_j2  jsonb;
+    v_id  uuid;
+    v_id2 uuid;
+    v_board_f jsonb;
+    v_amt numeric;
+    v_cat text;
+  begin
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+
+    -- fixtures written by the superuser
+    insert into public.money_accounts (id, name, bank, bank_name, kind, currency, last4, tracking, created_by)
+    values (a_uzs, 'FINMARK card', 'fixbank', 'FINMARK Bank', 'card', 'UZS', '9001', 'auto', p_owner),
+           (a_usd, 'FINMARK card', 'fixbank', 'FINMARK Bank', 'card', 'USD', '9001', 'auto', p_owner),
+           (a_oth, 'FINMARK other', 'fixbank', 'FINMARK Bank', 'card', 'UZS', '9002', 'hand', p_owner);
+    insert into public.money_balances (account_id, amount, as_of, source, created_by)
+    values (a_uzs, 123456789, now(), 'bank', p_owner);
+    insert into public.money_entries (id, project_id, kind, amount, currency, entry_date, created_by, account_id, payee, occurred_at, note)
+    values (e_one, null, 'spend', 55000, 'UZS', fx_date, p_owner, a_uzs, 'FINMARK Shop', now(), 'FINMARK card payment');
+    insert into public.money_transfers (from_account_id, to_account_id, from_amount, to_amount, occurred_at, entry_date, created_by, note)
+    values (a_uzs, a_oth, 777000, 777000, now(), fx_date, p_owner, 'FINMARK transfer');
+
+    v_check := 'finance_shape_rules';
+    begin
+      insert into public.money_entries (project_id, kind, amount, currency, entry_date, created_by, account_id)
+      values (pr1, 'spend', 1, 'UZS', fx_date, p_owner, a_uzs);
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % a card entry was saved with a project', v_check; end if;
+    begin
+      insert into public.money_entries (project_id, kind, amount, currency, entry_date, created_by, account_id)
+      values (null, 'spend', 1, 'USD', fx_date, p_owner, a_uzs);
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % a dollar entry was saved on a so''m account', v_check; end if;
+    begin
+      insert into public.money_transfers (from_account_id, to_account_id, from_amount, to_amount, entry_date, created_by)
+      values (null, null, null, null, fx_date, p_owner);
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % a transfer with no side was saved', v_check; end if;
+    begin
+      insert into public.money_transfers (from_account_id, to_account_id, from_amount, to_amount, entry_date, created_by)
+      values (a_uzs, a_oth, 100, 99, fx_date, p_owner);
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % unequal amounts inside one currency were accepted', v_check; end if;
+    -- two currencies may differ
+    insert into public.money_transfers (from_account_id, to_account_id, from_amount, to_amount, entry_date, created_by)
+    values (a_uzs, a_usd, 1215000, 100, fx_date, p_owner);
+
+    v_check := 'finance_owner_sees_it';
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.money_accounts where id in (a_uzs, a_usd, a_oth);
+    if n <> 3 then raise exception 'FAIL % the owner sees % of 3 accounts', v_check, n; end if;
+    select count(*) into n from public.money_balances where account_id = a_uzs;
+    if n < 1 then raise exception 'FAIL % the owner does not see his balance', v_check; end if;
+    select count(*) into n from public.money_transfers where note = 'FINMARK transfer';
+    if n <> 1 then raise exception 'FAIL % the owner does not see his transfer', v_check; end if;
+    select count(*) into n from public.money_entries where id = e_one;
+    if n <> 1 then raise exception 'FAIL % the owner does not see his card entry', v_check; end if;
+
+    v_check := 'finance_others_see_nothing';
+    foreach v_uuid in array array[u_islom, u_f1, u_f2, u_none] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uuid, 'role', 'authenticated')::text, true);
+      select count(*) into n from public.money_accounts;
+      if n <> 0 then raise exception 'FAIL % % sees % accounts', v_check, v_uuid, n; end if;
+      select count(*) into n from public.money_balances;
+      if n <> 0 then raise exception 'FAIL % % sees % balances', v_check, v_uuid, n; end if;
+      select count(*) into n from public.money_transfers;
+      if n <> 0 then raise exception 'FAIL % % sees % transfers', v_check, v_uuid, n; end if;
+      select count(*) into n from public.money_shop_categories;
+      if n <> 0 then raise exception 'FAIL % % sees % remembered shops', v_check, v_uuid, n; end if;
+      select count(*) into n from public.money_entries where account_id is not null or note like 'FINMARK%';
+      if n <> 0 then raise exception 'FAIL % % sees % card entries', v_check, v_uuid, n; end if;
+      -- and cannot write
+      begin
+        insert into public.money_accounts (name, kind, currency, created_by) values ('FINMARK intruder', 'card', 'UZS', p_owner);
+        ok := true;
+      exception when insufficient_privilege then ok := false;
+      end;
+      if ok then raise exception 'FAIL % % created an account', v_check, v_uuid; end if;
+      begin
+        insert into public.money_entries (project_id, kind, amount, currency, entry_date, account_id)
+        values (null, 'spend', 1, 'UZS', fx_date, a_uzs);
+        ok := true;
+      exception when others then ok := false;
+      end;
+      if ok then raise exception 'FAIL % % wrote a card entry', v_check, v_uuid; end if;
+    end loop;
+    -- Islom does see his project's money, and none of it is a card entry
+    perform set_config('request.jwt.claims', json_build_object('sub', u_islom, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.money_entries where project_id = pr1 and account_id is not null;
+    if n <> 0 then raise exception 'FAIL % a card entry shows in a project', v_check; end if;
+    reset role;
+    if has_table_privilege('anon', 'public.money_accounts', 'select') or has_table_privilege('anon', 'public.money_balances', 'select')
+       or has_table_privilege('anon', 'public.money_transfers', 'select') or has_table_privilege('anon', 'public.money_shop_categories', 'select') then
+      raise exception 'FAIL % anon may read the finance tables', v_check;
+    end if;
+    foreach v_text in array array['public.hq_fin_record_payment(jsonb)', 'public.hq_fin_set_balance(jsonb,numeric,timestamptz,text)',
+        'public.hq_fin_record_transfer(jsonb,text)', 'public.hq_fin_exchange(jsonb)', 'public.hq_fin_set_category(uuid,text,text)'] loop
+      if has_function_privilege('authenticated', v_text, 'execute') or has_function_privilege('anon', v_text, 'execute') then
+        raise exception 'FAIL % % is open to signed-in people or anon', v_check, v_text;
+      end if;
+      if not has_function_privilege('service_role', v_text, 'execute') then
+        raise exception 'FAIL % the agent cannot run %', v_check, v_text;
+      end if;
+    end loop;
+
+    v_check := 'finance_not_in_morning_board_or_activity_log';
+    set local role authenticated;
+    foreach v_uuid in array array[u_owner, u_islom, u_f1] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uuid, 'role', 'authenticated')::text, true);
+      v_board_f := public.hq_morning_board();
+      if v_board_f::text like '%FINMARK%' or v_board_f::text like '%9001%' or v_board_f ? 'accounts' or v_board_f ? 'balances' then
+        raise exception 'FAIL % the morning board carries card data for %', v_check, v_uuid;
+      end if;
+    end loop;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_islom, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.activity_log where after::text like '%FINMARK%' or before::text like '%FINMARK%';
+    if n <> 0 then raise exception 'FAIL % Islom reads card data in the activity log', v_check; end if;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.activity_log where after::text like '%FINMARK%';
+    if n < 1 then raise exception 'FAIL % the owner''s activity log lacks the card entry', v_check; end if;
+
+    v_check := 'finance_owner_actions';
+    -- type a balance by hand; the bank's own figure is for the agent only
+    perform public.hq_money_set_balance(a_oth, 500000, now(), 'hand');
+    begin
+      perform public.hq_money_set_balance(a_oth, 500000, now(), 'bank');
+      ok := true;
+    exception when insufficient_privilege then ok := false;
+    end;
+    if ok then raise exception 'FAIL % the signed-in owner set a bank balance', v_check; end if;
+    -- a category is set once for the shop and remembered
+    insert into public.money_entries (id, project_id, kind, amount, currency, entry_date, account_id, payee, occurred_at)
+    values (e_two, null, 'spend', 20000, 'UZS', fx_date, a_uzs, 'FINMARK  shop', now());
+    select count(*) into n from public.money_entries where id = e_two and category is null;
+    if n <> 1 then raise exception 'FAIL % a new shop already had a category', v_check; end if;
+    n := public.hq_money_set_category(e_one, 'Groceries');
+    select count(*) into n from public.money_entries where id in (e_one, e_two) and category = 'Groceries';
+    if n <> 2 then raise exception 'FAIL % the shop''s other entry did not get the category (% of 2)', v_check, n; end if;
+    insert into public.money_entries (project_id, kind, amount, currency, entry_date, account_id, payee, occurred_at)
+    values (null, 'spend', 1000, 'UZS', fx_date, a_uzs, 'finmark shop', now());
+    select category into v_cat from public.money_entries where payee = 'finmark shop' and account_id = a_uzs;
+    if v_cat is distinct from 'Groceries' then raise exception 'FAIL % the remembered category was not used (%)', v_check, v_cat; end if;
+    -- entry -> transfer -> entry
+    v_id := public.hq_entry_to_transfer(e_two, a_oth, null);
+    select count(*) into n from public.money_entries where id = e_two;
+    if n <> 0 then raise exception 'FAIL % the entry is still there after becoming a transfer', v_check; end if;
+    select count(*) into n from public.money_transfers where id = v_id and from_account_id = a_uzs and to_account_id = a_oth and from_amount = 20000 and to_amount = 20000;
+    if n <> 1 then raise exception 'FAIL % the transfer is not what the entry was', v_check; end if;
+    v_id2 := public.hq_transfer_to_entry(v_id, 'from', 'Gifts', 'FINMARK person');
+    select count(*) into n from public.money_entries where id = v_id2 and kind = 'spend' and amount = 20000 and account_id = a_uzs and category = 'Gifts';
+    if n <> 1 then raise exception 'FAIL % the transfer did not turn back into spending', v_check; end if;
+    select count(*) into n from public.money_transfers where id = v_id;
+    if n <> 0 then raise exception 'FAIL % the transfer is still there after turning back', v_check; end if;
+    -- somebody else cannot act on the owner's rows
+    perform set_config('request.jwt.claims', json_build_object('sub', u_islom, 'role', 'authenticated')::text, true);
+    begin
+      perform public.hq_money_set_category(e_one, 'Hacked');
+      ok := true;
+    exception when others then ok := false;
+    end;
+    if ok then raise exception 'FAIL % Islom set a category on the owner''s entry', v_check; end if;
+    begin
+      perform public.hq_entry_to_transfer(v_id2, a_oth, null);
+      ok := true;
+    exception when others then ok := false;
+    end;
+    if ok then raise exception 'FAIL % Islom turned the owner''s entry into a transfer', v_check; end if;
+    begin
+      perform public.hq_money_set_balance(a_oth, 1, now(), 'hand');
+      ok := true;
+    exception when others then ok := false;
+    end;
+    if ok then raise exception 'FAIL % Islom typed a balance on the owner''s account', v_check; end if;
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+
+    -- ---- the agent functions (service_role only)
+    v_check := 'finance_agent_payment';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-pay-1', 'kind', 'spend', 'amount', 48000,
+      'occurred_at', '2026-12-20T10:15:00+05:00', 'shop', 'Korzinka', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS')));
+    if (v_j->>'created_account')::boolean is not true or (v_j->>'already_existed')::boolean is not false then
+      raise exception 'FAIL % first payment: %', v_check, v_j;
+    end if;
+    v_j2 := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-pay-1', 'kind', 'spend', 'amount', 48000,
+      'occurred_at', '2026-12-20T10:15:00+05:00', 'shop', 'Korzinka', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS')));
+    if (v_j2->>'already_existed')::boolean is not true or v_j2->'entry'->>'id' <> v_j->'entry'->>'id' then
+      raise exception 'FAIL % a repeat was not recognised: %', v_check, v_j2;
+    end if;
+    begin
+      perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-pay-1', 'kind', 'spend', 'amount', 49000,
+        'occurred_at', '2026-12-20T10:15:00+05:00', 'shop', 'Korzinka', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS')));
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'conflict' then raise exception 'FAIL % a repeat with another amount was not refused (%)', v_check, v_text; end if;
+    begin
+      perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-pay-2', 'kind', 'spend', 'amount', 5, 'currency', 'USD',
+        'occurred_at', '2026-12-20T10:16:00+05:00', 'shop', 'Netflix', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS')));
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'currency_mismatch' then raise exception 'FAIL % another payment currency was not refused (%)', v_check, v_text; end if;
+    -- the category set for a shop is used for the next payment of that shop
+    perform public.hq_fin_set_category(null, 'korzinka', 'Groceries');
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-pay-3', 'kind', 'spend', 'amount', 10000,
+      'occurred_at', '2026-12-21T09:00:00+05:00', 'shop', 'KORZINKA', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS')));
+    if v_j->>'category' is distinct from 'Groceries' then raise exception 'FAIL % the remembered category was not returned: %', v_check, v_j; end if;
+    reset role;
+    select category into v_cat from public.money_entries where external_id = 'fin-pay-1';
+    if v_cat is distinct from 'Groceries' then raise exception 'FAIL % the shop category was not applied to the older entry', v_check; end if;
+    select count(*) into n from public.money_entries where external_id like 'fin-pay-%' and project_id is not null;
+    if n <> 0 then raise exception 'FAIL % an agent payment landed in a project', v_check; end if;
+
+    v_check := 'finance_agent_balance_and_cards';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_set_balance(jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 1000000, '2026-12-21T10:00:00+05:00', 'bank');
+    if (v_j->>'applied')::boolean is not true then raise exception 'FAIL % first balance: %', v_check, v_j; end if;
+    v_j := public.hq_fin_set_balance(jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 900000, '2026-12-21T09:00:00+05:00', 'bank');
+    if (v_j->>'applied')::boolean is not false or v_j->>'reason' <> 'older_than_current' then raise exception 'FAIL % an older balance was applied: %', v_check, v_j; end if;
+    -- same minute: the later call wins
+    perform public.hq_fin_set_balance(jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 950000, '2026-12-21T10:00:00+05:00', 'bank');
+    reset role;
+    select amount into v_amt from public.money_balances b join public.money_accounts a on a.id = b.account_id
+     where a.last4 = '4417' and a.currency = 'UZS' and b.as_of = '2026-12-21T10:00:00+05:00';
+    if v_amt is distinct from 950000 then raise exception 'FAIL % the later call at the same time did not win (%)', v_check, v_amt; end if;
+    select count(*) into n from public.money_balances b join public.money_accounts a on a.id = b.account_id where a.last4 = '4417' and a.currency = 'UZS';
+    if n <> 1 then raise exception 'FAIL % the older balance was stored (% rows)', v_check, n; end if;
+    -- a card first seen by its digits only gets its bank later, no second account
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    perform public.hq_fin_set_balance(jsonb_build_object('last4', '5151', 'currency', 'UZS'), 10, '2026-12-21T10:00:00+05:00', 'bank');
+    perform public.hq_fin_set_balance(jsonb_build_object('bank', 'laterbank', 'bank_name', 'Later Bank', 'last4', '5151', 'currency', 'UZS'), 20, '2026-12-21T11:00:00+05:00', 'bank');
+    reset role;
+    select count(*) into n from public.money_accounts where last4 = '5151';
+    if n <> 1 then raise exception 'FAIL % a bank filled in later made a second account (%)', v_check, n; end if;
+    select count(*) into n from public.money_accounts where last4 = '5151' and bank = 'laterbank' and bank_name = 'Later Bank';
+    if n <> 1 then raise exception 'FAIL % the bank was not filled in', v_check; end if;
+    -- the same digits at another bank are another card; digits alone are then refused
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    perform public.hq_fin_set_balance(jsonb_build_object('bank', 'otherbank', 'last4', '5151', 'currency', 'UZS'), 30, '2026-12-21T12:00:00+05:00', 'bank');
+    begin
+      perform public.hq_fin_set_balance(jsonb_build_object('last4', '5151', 'currency', 'UZS'), 40, '2026-12-21T13:00:00+05:00', 'bank');
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'ambiguous_card' then raise exception 'FAIL % ambiguous digits were not refused (%)', v_check, v_text; end if;
+    -- a person (authenticated) cannot call the agent functions
+    reset role;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    begin
+      perform public.hq_fin_set_balance(jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 1, now(), 'bank');
+      ok := true;
+    exception when insufficient_privilege then ok := false;
+    end;
+    if ok then raise exception 'FAIL % a signed-in person called an agent function', v_check; end if;
+    reset role;
+
+    v_check := 'finance_agent_transfers';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    -- both sides at once, with a fee: 100 500 left, 100 000 arrived
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-tr-1', 'occurred_at', '2026-12-22T12:00:00+05:00',
+      'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 100500,
+      'to', jsonb_build_object('last4', '6262', 'currency', 'UZS'), 'to_amount', 100000, 'fee', jsonb_build_object('amount', 500)));
+    if (v_j->>'complete')::boolean is not true then raise exception 'FAIL % transfer not complete: %', v_check, v_j; end if;
+    reset role;
+    select count(*) into n from public.money_transfers where external_id = 'fin-tr-1' and from_amount = 100000 and to_amount = 100000;
+    if n <> 1 then raise exception 'FAIL % the transfer did not store the moved amount without the fee', v_check; end if;
+    select count(*) into n from public.money_entries e join public.money_transfers t on t.id = e.transfer_id
+     where t.external_id = 'fin-tr-1' and e.kind = 'spend' and e.amount = 500 and e.category = 'Fees';
+    if n <> 1 then raise exception 'FAIL % the fee is not one spending entry', v_check; end if;
+    select count(*) into n from public.money_accounts where last4 = '6262' and tracking = 'none';
+    if n <> 1 then raise exception 'FAIL % the far card was not created as untracked', v_check; end if;
+    -- an exact repeat changes nothing
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-tr-1', 'occurred_at', '2026-12-22T12:00:00+05:00',
+      'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 100500,
+      'to', jsonb_build_object('last4', '6262', 'currency', 'UZS'), 'to_amount', 100000, 'fee', jsonb_build_object('amount', 500)));
+    if (v_j->>'already_existed')::boolean is not true then raise exception 'FAIL % a repeat was not recognised: %', v_check, v_j; end if;
+    -- amounts that do not add up are refused, not guessed
+    begin
+      perform public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-tr-bad', 'occurred_at', '2026-12-22T12:00:00+05:00',
+        'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 100500,
+        'to', jsonb_build_object('last4', '6262', 'currency', 'UZS'), 'to_amount', 100000));
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'amounts_dont_add_up' then raise exception 'FAIL % a gap with no fee was not refused (%)', v_check, v_text; end if;
+    -- one side first, the other later with the same id and time
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-tr-2', 'occurred_at', '2026-12-23T08:00:00+05:00',
+      'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 300000));
+    if (v_j->>'complete')::boolean is not false then raise exception 'FAIL % a half transfer says complete: %', v_check, v_j; end if;
+    begin
+      perform public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-tr-2', 'occurred_at', '2026-12-23T08:05:00+05:00',
+        'to', jsonb_build_object('last4', '7373', 'currency', 'UZS'), 'to_amount', 300000));
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'conflict' then raise exception 'FAIL % a second side with another time was not refused (%)', v_check, v_text; end if;
+    begin
+      perform public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-tr-2', 'occurred_at', '2026-12-23T08:00:00+05:00',
+        'to', jsonb_build_object('last4', '7373', 'currency', 'UZS'), 'to_amount', 299000));
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'amounts_dont_add_up' then raise exception 'FAIL % a second side that does not add up was not refused (%)', v_check, v_text; end if;
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-tr-2', 'occurred_at', '2026-12-23T08:00:00+05:00',
+      'to', jsonb_build_object('last4', '7373', 'currency', 'UZS'), 'to_amount', 300000));
+    if (v_j->>'complete')::boolean is not true or v_j->'filled' <> '["to"]'::jsonb then raise exception 'FAIL % the second side did not complete it: %', v_check, v_j; end if;
+    -- a fee known only later, together with the receiving side
+    perform public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-tr-3', 'occurred_at', '2026-12-24T08:00:00+05:00',
+      'from', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS'), 'from_amount', 200800));
+    v_j := public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fin-tr-3', 'occurred_at', '2026-12-24T08:00:00+05:00',
+      'to', jsonb_build_object('last4', '7373', 'currency', 'UZS'), 'to_amount', 200000, 'fee', jsonb_build_object('amount', 800)));
+    if (v_j->>'complete')::boolean is not true then raise exception 'FAIL % a late fee did not complete it: %', v_check, v_j; end if;
+    -- an exchange inside one card is a transfer between its two currency accounts, not spending
+    v_j := public.hq_fin_exchange(jsonb_build_object('external_id', 'fin-ex-1', 'occurred_at', '2026-12-24T09:00:00+05:00',
+      'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417'), 'from', jsonb_build_object('amount', 1215000, 'currency', 'UZS'),
+      'to', jsonb_build_object('amount', 100, 'currency', 'USD')));
+    if (v_j->>'complete')::boolean is not true then raise exception 'FAIL % exchange: %', v_check, v_j; end if;
+    reset role;
+    select count(*) into n from public.money_entries e join public.money_transfers t on t.id = e.transfer_id where t.external_id = 'fin-ex-1';
+    if n <> 0 then raise exception 'FAIL % an exchange made spending entries', v_check; end if;
+    select count(*) into n from public.money_transfers t join public.money_accounts f on f.id = t.from_account_id join public.money_accounts o on o.id = t.to_account_id
+     where t.external_id = 'fin-ex-1' and f.last4 = '4417' and o.last4 = '4417' and f.currency = 'UZS' and o.currency = 'USD';
+    if n <> 1 then raise exception 'FAIL % the exchange is not between the two accounts of the card', v_check; end if;
+    -- a half transfer waits and moves nothing it does not know
+    select count(*) into n from public.money_transfers where external_id = 'fin-tr-2' and from_account_id is not null and to_account_id is not null;
+    if n <> 1 then raise exception 'FAIL % the half transfer is not complete in the table', v_check; end if;
+    perform set_config('request.jwt.claims', '', true);
+  end;
+
   raise exception 'TESTS_OK';
 exception when others then
   if sqlerrm = 'TESTS_OK' or sqlerrm like 'FAIL %' then

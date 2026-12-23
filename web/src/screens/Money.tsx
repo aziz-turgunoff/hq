@@ -124,7 +124,7 @@ export default function Money() {
       ) : finance.state === 'loading' || !finance.data ? (
         <MoneySkeleton />
       ) : (
-        <FinanceView data={finance.data} now={new Date()} />
+        <FinanceView data={finance.data} now={new Date()} onChanged={() => void finance.reload()} />
       );
   } else if (money.state === 'error') {
     body = (

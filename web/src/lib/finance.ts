@@ -56,10 +56,10 @@ export function balanceOf(
   }
   for (const t of transfers) {
     if (ts(t.occurred_at) <= since) continue;
-    if (t.from_account_id === account.id) {
+    if (t.from_account_id === account.id && t.from_amount !== null) {
       delta -= Number(t.from_amount);
       moved += 1;
-    } else if (t.to_account_id === account.id) {
+    } else if (t.to_account_id === account.id && t.to_amount !== null) {
       delta += Number(t.to_amount);
       moved += 1;
     }
@@ -96,17 +96,24 @@ export interface CardGroup {
   accounts: MoneyAccount[];
 }
 
+/** Display name of the bank: the stored name, else the id with a capital. */
+function bankLabel(a: Pick<MoneyAccount, 'bank' | 'bank_name'>): string | null {
+  if (a.bank_name) return a.bank_name;
+  return a.bank ? a.bank.charAt(0).toUpperCase() + a.bank.slice(1) : null;
+}
+
 const KIND_ORDER: Record<MoneyAccount['kind'], number> = { card: 0, savings: 1, cash: 2 };
 
 /** One card = one group, even with several currencies (matched by bank + last four digits). Archived are left out. */
 export function groupAccounts(accounts: readonly MoneyAccount[]): CardGroup[] {
   const map = new Map<string, CardGroup>();
   for (const a of accounts) {
-    if (a.archived_at) continue;
+    // archived cards and cards we only meet as the end of a transfer are not on the list
+    if (a.archived_at || a.tracking === 'none') continue;
     const key = a.last4 ? `${(a.bank ?? '').toLowerCase()}|${a.last4}` : a.id;
     const g = map.get(key);
     if (g) g.accounts.push(a);
-    else map.set(key, { key, name: a.name, bank: a.bank, last4: a.last4, kind: a.kind, accounts: [a] });
+    else map.set(key, { key, name: a.name, bank: bankLabel(a), last4: a.last4, kind: a.kind, accounts: [a] });
   }
   const groups = [...map.values()];
   for (const g of groups) g.accounts.sort((x, y) => (x.currency === y.currency ? 0 : x.currency === 'UZS' ? -1 : 1));
@@ -151,6 +158,23 @@ export function totalsOf(views: readonly (BalanceView | null)[], rate: number | 
   };
 }
 
+/** What is held on cards, in cash and in savings, all in so'm at one rate. Without a rate only so'm balances count. */
+export function kindTotals(
+  accounts: readonly Pick<MoneyAccount, 'id' | 'kind' | 'currency'>[],
+  views: ReadonlyMap<Uuid, BalanceView | null>,
+  rate: number | null,
+): Record<MoneyAccount['kind'], number> {
+  const out = { card: 0, cash: 0, savings: 0 };
+  for (const a of accounts) {
+    const v = views.get(a.id);
+    if (!v) continue;
+    if (v.currency === 'USD') {
+      if (rate && rate > 0) out[a.kind] += v.amount * rate;
+    } else out[a.kind] += v.amount;
+  }
+  return { card: Math.round(out.card), cash: Math.round(out.cash), savings: Math.round(out.savings) };
+}
+
 // ------------------------------------------------------------------ where it goes
 
 export const monthOf = (d: DateString) => d.slice(0, 7);
@@ -171,27 +195,37 @@ function inSom(e: MoneyEntry, fallbackRate: number | null): number | null {
 export interface CategoryRow {
   category: string | null;
   amount: number;
+  /** Same days of last month (or the whole month when this one is over). */
   previous: number;
+  /** The whole of last month. */
+  previousFull: number;
 }
 
 export interface Spending {
   month: string;
   previousMonth: string;
   total: number;
+  /** Last month up to the same day of the month. */
   previousTotal: number;
+  previousFullTotal: number;
+  /** The day of the month the comparison runs to; null = both months are whole. */
+  throughDay: number | null;
   rows: CategoryRow[];
   /** Entries left out because no dollar rate is known. */
   skipped: number;
 }
 
 /**
- * Spending of a month by category (so'm), biggest first, with last month beside it. Only card entries count
- * (account_id set); transfers are not entries, so they never show up here. A transfer's fee is a normal spend.
+ * Spending of a month by category (so'm), biggest first. `throughDay` = how far the running month has got: last
+ * month is then compared up to the same day (and its full total is given too). null = the month is over, compare whole
+ * months. Only card entries count (account_id set); transfers are not entries, so they never show up here. A transfer's
+ * fee is a normal spend.
  */
-export function spendingByCategory(entries: readonly MoneyEntry[], month: string, fallbackRate: number | null): Spending {
+export function spendingByCategory(entries: readonly MoneyEntry[], month: string, fallbackRate: number | null, throughDay: number | null = null): Spending {
   const prev = previousMonth(month);
   const cur = new Map<string | null, number>();
-  const old = new Map<string | null, number>();
+  const same = new Map<string | null, number>();
+  const full = new Map<string | null, number>();
   let skipped = 0;
   for (const e of entries) {
     if (!e.account_id || e.kind !== 'spend') continue;
@@ -203,21 +237,36 @@ export function spendingByCategory(entries: readonly MoneyEntry[], month: string
       continue;
     }
     const cat = e.category?.trim() || null;
-    const bucket = m === month ? cur : old;
-    bucket.set(cat, (bucket.get(cat) ?? 0) + v);
+    const add = (b: Map<string | null, number>) => b.set(cat, (b.get(cat) ?? 0) + v);
+    if (m === month) add(cur);
+    else {
+      add(full);
+      if (throughDay === null || Number(e.entry_date.slice(8, 10)) <= throughDay) add(same);
+    }
   }
-  const keys = new Set<string | null>([...cur.keys(), ...old.keys()]);
+  const keys = new Set<string | null>([...cur.keys(), ...full.keys()]);
   const rows = [...keys]
-    .map((category) => ({ category, amount: Math.round(cur.get(category) ?? 0), previous: Math.round(old.get(category) ?? 0) }))
-    .filter((r) => r.amount > 0 || r.previous > 0)
-    .sort((a, b) => b.amount - a.amount || b.previous - a.previous);
+    .map((category) => ({
+      category,
+      amount: Math.round(cur.get(category) ?? 0),
+      previous: Math.round(same.get(category) ?? 0),
+      previousFull: Math.round(full.get(category) ?? 0),
+    }))
+    .filter((r) => r.amount > 0 || r.previousFull > 0)
+    .sort((a, b) => b.amount - a.amount || b.previousFull - a.previousFull);
   const sum = (m: Map<string | null, number>) => Math.round([...m.values()].reduce((s, v) => s + v, 0));
-  return { month, previousMonth: prev, total: sum(cur), previousTotal: sum(old), rows, skipped };
+  return { month, previousMonth: prev, total: sum(cur), previousTotal: sum(same), previousFullTotal: sum(full), throughDay, rows, skipped };
 }
 
 /** Change against last month in whole percent; null when there was nothing last month. */
 export function changePct(now: number, before: number): number | null {
   return before > 0 ? Math.round(((now - before) / before) * 100) : null;
+}
+
+/** Only a real move is coloured: 10 % or more. Smaller changes stay neutral. */
+export function changeTone(pct: number | null): 'up' | 'down' | 'flat' {
+  if (pct === null) return 'flat';
+  return pct >= 10 ? 'up' : pct <= -10 ? 'down' : 'flat';
 }
 
 /** Entries with no category yet, newest first. Transfer fees are ordinary spending, so they are included. */

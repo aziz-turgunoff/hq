@@ -16,21 +16,30 @@ Segmented control at the top: **My money** (new, default for the owner) | **Proj
 A co-founder never sees the control: they get the Projects screen as now.
 
 My money, top to bottom:
-1. Total card: so'm total and dollar total, "includes N estimates" when any balance is an estimate.
+1. Total card: so'm total and dollar total (cash and savings are in it), one line under it "on cards / cash / savings",
+   a calm note when a figure is an estimate (≈, grey, never red) or a card has no balance yet.
 2. Cards: one row per card; a card with two currencies is one row with two balance lines.
    Each line: amount, age ("2 h ago"), "bank" / "typed by you" / "estimate" tag. Archived cards are hidden.
-3. Where it goes: month, spent so far, change against last month (same days of the month are NOT compared in v1: full
-   previous month, labelled so), then one row per category with a bar and the change.
-4. To sort: entries with no category (spending and income), newest first, max 5 then "show all".
-5. Operations: filters (card, All / Spending / Income / Transfers), rows newest first. A transfer row shows
-   "card A -> card B", both amounts when the currencies differ, neutral colour.
+3. To sort (only when something is waiting): entries with no category, newest first, max 5 then "show all".
+4. Where it goes: month, spent so far, change against **the same days of last month** ("+12% against 1-24 Nov"),
+   the full last month as a small second figure; top 5 categories with a bar ("No category" in neutral grey) and
+   "show all"; colour only for a change of 10% or more, else neutral.
+5. Operations: filters (card, All / Spending / Income / Transfers), top 5 rows newest first, "show all". A transfer row
+   shows "card A -> card B", both amounts when the currencies differ, neutral colour; a one-sided transfer says it is
+   waiting for the other side.
+
+Tap actions (small sheets, owner only, each calls one database function): a card row types a balance by hand
+(`hq_money_set_balance`, source `hand`; the bank's own figure comes from the agent only); an entry sets a category
+(`hq_money_set_category`, remembered per shop and applied to that shop's other uncategorised entries) or becomes a
+transfer to another own account (`hq_entry_to_transfer`); a transfer turns back into spending or income from one of
+its sides (`hq_transfer_to_entry`). A fee entry belongs to its transfer and is not edited alone.
 
 ## Data (migration 015, owner only)
 | Table / column | Meaning |
 | --- | --- |
-| `money_accounts` | name, bank, kind card/cash/savings, currency UZS/USD, last4, tracking auto/hand, archived_at. Unique per (creator, bank, last4, currency). |
+| `money_accounts` | name, bank (lower-case id) + bank_name, kind card/cash/savings, currency UZS/USD, last4, tracking auto/hand/none (`none` = only seen as a transfer end: no balance, not in the totals), archived_at. Unique per (creator, bank, last4, currency). |
 | `money_balances` | append-only snapshots: account, amount, as_of (the bank's time or when typed), source bank/hand. Unique per (account, as_of, source), so a repeat is harmless. |
-| `money_transfers` | one row links both halves: from/to account, from/to amount (equal inside one currency, enforced), occurred_at, external_id. Its fee is an ordinary spending entry with `transfer_id`. |
+| `money_transfers` | one row links both halves: from/to account and amount, either side may be empty until the other bank mail arrives (at least one side). Inside one currency the two amounts are equal (enforced); `from_amount` is the moved amount without the fee. Its fee is an ordinary spending entry (category Fees) with `transfer_id`. |
 | `money_shop_categories` | remembered category per (creator, shop key). Filled by a trigger when an entry gets a category. |
 | `money_entries` + `account_id`, `payee`, `occurred_at`, `transfer_id` | A card entry has `account_id` and **no project** (check constraint), so existing RLS keeps it owner only and project totals never see it. |
 
@@ -56,8 +65,10 @@ Card entries have no project, so the co-founder policy on `money_entries` cannot
 `supabase/tests/rls.sql` (block 015). Demo data in the repo is invented.
 
 ## Connector tools for Aziz SI (local connector only)
-`hq_list_accounts`, `hq_upsert_account`, `hq_set_balance` (account, amount, as_of, source), `hq_add_transfer`
-(from, to, amounts, external_id), `hq_set_category` (entry, category). Shape to agree with the Aziz SI session first.
+Agreed shape and rules: `docs/design/finance-connector-tools.md` (v2.2). Built in `mcp/src/financeTools.ts`:
+`hq_record_payment`, `hq_set_balance`, `hq_record_transfer`, `hq_exchange`, `hq_shop_category`, `hq_set_category`,
+`hq_list_accounts`. The writes go through `hq_fin_*` database functions that only service_role may run. They are not in
+the hosted bundle (test). The connector's money summary skips card entries.
 
 ## Languages
 The app has English and Russian; both get every new string (test enforces equal keys). No Uzbek UI exists yet.

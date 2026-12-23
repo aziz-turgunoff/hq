@@ -1363,3 +1363,67 @@
 .fin-note {
   color: var(--label-2);
 }
+
+.fin-bar-fill.is-none {
+  background: color-mix(in srgb, var(--label-2) 45%, transparent);
+}
+.fin-kinds {
+  margin: 0;
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.fin-delta.fin-full {
+  font: var(--t-caption);
+}
+.fin-more {
+  align-self: flex-start;
+  padding: var(--s-1) 0;
+  border: 0;
+  background: none;
+  color: var(--tint);
+  font: var(--t-footnote);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fin-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  padding-bottom: var(--s-4);
+}
+.fin-sheet .field {
+  margin: 0;
+}
+.fin-sheet-amount {
+  margin: 0;
+  font: var(--t-title-2, var(--t-headline));
+  color: var(--label);
+}
+.fin-sheet-card {
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.fin-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+.fin-chip {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--label);
+  font: var(--t-footnote);
+  cursor: pointer;
+}
+.fin-chip.is-on {
+  background: var(--tint);
+  color: var(--on-tint);
+}
+.fin-error {
+  margin: 0;
+  font: var(--t-footnote);
+  color: var(--destructive);
+}

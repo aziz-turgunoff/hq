@@ -750,6 +750,16 @@ describe('hq_money_summary', () => {
     expect(r).toMatchObject({ entries: 3, earned: 1_000_000, spent: 1_200_000, net: -200_000, skipped: 1 });
     expect(r.by_person).toEqual([{ person_id: SARDOR, name: 'Sardor', spent: 0, earned: 1_000_000 }]);
   });
+
+  it('never counts card entries (account_id set, migration 015): they are Azizbek\'s own cards, not project or personal money', async () => {
+    const rows: Row[] = [
+      { kind: 'spend', amount: 1000, currency: 'UZS', usd_rate: null, paid_by: null, project_id: null, entry_date: '2026-12-02' },
+      { kind: 'spend', amount: 999_000, currency: 'UZS', usd_rate: null, paid_by: null, project_id: null, entry_date: '2026-12-02', account_id: 'acc-1' },
+    ];
+    const { ctx } = ctxOf({ people: basePeople(), money_entries: rows });
+    const r = await moneySummary(ctx, { currency: 'UZS', personal: true });
+    expect(r).toMatchObject({ entries: 1, spent: 1000 });
+  });
 });
 
 describe('config and secrets', () => {

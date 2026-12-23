@@ -726,7 +726,8 @@ export async function deleteMoney(ctx: HqContext, input: { id: string }) {
 export async function moneySummary(ctx: HqContext, input: { currency?: Currency; month?: string; project_id?: string; personal?: boolean } = {}) {
   const currency = input.currency ?? 'UZS';
   await checkMoney(ctx, 'money summary', input.project_id, !!input.personal);
-  let q = ctx.db.from('money_entries').select('kind, amount, currency, usd_rate, paid_by, project_id, entry_date');
+  // Card entries (migration 015: account_id set) are Azizbek's own cards, never project or personal-project money.
+  let q = ctx.db.from('money_entries').select('kind, amount, currency, usd_rate, paid_by, project_id, entry_date').is('account_id', null);
   if (input.project_id !== undefined) q = q.eq('project_id', input.project_id);
   if (input.personal) q = q.is('project_id', null);
   if (input.month) {

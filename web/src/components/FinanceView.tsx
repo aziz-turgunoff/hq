@@ -1,7 +1,8 @@
 // "My money" (finance v1): everything on the owner's own cards, cash and savings. Totals in so'm and
 // dollars, one row per card with its balance and how old it is, where the month's money went, the
-// entries that still need a category, and the operations list with filters. Read-only in this version
-// of the screens; owner only (RLS), the Money screen shows it only to the owner.
+// entries that still need a category, and the operations list with filters. Tapping a row opens a small
+// sheet: a category (remembered per shop), an entry that is really a transfer (and back), a typed balance.
+// Owner only (RLS); the Money screen shows it only to the owner.
 import { useMemo, useState } from 'react';
 import type { Currency, MoneyAccount, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
 import { tashkentDay } from '../../../shared/rank';
@@ -10,7 +11,9 @@ import {
   ageParts,
   balanceOf,
   changePct,
+  changeTone,
   groupAccounts,
+  kindTotals,
   monthOf,
   operations,
   spendingByCategory,
@@ -25,10 +28,12 @@ import type { FinanceData } from '../lib/financeData';
 import { formatMoney, somUnit } from '../lib/money';
 import { shortDay } from '../lib/taskLabels';
 import { monthLabel } from '../screens/Money';
-import { Card, Icon, ListGroup, ListRow, SegmentedControl, Select, Tag } from '../ui';
+import { Card, Icon, ListGroup, ListRow, SegmentedControl, Select, Tag, useToast } from '../ui';
+import { BalanceSheet, EntrySheet, TransferSheet } from './FinanceSheets';
 
-const OPS_SHOWN = 12;
+const OPS_SHOWN = 5;
 const SORT_SHOWN = 5;
+const CATS_SHOWN = 5;
 
 function ageText(asOf: string, now: Date): string {
   const a = ageParts(asOf, now);
@@ -57,19 +62,31 @@ function BalanceLine({ account, view, now }: { account: MoneyAccount; view: Bala
         {estimate ? '≈ ' : ''}
         {formatMoney(view.amount, view.currency, lang)}
       </span>
-      <span className={estimate ? 'money-amount-sub is-missing' : 'money-amount-sub'}>
+      <span className="money-amount-sub">
         {tag} · {ageText(view.asOf, now)}
       </span>
     </span>
   );
 }
 
-export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
+export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: Date; onChanged: () => void }) {
   const lang = getLang();
+  const toast = useToast();
+  const [editEntry, setEditEntry] = useState<MoneyEntry | null>(null);
+  const [editTransfer, setEditTransfer] = useState<MoneyTransfer | null>(null);
+  const [editBalance, setEditBalance] = useState<readonly MoneyAccount[] | null>(null);
+  const saved = (message: string) => {
+    setEditEntry(null);
+    setEditTransfer(null);
+    setEditBalance(null);
+    toast.show({ message, icon: 'check' });
+    onChanged();
+  };
   const [card, setCard] = useState<string>('all');
   const [type, setType] = useState<OpFilter>('all');
   const [showAllOps, setShowAllOps] = useState(false);
   const [showAllSort, setShowAllSort] = useState(false);
+  const [showAllCats, setShowAllCats] = useState(false);
 
   const groups = useMemo(() => groupAccounts(data.accounts), [data.accounts]);
   const accountById = useMemo(() => new Map(data.accounts.map((a) => [a.id, a])), [data.accounts]);
@@ -82,8 +99,17 @@ export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
   const totals = useMemo(() => totalsOf(shown.map((a) => views.get(a.id) ?? null), data.rate), [shown, views, data.rate]);
 
   const month = monthOf(tashkentDay(now));
-  const spending = useMemo(() => spendingByCategory(data.entries, month, data.rate), [data.entries, month, data.rate]);
+  // the month is still running: last month is compared up to the same day of the month
+  const throughDay = Number(tashkentDay(now).slice(8, 10));
+  const spending = useMemo(() => spendingByCategory(data.entries, month, data.rate, throughDay), [data.entries, month, data.rate, throughDay]);
+  const kinds = useMemo(() => kindTotals(shown, views, data.rate), [shown, views, data.rate]);
   const sortList = useMemo(() => toSort(data.entries), [data.entries]);
+  // categories already in use, most used first: offered when sorting
+  const categories = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const e of data.entries) if (e.category) n.set(e.category, (n.get(e.category) ?? 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([c]) => c);
+  }, [data.entries]);
   const ids = useMemo(() => {
     if (card === 'all') return null;
     const g = groups.find((x) => x.key === card);
@@ -111,30 +137,35 @@ export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
 
   const maxCat = Math.max(1, ...spending.rows.map((r) => Math.max(r.amount, 0)));
   const pct = changePct(spending.total, spending.previousTotal);
+  const tone = changeTone(pct);
+  const catsShown = showAllCats ? spending.rows : spending.rows.slice(0, CATS_SHOWN);
   const prevName = monthLabel(spending.previousMonth);
 
   const money = (e: MoneyEntry) => formatMoney(e.amount, e.currency, lang, { sign: e.kind === 'spend' ? '-' : '+' });
   const opRow = (o: ReturnType<typeof operations>[number]) => {
     if (o.type === 'transfer') {
       const tr: MoneyTransfer = o.transfer;
-      const from = accountById.get(tr.from_account_id);
-      const to = accountById.get(tr.to_account_id);
-      const fromAmt = formatMoney(tr.from_amount, from?.currency ?? 'UZS', lang);
-      const toAmt = formatMoney(tr.to_amount, to?.currency ?? 'UZS', lang);
+      const from = tr.from_account_id ? accountById.get(tr.from_account_id) : undefined;
+      const to = tr.to_account_id ? accountById.get(tr.to_account_id) : undefined;
+      const fromAmt = tr.from_amount !== null ? formatMoney(tr.from_amount, from?.currency ?? 'UZS', lang) : null;
+      const toAmt = tr.to_amount !== null ? formatMoney(tr.to_amount, to?.currency ?? 'UZS', lang) : null;
       return (
         <ListRow
           key={o.id}
+          onClick={() => setEditTransfer(tr)}
           leading={
             <span className="money-kind is-transfer" aria-hidden="true">
               <Icon name="refresh" size={15} weight={2.3} />
             </span>
           }
           title={tr.note || t('fin.transfer')}
-          subtitle={[`${from ? cardLabel(from, multi(from)) : '?'} → ${to ? cardLabel(to, multi(to)) : '?'}`, shortDay(tr.entry_date)].join(' · ')}
+          subtitle={[`${from ? cardLabel(from, multi(from)) : t('fin.unknownSide')} → ${to ? cardLabel(to, multi(to)) : t('fin.unknownSide')}`, shortDay(tr.entry_date), !from || !to ? t('fin.waitingSide') : null]
+            .filter(Boolean)
+            .join(' · ')}
           trailing={
             <span className="money-amount">
-              <span className="money-amount-main tnum">{fromAmt}</span>
-              {from?.currency !== to?.currency && <span className="money-amount-sub tnum">→ {toAmt}</span>}
+              <span className="money-amount-main tnum">{fromAmt ?? toAmt}</span>
+              {fromAmt && toAmt && from?.currency !== to?.currency && <span className="money-amount-sub tnum">→ {toAmt}</span>}
             </span>
           }
         />
@@ -147,6 +178,7 @@ export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
     return (
       <ListRow
         key={o.id}
+        onClick={fee ? undefined : () => setEditEntry(e)}
         leading={
           <span className={spend ? 'money-kind is-spend' : 'money-kind is-income'} aria-hidden="true">
             <Icon name={spend ? 'arrowUp' : 'arrowDown'} size={15} weight={2.3} />
@@ -171,6 +203,7 @@ export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
     return (
       <ListRow
         key={g.key}
+        onClick={() => setEditBalance(g.accounts)}
         icon={g.kind === 'cash' ? 'money' : g.kind === 'savings' ? 'inbox' : 'money'}
         iconColor={g.kind === 'cash' ? 'var(--success)' : g.kind === 'savings' ? 'var(--stage-paying, var(--tint))' : 'var(--tint)'}
         title={first.name}
@@ -209,6 +242,13 @@ export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
               <span className="fin-total-value tnum">{usd.num}</span>
             </div>
           </div>
+          <p className="fin-kinds tnum">
+            {t('fin.kinds', {
+              card: formatMoney(kinds.card, 'UZS', lang, { compact: true }),
+              cash: formatMoney(kinds.cash, 'UZS', lang, { compact: true }),
+              savings: formatMoney(kinds.savings, 'UZS', lang, { compact: true }),
+            })}
+          </p>
           <p className="money-skipped fin-note" role="note">
             <Icon name="info" size={14} weight={2.1} />
             {totals.rate ? t('fin.rateNote', { rate: new Intl.NumberFormat(lang === 'ru' ? 'ru-RU' : 'en-US').format(totals.rate) }) : t('fin.noRate')}
@@ -223,46 +263,6 @@ export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
       </div>
 
       <div className="money-main">
-        <Card className="fin-where">
-          <div className="money-summary-head">
-            <span className="money-summary-title">{t('fin.whereTitle')}</span>
-            <span className="fin-month">{monthLabel(month)}</span>
-          </div>
-          {spending.rows.length === 0 ? (
-            <p className="fin-muted">{t('fin.whereEmpty')}</p>
-          ) : (
-            <>
-              <div className="fin-where-head">
-                <span className="fin-where-total tnum">{formatMoney(spending.total, 'UZS', lang)}</span>
-                <span className="fin-where-sub">{t('fin.spentIn', { month: monthLabel(month) })}</span>
-                <span className={pct === null ? 'fin-delta' : pct > 0 ? 'fin-delta is-up' : 'fin-delta is-down'}>
-                  {pct === null ? t('fin.noLast', { month: prevName }) : t('fin.vsLast', { pct: `${pct > 0 ? '+' : ''}${pct}%`, month: prevName })}
-                </span>
-              </div>
-              <ul className="fin-cats">
-                {spending.rows.map((r) => {
-                  const d = changePct(r.amount, r.previous);
-                  return (
-                    <li key={r.category ?? '∅'} className="fin-cat">
-                      <div className="fin-cat-line">
-                        <span className={r.category ? 'fin-cat-name' : 'fin-cat-name is-none'}>{r.category ?? t('fin.uncategorised')}</span>
-                        <span className="fin-cat-amount tnum">{formatMoney(r.amount, 'UZS', lang, { compact: true })}</span>
-                      </div>
-                      <div className="fin-bar" aria-hidden="true">
-                        <span className="fin-bar-fill" style={{ width: `${Math.round((r.amount / maxCat) * 100)}%` }} />
-                      </div>
-                      {r.previous > 0 && (
-                        <div className="fin-cat-meta tnum">{`${prevName}: ${formatMoney(r.previous, 'UZS', lang, { compact: true })}${d === null ? '' : ` (${d > 0 ? '+' : ''}${d}%)`}`}</div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-              <p className="fin-muted fin-foot">{t('fin.fullMonthNote')}</p>
-            </>
-          )}
-        </Card>
-
         {sortList.length > 0 && (
           <ListGroup header={`${t('fin.toSort')} · ${sortList.length}`} footer={t('fin.toSortHint')} className="money-entries fin-sort">
             {sortShown.map((e) => {
@@ -271,6 +271,7 @@ export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
               return (
                 <ListRow
                   key={e.id}
+                  onClick={() => setEditEntry(e)}
                   leading={
                     <span className={spend ? 'money-kind is-spend' : 'money-kind is-income'} aria-hidden="true">
                       <Icon name={spend ? 'arrowUp' : 'arrowDown'} size={15} weight={2.3} />
@@ -293,6 +294,55 @@ export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
             )}
           </ListGroup>
         )}
+
+        <Card className="fin-where">
+          <div className="money-summary-head">
+            <span className="money-summary-title">{t('fin.whereTitle')}</span>
+            <span className="fin-month">{monthLabel(month)}</span>
+          </div>
+          {spending.rows.length === 0 ? (
+            <p className="fin-muted">{t('fin.whereEmpty')}</p>
+          ) : (
+            <>
+              <div className="fin-where-head">
+                <span className="fin-where-total tnum">{formatMoney(spending.total, 'UZS', lang)}</span>
+                <span className="fin-where-sub">{t('fin.spentIn', { month: monthLabel(month) })}</span>
+                <span className={`fin-delta ${tone === 'up' ? 'is-up' : tone === 'down' ? 'is-down' : ''}`}>
+                  {pct === null
+                    ? t('fin.noLast', { month: prevName })
+                    : t('fin.vsLast', { pct: `${pct > 0 ? '+' : ''}${pct}%`, day: throughDay, month: prevName })}
+                </span>
+                {spending.previousFullTotal > 0 && (
+                  <span className="fin-delta fin-full tnum">{t('fin.lastFull', { month: prevName, amount: formatMoney(spending.previousFullTotal, 'UZS', lang, { compact: true }) })}</span>
+                )}
+              </div>
+              <ul className="fin-cats">
+                {catsShown.map((r) => {
+                  const d = changePct(r.amount, r.previous);
+                  return (
+                    <li key={r.category ?? '∅'} className="fin-cat">
+                      <div className="fin-cat-line">
+                        <span className={r.category ? 'fin-cat-name' : 'fin-cat-name is-none'}>{r.category ?? t('fin.uncategorised')}</span>
+                        <span className="fin-cat-amount tnum">{formatMoney(r.amount, 'UZS', lang, { compact: true })}</span>
+                      </div>
+                      <div className="fin-bar" aria-hidden="true">
+                        <span className={r.category ? 'fin-bar-fill' : 'fin-bar-fill is-none'} style={{ width: `${Math.round((r.amount / maxCat) * 100)}%` }} />
+                      </div>
+                      {r.previous > 0 && (
+                        <div className="fin-cat-meta tnum">{`${prevName}: ${formatMoney(r.previous, 'UZS', lang, { compact: true })}${d === null ? '' : ` (${d > 0 ? '+' : ''}${d}%)`}`}</div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              {!showAllCats && spending.rows.length > CATS_SHOWN && (
+                <button type="button" className="fin-more" onClick={() => setShowAllCats(true)}>
+                  {t('fin.showAllCats', { n: spending.rows.length })}
+                </button>
+              )}
+            </>
+          )}
+        </Card>
 
         <div className="fin-filters">
           <Select label={t('fin.filterCard')} value={card} onChange={(e) => setCard(e.target.value)}>
@@ -329,6 +379,9 @@ export function FinanceView({ data, now }: { data: FinanceData; now: Date }) {
           </ListGroup>
         )}
       </div>
+      <EntrySheet entry={editEntry} accounts={data.accounts} categories={categories} onClose={() => setEditEntry(null)} onSaved={saved} />
+      <TransferSheet transfer={editTransfer} accounts={data.accounts} onClose={() => setEditTransfer(null)} onSaved={saved} />
+      <BalanceSheet accounts={editBalance} onClose={() => setEditBalance(null)} onSaved={saved} />
     </div>
   );
 }

@@ -73,3 +73,7 @@ Aziz SI never re-sends a payment once HQ has given it an id, and the agreed live
 payments only through `hq_record_payment`. So `hq_record_payment` keeps the plain rule: an exact repeat changes nothing,
 a difference is refused (`conflict`). No adoption of old plain entries. (A plain personal entry would otherwise show in
 the Projects view under "Personal"; another reason to keep that order.) The fill for the SECOND TRANSFER SIDE stays.
+
+### As built (test version)
+`hq_record_payment` has no `balance_after` (not built; Aziz SI sends the balance with `hq_set_balance`). Tools are in
+`mcp/src/financeTools.ts`, the work is done by the database functions `hq_fin_*` in migration 015 (service_role only).

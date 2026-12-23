@@ -1,6 +1,6 @@
 // Reads for "My money" (finance v1, migration 015). Owner only under RLS: anyone else gets empty lists.
-// Writes (set a category, turn an entry into a transfer, type a balance) come after the screens are approved.
-import type { Currency, MoneyAccount, MoneyBalance, MoneyEntry, MoneyTransfer } from '../../../shared/types';
+// Writes go through the owner functions of migration 015 (RLS still decides; anyone else is refused).
+import type { Currency, MoneyAccount, MoneyBalance, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
 import { moneyFromRow } from './money';
 import { supabase } from './supabase';
 
@@ -30,10 +30,44 @@ export async function loadFinance(): Promise<FinanceData> {
   return {
     accounts: rows(acc) as unknown as MoneyAccount[],
     balances: rows(bal).map((b) => ({ ...(b as unknown as MoneyBalance), amount: Number(b.amount) })),
-    transfers: rows(tr).map((t) => ({ ...(t as unknown as MoneyTransfer), from_amount: Number(t.from_amount), to_amount: Number(t.to_amount) })),
+    transfers: rows(tr).map((t) => ({ ...(t as unknown as MoneyTransfer), from_amount: num(t.from_amount), to_amount: num(t.to_amount) })),
     entries: rows(ent).map(moneyFromRow),
     rate: num(rows(rate)[0]?.rate),
   };
+}
+
+/** A write that failed: the sheet shows a calm message and keeps what was typed. */
+export class FinanceWriteError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+    this.name = 'FinanceWriteError';
+  }
+}
+
+async function call(fn: string, args: Record<string, unknown>): Promise<unknown> {
+  const { data, error } = await supabase.rpc(fn, args);
+  if (error) throw new FinanceWriteError(`${fn}: ${error.message}`, error.code);
+  return data;
+}
+
+/** Sets an entry's category; the database remembers it for the shop and fills the shop's other uncategorised entries. Returns how many entries changed. */
+export async function setEntryCategory(entryId: Uuid, category: string): Promise<number> {
+  return Number(await call('hq_money_set_category', { p_entry: entryId, p_category: category }));
+}
+
+/** Turns a card entry into a transfer to another of the owner's accounts. `otherAmount` is needed only across currencies. */
+export async function entryToTransfer(entryId: Uuid, otherAccountId: Uuid, otherAmount: number | null): Promise<void> {
+  await call('hq_entry_to_transfer', { p_entry: entryId, p_other: otherAccountId, p_other_amount: otherAmount });
+}
+
+/** Turns one side of a transfer back into a plain entry (the other side is dropped). */
+export async function transferToEntry(transferId: Uuid, side: 'from' | 'to', category: string | null, payee: string | null): Promise<void> {
+  await call('hq_transfer_to_entry', { p_transfer: transferId, p_side: side, p_category: category, p_payee: payee });
+}
+
+/** The owner's own typed balance (source 'hand'); the bank's figure only ever comes from the agent. */
+export async function setHandBalance(accountId: Uuid, amount: number, asOf: Date): Promise<void> {
+  await call('hq_money_set_balance', { p_account: accountId, p_amount: amount, p_as_of: asOf.toISOString(), p_source: 'hand' });
 }
 
 export type { Currency };

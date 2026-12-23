@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MoneyAccount, MoneyBalance, MoneyEntry, MoneyTransfer } from '../../../shared/types';
-import { ageParts, balanceOf, changePct, groupAccounts, operations, previousMonth, spendingByCategory, toSort, totalsOf } from './finance';
+import { ageParts, balanceOf, changePct, changeTone, groupAccounts, kindTotals, operations, previousMonth, spendingByCategory, toSort, totalsOf } from './finance';
 
 const acc = (id: string, o: Partial<MoneyAccount> = {}): MoneyAccount => ({
   id, name: id, bank: 'Demo Bank', kind: 'card', currency: 'UZS', last4: null, tracking: 'hand', archived_at: null, created_at: '2026-12-01T00:00:00Z', ...o,
@@ -72,6 +72,25 @@ describe('groupAccounts', () => {
   });
 });
 
+describe('kindTotals', () => {
+  it('splits cards, cash and savings in so\u2019m at one rate', () => {
+    const accounts = [acc('c', { kind: 'card' }), acc('d', { kind: 'cash', currency: 'USD' }), acc('s', { kind: 'savings' })];
+    const view = (id: string, currency: 'UZS' | 'USD', amount: number) => [id, { accountId: id, currency, amount, asOf: '', kind: 'bank' as const, movedSince: 0 }] as const;
+    const views = new Map([view('c', 'UZS', 1_000_000), view('d', 'USD', 100), view('s', 'UZS', 5_000_000)]);
+    expect(kindTotals(accounts, views, 12_000)).toEqual({ card: 1_000_000, cash: 1_200_000, savings: 5_000_000 });
+    expect(kindTotals(accounts, views, null).cash).toBe(0);
+  });
+});
+
+describe('transfers with one side', () => {
+  it('a half transfer moves only the side we know, and a card we only meet as an end is not listed', () => {
+    const half = tr({ from_account_id: 'a1', to_account_id: null, to_amount: null, from_amount: 700 });
+    expect(balanceOf(acc('a1'), [bal('a1', 1000, '2026-12-01T00:00:00Z')], [], [half])).toMatchObject({ amount: 300, kind: 'estimate' });
+    expect(balanceOf(acc('a2'), [bal('a2', 1000, '2026-12-01T00:00:00Z')], [], [half])).toMatchObject({ amount: 1000, kind: 'bank' });
+    expect(groupAccounts([acc('x', { tracking: 'none', last4: '9999' }), acc('y')]).map((g) => g.key)).toEqual(['y']);
+  });
+});
+
 describe('totalsOf', () => {
   const v = (currency: 'UZS' | 'USD', amount: number, kind: 'bank' | 'estimate' = 'bank') => ({ accountId: 'x', currency, amount, asOf: '', kind, movedSince: 0 }) as const;
   it('converts both ways at one rate and flags estimates and missing', () => {
@@ -98,13 +117,24 @@ describe('spendingByCategory', () => {
   it('sums per category, compares with last month, ignores income and project entries', () => {
     const s = spendingByCategory(rows, '2026-12', rate);
     expect(s.previousMonth).toBe('2026-11');
-    expect(s.rows[0]).toEqual({ category: 'Food', amount: 150_000, previous: 90_000 });
+    expect(s.rows[0]).toEqual({ category: 'Food', amount: 150_000, previous: 90_000, previousFull: 90_000 });
     expect(s.rows.find((r) => r.category === 'Taxi')?.amount).toBe(125_000);
     expect(s.rows.find((r) => r.category === null)?.amount).toBe(20_000);
     expect(s.rows.find((r) => r.category === 'Fun')?.amount).toBe(60_000); // fallback rate
     expect(s.rows.some((r) => r.category === 'Ads' || r.category === 'Salary')).toBe(false);
     expect(s.total).toBe(150_000 + 125_000 + 20_000 + 60_000);
     expect(s.previousTotal).toBe(90_000);
+  });
+  it('a running month is compared with the same days of last month, the full month is kept beside it', () => {
+    const s = spendingByCategory(rows, '2026-12', rate, 10);
+    const food = s.rows.find((r) => r.category === 'Food')!;
+    expect(food).toMatchObject({ amount: 150_000, previous: 0, previousFull: 90_000 }); // the November entry is on the 20th
+    expect(s.previousTotal).toBe(0);
+    expect(s.previousFullTotal).toBe(90_000);
+    expect(spendingByCategory(rows, '2026-12', rate, 25).rows.find((r) => r.category === 'Food')?.previous).toBe(90_000);
+  });
+  it('only a move of 10 % or more is coloured', () => {
+    expect([changeTone(null), changeTone(9), changeTone(-9), changeTone(10), changeTone(-10), changeTone(1)]).toEqual(['flat', 'flat', 'flat', 'up', 'down', 'flat']);
   });
   it('a dollar entry with no rate and no fallback is skipped and counted', () => {
     const s = spendingByCategory(rows, '2026-12', null);

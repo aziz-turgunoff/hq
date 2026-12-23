@@ -150,12 +150,14 @@ export type AccountKind = 'card' | 'cash' | 'savings';
 export interface MoneyAccount {
   id: Uuid;
   name: string;
+  /** fixed lower-case id ("kapitalbank"); the display name is bank_name */
   bank: string | null;
+  bank_name?: string | null;
   kind: AccountKind;
   currency: Currency;
   last4: string | null;
-  /** 'auto' = an agent reads the bank and sets balances; 'hand' = kept by hand */
-  tracking: 'auto' | 'hand';
+  /** 'auto' = an agent reads the bank and sets balances; 'hand' = kept by hand; 'none' = only the end of a transfer */
+  tracking: 'auto' | 'hand' | 'none';
   archived_at: Timestamp | null;
   created_at: Timestamp;
 }
@@ -172,10 +174,12 @@ export interface MoneyBalance {
 /** A move between two own accounts: neither spending nor income. */
 export interface MoneyTransfer {
   id: Uuid;
-  from_account_id: Uuid;
-  to_account_id: Uuid;
-  from_amount: number;
-  to_amount: number;
+  /** a side is empty while only one bank mail has been seen */
+  from_account_id: Uuid | null;
+  to_account_id: Uuid | null;
+  /** the amount that moved; a fee is a separate entry */
+  from_amount: number | null;
+  to_amount: number | null;
   occurred_at: Timestamp;
   entry_date: DateString;
   note: string | null;
