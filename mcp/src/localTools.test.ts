@@ -299,7 +299,7 @@ describe('index.ts wiring (source check: index.ts is a script and cannot be impo
     expect(index).toMatch(/github:\s*intake\.github/);
     expect(index).toMatch(/checkBrainExclusion:\s*\(\)\s*=>\s*probeBrainExclusion\(\)/); // the fail-closed probe of the brain the run will start
     expect(index).toMatch(/import \{[^}]*probeBrainExclusion[^}]*\} from '\.\/brain'/);
-    expect(index).toMatch(/\[\.\.\.TOOLS,\s*\.\.\.LOCAL_TOOLS\]/);
+    expect(index).toMatch(/\[\.\.\.TOOLS,\s*\.\.\.LOCAL_TOOLS,\s*\.\.\.QUESTION_TOOLS\]/);
     expect(index).toMatch(/getDocument\(id, hint\)/); // the hint is forwarded to the brain
   });
 

@@ -21,6 +21,11 @@ It never sends a Telegram or any other message. `hq_overdue` only returns data.
 | `hq_brain_search` | Second Brain search (`query`, `limit`). Taken away from the intake run (`intake/disallowed-tools.json`): it searches through this connector's own brain child, which has no client exclusion |
 | `hq_intake_start`, `hq_propose`, `hq_intake_finish` | Local-only, owner-only Inbox check: open a run, file one finding as a card (nothing changes in tasks or projects until Azizbek accepts it in the app), close the run and get the one-line report. Not in the hosted connector. See "Intake" below |
 | `hq_github_prs` | Local-only, owner-only. Read-only GitHub PRs of a repo listed in `intake/repos.json`. Arguments: `repo` (`owner/name`, required), `number` (one PR) and `since` (ISO date; default 7 days ago), for example `{ "repo": "aziz-turgunoff/hq", "since": "2026-12-08T04:00:00.000Z" }`. Evidence for `mark_done` cards. Not in the hosted connector |
+| `hq_ask_question` | Local-only. Files one question as an Inbox card (service role). Arguments: `kind` (`choice` | `confirm`), `question`, `options` (2 to 6 of `{id, label, detail?}`), optional `context`, `recommended`, `allow_text`, `agent`, `nudge_hours`, `expire_hours`. Returns the row. Needs migration 010 live |
+| `hq_list_questions` | Local-only. Reads questions; filters `id`, `status`, `unacknowledged_answers`, `overdue_waiting`, `limit` |
+| `hq_answer_question` | Local-only. Records an answer given in Telegram (`id`, `option` or `text`); returns `{ok, ...row}`, a lost race is a result, not an error |
+| `hq_question_ack`, `hq_question_cancel`, `hq_expire_questions`, `hq_questions_nudges`, `hq_question_set_telegram` | Local-only. Acknowledge an answer, withdraw a waiting question, close past-expiry questions, the one reminder (`mark_sent` to record), store the Telegram ids |
+| `hq_save_daily_plan` | Local-only. Stores the 08:00 plan (`date`, `status` ready | failed, `body` or `error`, `sources`); a failed run never replaces a ready plan. Needs migration 011 live |
 | `hq_delete_project`, `hq_delete_task`, `hq_delete_money` | PERMANENT delete, explicit id required. The activity log keeps the deleted project/task/money row (a project delete also logs its cascaded tasks and money; members and comments are not logged). Ask Azizbek first |
 
 Writes use the service role, which bypasses RLS. Every request sends `x-hq-actor: <HQ_ACTOR>`, so the
@@ -36,7 +41,7 @@ below) with `viewer: { kind: 'person' }`; this local connector always runs with
 
 ## Intake
 
-`hq_intake_start`, `hq_propose`, `hq_intake_finish` and `hq_github_prs` exist only on this local connector.
+`hq_intake_start`, `hq_propose`, `hq_intake_finish`, `hq_github_prs` and the question and plan tools (`mcp/src/questionTools.ts`) exist only on this local connector.
 They are not in the hosted connector (`HOSTED_TOOL_NAMES`), and each refuses any viewer but the service
 owner. They are driven by the daily Inbox check in `intake/` (see `intake/README.md`); the code is
 `mcp/src/intake.ts`, `localTools.ts` and `verify.ts`.
