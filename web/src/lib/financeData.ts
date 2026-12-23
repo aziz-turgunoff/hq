@@ -1,6 +1,7 @@
 // Reads for "My money" (finance v1, migration 015). Owner only under RLS: anyone else gets empty lists.
 // Writes go through the owner functions of migration 015 (RLS still decides; anyone else is refused).
 import type { Currency, MoneyAccount, MoneyBalance, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
+import type { NewAccountFields } from './financeUi';
 import { moneyFromRow } from './money';
 import { supabase } from './supabase';
 
@@ -38,7 +39,7 @@ export async function loadFinance(): Promise<FinanceData> {
 
 /** A write that failed: the sheet shows a calm message and keeps what was typed. */
 export class FinanceWriteError extends Error {
-  constructor(message: string, readonly code?: string) {
+  constructor(message: string, readonly code?: string, readonly cleaned?: boolean) {
     super(message);
     this.name = 'FinanceWriteError';
   }
@@ -68,6 +69,27 @@ export async function transferToEntry(transferId: Uuid, side: 'from' | 'to', cat
 /** The owner's own typed balance (source 'hand'); the bank's figure only ever comes from the agent. */
 export async function setHandBalance(accountId: Uuid, amount: number, asOf: Date): Promise<void> {
   await call('hq_money_set_balance', { p_account: accountId, p_amount: amount, p_as_of: asOf.toISOString(), p_source: 'hand' });
+}
+
+/**
+ * Adds an account (a card's second currency, or a new card, cash or savings) and, when given, its typed balance.
+ * If the balance write fails the new account is removed again; the error says whether that cleanup worked, so no
+ * half-made account stays behind without a message. A duplicate (same bank, last four, currency) is code 'duplicate'.
+ */
+export async function createAccount(fields: NewAccountFields, balance: number | null, asOf: Date): Promise<Uuid> {
+  const { data, error } = await supabase.from('money_accounts').insert(fields).select('id').single();
+  if (error || !data) {
+    throw new FinanceWriteError(`create account: ${error?.message ?? 'no row'}`, error?.code === '23505' ? 'duplicate' : error?.code);
+  }
+  const id = (data as { id: Uuid }).id;
+  if (balance === null) return id;
+  try {
+    await setHandBalance(id, balance, asOf);
+  } catch (e) {
+    const { error: delError } = await supabase.from('money_accounts').delete().eq('id', id);
+    throw new FinanceWriteError(`save balance: ${(e as Error).message}`, 'balance_failed', !delError);
+  }
+  return id;
 }
 
 export type { Currency };

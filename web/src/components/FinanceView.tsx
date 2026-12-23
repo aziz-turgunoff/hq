@@ -25,11 +25,13 @@ import {
   type OpFilter,
 } from '../lib/finance';
 import type { FinanceData } from '../lib/financeData';
-import { formatMoney, somUnit } from '../lib/money';
+import { holdingsOf } from '../lib/financeUi';
+// My money shows tiyin; the Projects screen keeps whole so'm
+import { formatMoneyExact as formatMoney, somUnit } from '../lib/money';
 import { shortDay } from '../lib/taskLabels';
 import { monthLabel } from '../screens/Money';
-import { Card, Icon, ListGroup, ListRow, SegmentedControl, Select, Tag, useToast } from '../ui';
-import { BalanceSheet, EntrySheet, TransferSheet } from './FinanceSheets';
+import { Button, Card, Icon, ListGroup, ListRow, SegmentedControl, Select, Tag, useToast } from '../ui';
+import { AddAccountSheet, BalanceSheet, EntrySheet, TransferSheet } from './FinanceSheets';
 
 const OPS_SHOWN = 5;
 const SORT_SHOWN = 5;
@@ -75,6 +77,7 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
   const [editEntry, setEditEntry] = useState<MoneyEntry | null>(null);
   const [editTransfer, setEditTransfer] = useState<MoneyTransfer | null>(null);
   const [editBalance, setEditBalance] = useState<readonly MoneyAccount[] | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
   const saved = (message: string) => {
     setEditEntry(null);
     setEditTransfer(null);
@@ -122,6 +125,8 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
       <div className="fin-empty">
         <p className="fin-empty-title">{t('fin.emptyTitle')}</p>
         <p className="fin-empty-text">{t('fin.emptyText')}</p>
+        <Button onClick={() => setAddOpen(true)}>{t('fin.addAccount')}</Button>
+        <AddAccountSheet open={addOpen} onClose={() => setAddOpen(false)} onSaved={saved} />
       </div>
     );
   }
@@ -134,6 +139,8 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
   };
   const som = split(totals.uzs ?? 0, 'UZS');
   const usd = split(totals.usd ?? 0, 'USD');
+  // what he really holds in each currency, no conversion
+  const held = holdingsOf([...views.values()]);
 
   const maxCat = Math.max(1, ...spending.rows.map((r) => Math.max(r.amount, 0)));
   const pct = changePct(spending.total, spending.previousTotal);
@@ -231,17 +238,15 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
           </div>
           <div className="fin-total-grid">
             <div className="money-stat">
-              <span className="money-stat-label">{t('fin.totalSom')}</span>
+              <span className="money-stat-label">{totals.rate ? t('fin.totalConverted') : t('fin.totalSom')}</span>
               <span className="fin-total-value tnum">
                 {som.num}
                 {som.unit && <span className="money-stat-unit"> {som.unit}</span>}
+                {totals.rate && <span className="money-stat-unit"> ≈ {usd.num}</span>}
               </span>
             </div>
-            <div className="money-stat">
-              <span className="money-stat-label">{t('fin.totalUsd')}</span>
-              <span className="fin-total-value tnum">{usd.num}</span>
-            </div>
           </div>
+          <p className="fin-kinds tnum">{t('fin.held', { som: formatMoney(held.uzs, 'UZS', lang), usd: formatMoney(held.usd, 'USD', lang) })}</p>
           <p className="fin-kinds tnum">
             {t('fin.kinds', {
               card: formatMoney(kinds.card, 'UZS', lang, { compact: true }),
@@ -259,6 +264,7 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
 
         <ListGroup header={t('fin.cards')} className="money-groups fin-cards">
           {groups.map(groupRow)}
+          <ListRow onClick={() => setAddOpen(true)} icon="plus" iconColor="var(--tint)" title={t('fin.addAccount')} />
         </ListGroup>
       </div>
 
@@ -382,6 +388,7 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
       <EntrySheet entry={editEntry} accounts={data.accounts} categories={categories} onClose={() => setEditEntry(null)} onSaved={saved} />
       <TransferSheet transfer={editTransfer} accounts={data.accounts} onClose={() => setEditTransfer(null)} onSaved={saved} />
       <BalanceSheet accounts={editBalance} onClose={() => setEditBalance(null)} onSaved={saved} />
+      <AddAccountSheet open={addOpen} onClose={() => setAddOpen(false)} onSaved={saved} />
     </div>
   );
 }

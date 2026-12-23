@@ -233,6 +233,20 @@ export function somUnit(lang: Language): string {
 }
 
 /** "$99.30", "1,200,000 so‘m" / "1 200 000 сум"; compact "4.2M so‘m"; sign '-' uses a real minus. */
+/**
+ * Like formatMoney, but so'm keep their tiyin where they are not zero (1,284.37 so'm; whole sums stay whole). For the
+ * "My money" screen only: the database holds two decimals and the owner wants to see them. Compact figures stay short
+ * (they delegate to formatMoney). The Projects screen keeps formatMoney.
+ */
+export function formatMoneyExact(n: number, currency: Currency, lang: Language, opts: { compact?: boolean; sign?: '-' | '+' } = {}): string {
+  if (currency === 'USD' || opts.compact) return formatMoney(n, currency, lang, opts);
+  const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
+  const digits = new Intl.NumberFormat(locale, { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(Math.abs(n));
+  const s = `${digits} ${somUnit(lang)}`;
+  const sign = opts.sign ?? (n < 0 ? '-' : undefined);
+  return sign === '-' ? `−${s}` : sign === '+' ? `+${s}` : s;
+}
+
 export function formatMoney(n: number, currency: Currency, lang: Language, opts: { compact?: boolean; sign?: '-' | '+' } = {}): string {
   const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
   const abs = Math.abs(n);

@@ -2,26 +2,42 @@
 // that is really a transfer between own accounts (and a transfer that is really spending or income),
 // and a balance typed by hand. Each one rejects on failure and keeps what was typed.
 import { useEffect, useMemo, useState } from 'react';
-import type { MoneyAccount, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
+import type { AccountKind, Currency, MoneyAccount, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
 import { getLang, t } from '../i18n';
-import { entryToTransfer, setEntryCategory, setHandBalance, transferToEntry } from '../lib/financeData';
-import { formatMoney } from '../lib/money';
+import { FinanceWriteError, createAccount, entryToTransfer, setEntryCategory, setHandBalance, transferToEntry } from '../lib/financeData';
+import { categoryChoices, newAccountFields, otherCurrency, siblingFields, starterLabelKey } from '../lib/financeUi';
+// My money shows tiyin; the Projects screen keeps whole so'm (formatMoney)
+import { formatMoneyExact as formatMoney } from '../lib/money';
 import { parseAmount } from '../lib/today';
 import { Button, ListGroup, ListRow, SegmentedControl, Select, Sheet, TextField } from '../ui';
 
 const label = (a: MoneyAccount) => [a.name, a.last4 ? `·${a.last4}` : null, a.currency].filter(Boolean).join(' ');
 
+/** A calm sentence for a failed write; a half-made account is always named. */
+function writeErrorText(e: unknown): string {
+  if (e instanceof FinanceWriteError) {
+    if (e.code === 'duplicate') return t('fin.dupAccount');
+    if (e.code === 'balance_failed') return e.cleaned ? t('fin.balanceFailedClean') : t('fin.balanceFailedLeft');
+  }
+  return t('fin.saveFailed');
+}
+
+const catLabel = (value: string) => {
+  const k = starterLabelKey(value);
+  return k ? t(k) : value;
+};
+
 function useBusy() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const run = async (fn: () => Promise<void>, done: () => void) => {
+  const run = async (fn: () => Promise<unknown>, done: () => void) => {
     setBusy(true);
     setError(null);
     try {
       await fn();
       done();
-    } catch {
-      setError(t('fin.saveFailed'));
+    } catch (e) {
+      setError(writeErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -55,6 +71,8 @@ export function EntrySheet(p: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry?.id]);
 
+  // his own used categories first, then every starter one: all of them, wrapped, never cut
+  const chips = useMemo(() => categoryChoices(categories), [categories]);
   const own = entry?.account_id ? accounts.find((a) => a.id === entry.account_id) : undefined;
   const choices = useMemo(() => accounts.filter((a) => a.id !== entry?.account_id && !a.archived_at), [accounts, entry?.account_id]);
   const target = choices.find((a) => a.id === other);
@@ -127,15 +145,13 @@ export function EntrySheet(p: {
                   <option key={c} value={c} />
                 ))}
               </datalist>
-              {categories.length > 0 && (
-                <div className="fin-chips" role="group" aria-label={t('fin.category')}>
-                  {categories.slice(0, 8).map((c) => (
-                    <button key={c} type="button" className={c === category ? 'fin-chip is-on' : 'fin-chip'} onClick={() => setCategory(c)}>
-                      {c}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className="fin-chips" role="group" aria-label={t('fin.category')}>
+                {chips.map((c) => (
+                  <button key={c} type="button" className={c.toLowerCase() === category.trim().toLowerCase() ? 'fin-chip is-on' : 'fin-chip'} onClick={() => setCategory(c)}>
+                    {catLabel(c)}
+                  </button>
+                ))}
+              </div>
             </>
           ) : choices.length === 0 ? (
             <p className="fin-muted">{t('fin.noOtherAccount')}</p>
@@ -235,18 +251,29 @@ export function BalanceSheet(p: {
   const { busy, error, run, clear } = useBusy();
   const [value, setValue] = useState('');
   const [pick, setPick] = useState<Uuid | null>(null);
+  const [adding, setAdding] = useState(false);
   const first = accounts?.[0]?.id ?? null;
   useEffect(() => {
     setValue('');
     setPick(null);
+    setAdding(false);
     clear();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [first]);
   const account = accounts?.find((a) => a.id === pick) ?? accounts?.[0] ?? null;
+  // a card with one currency can get its second one (the bank mailed only about one of them)
+  const addable: Currency | null = accounts && accounts.length === 1 && account ? otherCurrency(account.currency) : null;
   const n = value.trim() === '' ? null : parseAmount(value);
   const bad = value.trim() !== '' && (n === null || Number.isNaN(n));
   const save = () => {
     if (!account || n === null || Number.isNaN(n)) return;
+    if (adding && addable) {
+      void run(
+        () => createAccount(siblingFields(account), n, new Date()),
+        () => onSaved(t('fin.savedAccount')),
+      );
+      return;
+    }
     void run(
       () => setHandBalance(account.id, n, new Date()),
       () => onSaved(t('fin.savedBalance')),
@@ -256,11 +283,11 @@ export function BalanceSheet(p: {
     <Sheet
       open={!!account}
       onClose={onClose}
-      title={account ? t('fin.balanceTitle', { card: label(account) }) : ''}
+      title={account ? (adding && addable ? t('fin.addCurrencyTitle', { card: account.name, currency: addable }) : t('fin.balanceTitle', { card: label(account) })) : ''}
       closeLabel={t('common.close')}
       footer={
         <Button size="lg" block loading={busy} disabled={n === null || Number.isNaN(n)} onClick={save}>
-          {t('fin.saveBalance')}
+          {adding ? t('fin.addCurrencySave', { currency: addable ?? '' }) : t('fin.saveBalance')}
         </Button>
       }
     >
@@ -280,14 +307,27 @@ export function BalanceSheet(p: {
             />
           )}
           <TextField
-            label={t('fin.balanceNow', { currency: account.currency })}
+            label={t('fin.balanceNow', { currency: adding && addable ? addable : account.currency })}
             inputMode="decimal"
             value={value}
             onChange={(e) => setValue(e.target.value)}
             error={bad ? t('fin.amountBad') : undefined}
-            hint={t('fin.balanceHint')}
+            hint={adding ? t('fin.addCurrencyHint', { card: account.name }) : t('fin.balanceHint')}
             autoFocus
           />
+          {addable && (
+            <button
+              type="button"
+              className="fin-more"
+              onClick={() => {
+                setAdding(!adding);
+                setValue('');
+                clear();
+              }}
+            >
+              {adding ? t('fin.backToBalance') : addable === 'USD' ? t('fin.addDollars') : t('fin.addSom')}
+            </button>
+          )}
           {error && (
             <p className="fin-error" role="alert">
               {error}
@@ -300,3 +340,96 @@ export function BalanceSheet(p: {
 }
 
 export type { Uuid };
+
+/** A new card, cash or savings: name, kind, currency, optional last four digits and a typed balance. */
+export function AddAccountSheet(p: { open: boolean; onClose: () => void; onSaved: (message: string) => void }) {
+  const { open, onClose, onSaved } = p;
+  const { busy, error, run, clear } = useBusy();
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<AccountKind>('card');
+  const [currency, setCurrency] = useState<Currency>('UZS');
+  const [last4, setLast4] = useState('');
+  const [value, setValue] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    setName('');
+    setKind('card');
+    setCurrency('UZS');
+    setLast4('');
+    setValue('');
+    clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  const parsed = newAccountFields({ name, kind, currency, last4: kind === 'card' ? last4 : '' });
+  const n = value.trim() === '' ? null : parseAmount(value);
+  const balanceBad = value.trim() !== '' && (n === null || Number.isNaN(n));
+  const save = () => {
+    if (!parsed.ok || balanceBad) return;
+    void run(
+      () => createAccount(parsed.fields, n === null || Number.isNaN(n) ? null : n, new Date()),
+      () => onSaved(t('fin.savedAccount')),
+    );
+  };
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={t('fin.addAccount')}
+      closeLabel={t('common.close')}
+      footer={
+        <Button size="lg" block loading={busy} disabled={!parsed.ok || balanceBad} onClick={save}>
+          {t('fin.addAccountSave')}
+        </Button>
+      }
+    >
+      <div className="fin-sheet">
+        <TextField label={t('fin.accountName')} value={name} maxLength={60} onChange={(e) => setName(e.target.value)} autoFocus />
+        <SegmentedControl<AccountKind>
+          label={t('fin.accountKind')}
+          value={kind}
+          size="sm"
+          options={[
+            { value: 'card', label: t('fin.kindCard') },
+            { value: 'cash', label: t('fin.kindCash') },
+            { value: 'savings', label: t('fin.kindSavings') },
+          ]}
+          onChange={setKind}
+        />
+        <SegmentedControl<Currency>
+          label={t('fin.currency')}
+          value={currency}
+          size="sm"
+          options={[
+            { value: 'UZS', label: 'UZS' },
+            { value: 'USD', label: 'USD' },
+          ]}
+          onChange={setCurrency}
+        />
+        {kind === 'card' && (
+          <TextField
+            label={t('fin.last4')}
+            inputMode="numeric"
+            maxLength={4}
+            value={last4}
+            onChange={(e) => setLast4(e.target.value.replace(/\D/g, ''))}
+            error={last4 !== '' && last4.length !== 4 ? t('fin.last4Bad') : undefined}
+            hint={t('fin.last4Hint')}
+          />
+        )}
+        <TextField
+          label={t('fin.balanceNow', { currency })}
+          inputMode="decimal"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          error={balanceBad ? t('fin.amountBad') : undefined}
+          hint={t('fin.balanceOptional')}
+        />
+        {error && (
+          <p className="fin-error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </Sheet>
+  );
+}
