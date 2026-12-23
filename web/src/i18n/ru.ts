@@ -416,7 +416,7 @@ export const ru: Record<keyof typeof en, string> = {
   'connect.backToHq': 'Назад в HQ',
 
   'inbox.title': 'Входящие',
-  'inbox.subtitle': 'Предложения из чатов, заметок и GitHub. Ничего не применяется, пока вы не примете.',
+  'inbox.subtitle': 'Вопросы от Aziz SI и предложения из чатов, заметок и GitHub. Предложения применяются только после вашего согласия.',
   'inbox.chip': 'Входящие · {n}',
   'inbox.empty': 'Разбирать нечего',
   'inbox.emptyHint': 'Новые предложения появятся после следующей проверки.',

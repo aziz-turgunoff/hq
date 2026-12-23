@@ -414,7 +414,7 @@ export const en = {
   'connect.backToHq': 'Back to HQ',
 
   'inbox.title': 'Inbox',
-  'inbox.subtitle': 'Suggestions from your chats, notes and GitHub. Nothing is applied until you accept.',
+  'inbox.subtitle': 'Questions from Aziz SI and suggestions from your chats, notes and GitHub. Suggestions are applied only when you accept.',
   'inbox.chip': 'Inbox · {n}',
   'inbox.empty': 'Nothing to review',
   'inbox.emptyHint': 'New suggestions appear here after the next check.',
