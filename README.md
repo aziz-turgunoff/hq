@@ -19,6 +19,7 @@ Personal command centre: a PWA on GitHub Pages backed by Supabase (project `svql
 - `tools/set-function-secret.ps1 -Name <NAME>` sets an Edge Function secret (prompts securely, prints only the status).
 - `node tools/make-icons.mjs [--preview <dir>]` regenerates the app icons in `web/public/icons` from `web/src/ui/mark.ts` (needs the `sharp` dev dependency). `--preview` also writes the maskable icon under a circle mask for checking by eye.
 - `node tools/backup.mjs export` reads every table of the live project (SELECTs only) into `backups/hq-<time>/`; `restore-local`, `verify` and `selftest` check a backup. Needs `SUPABASE_ACCESS_TOKEN` for `export`. See `docs/backup.md`.
+- `node tools/morning.mjs secret | dry-run <person> | test <person> | run` manages the daily Telegram morning summary (see `docs/morning-summary.md`). Needs `SUPABASE_ACCESS_TOKEN`; never prints a secret.
 - `node tools/dev-login.mjs <telegram_username> [--base <url>]` prints a one-time sign-in URL (treat it like a password). `--base` accepts only `http://localhost`, `http://127.0.0.1` or the live origin. Needs `SUPABASE_ACCESS_TOKEN`.
 
 ## Design system
