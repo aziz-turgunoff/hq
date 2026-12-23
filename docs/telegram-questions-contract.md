@@ -8,22 +8,24 @@ Status of every name below:
 - **in migration 010 / 011** = exists in `supabase/migrations/010_agent_questions.sql` or
   `011_daily_plans.sql`, tested in `supabase/tests/rls.sql`. Not applied to the live project until
   Azizbek gives the go.
-- **to be built** = does not exist yet (HQ connector tools, the agent's Telegram code).
+- **connector tool** = exists in the local HQ connector (`mcp/src/questionTools.ts`, local only, not in the hosted
+  connector). Tool names are fixed here; they work once the migrations are applied live.
+- **to be built** = does not exist yet (the agent's Telegram code).
 
 ## 1. Who writes what
 
 | Who | Does | Through |
 |---|---|---|
-| Agent (Aziz SI, or a Claude session) | creates a question | plain `INSERT` into `agent_questions` as `service_role` — connector tool `hq_ask_question` (**to be built**); table in migration 010 |
-| Agent | reads questions (answered ones, expired ones, one by id) | `SELECT` on `agent_questions` — connector tool `hq_list_questions` (**to be built**) |
-| Agent | stores the Telegram ids after posting | `UPDATE telegram_chat_id, telegram_message_id` on its row (no named tool yet; **to be built** with the tools above) |
-| Agent, relaying the owner's Telegram reply | answers | SQL function `hq_answer_question(p_id, p_option, p_text, p_via)` with `p_via = 'telegram'` (**in migration 010**); connector tool `hq_answer_question` (**to be built**) |
+| Agent (Aziz SI, or a Claude session) | creates a question | plain `INSERT` into `agent_questions` as `service_role` — connector tool `hq_ask_question`; table in migration 010 |
+| Agent | reads questions (answered ones, expired ones, one by id) | `SELECT` on `agent_questions` — connector tool `hq_list_questions` (filters: `id`, `status`, `unacknowledged_answers`, `overdue_waiting`) |
+| Agent | stores the Telegram ids after posting | `UPDATE telegram_chat_id, telegram_message_id` on its row connector tool `hq_question_set_telegram` |
+| Agent, relaying the owner's Telegram reply | answers | SQL function `hq_answer_question(p_id, p_option, p_text, p_via)` with `p_via = 'telegram'` (**in migration 010**); connector tool `hq_answer_question` (always sends `p_via = 'telegram'`) |
 | Owner, in the HQ web app | answers | the same SQL function, as the signed-in owner, `p_via = 'hq'` (**in migration 010**). The web app is built separately; it never writes the table directly |
-| Agent | confirms it read an answer | `hq_question_ack(p_id)` (**in migration 010**; no connector tool named yet) |
-| Agent | withdraws a waiting question | `hq_question_cancel(p_id)` (**in migration 010**; no connector tool named yet) |
-| Agent | sends the one reminder | `hq_questions_due_nudge()` then `hq_question_mark_nudged(p_id)` (**in migration 010**); connector tool `hq_questions_nudges` (**to be built**) wraps both |
-| Agent (and the owner's app) | closes questions past expiry | `hq_expire_questions()` (**in migration 010**; no connector tool named yet) |
-| Agent | saves the morning plan | `hq_save_daily_plan(p_person, p_date, p_status, p_body, p_error, p_sources, p_by)` (**in migration 011**); connector tool `hq_save_daily_plan` (**to be built**) |
+| Agent | confirms it read an answer | `hq_question_ack(p_id)` (**in migration 010**); connector tool `hq_question_ack` |
+| Agent | withdraws a waiting question | `hq_question_cancel(p_id)` (**in migration 010**); connector tool `hq_question_cancel` |
+| Agent | sends the one reminder | `hq_questions_due_nudge()` then `hq_question_mark_nudged(p_id)` (**in migration 010**); connector tool `hq_questions_nudges` wraps both: with no input it lists what is due; with `mark_sent` (ids) it records them first and then lists what is still due |
+| Agent (and the owner's app) | closes questions past expiry | `hq_expire_questions()` (**in migration 010**); connector tool `hq_expire_questions` |
+| Agent | saves the morning plan | `hq_save_daily_plan(p_person, p_date, p_status, p_body, p_error, p_sources, p_by)` (**in migration 011**); connector tool `hq_save_daily_plan` (person defaults to the owner) |
 
 The agent always connects as `service_role`. The database tells callers apart by the Postgres role of the
 request, so a call made as anything else (the owner's browser session, a friend, `anon`, a direct

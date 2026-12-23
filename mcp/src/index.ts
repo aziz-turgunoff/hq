@@ -8,6 +8,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { createBrainSearch, probeBrainExclusion } from './brain';
 import { STALE_MESSAGE, staleGuard } from './fresh';
 import { TOOLS, configFromEnv, createHqClient, makeRateFetcher, type HqConfig } from './hq';
+import { QUESTION_TOOLS } from './questionTools';
 import { LOCAL_TOOLS, buildIntakeDeps, loadRepoAllowlist, type LocalContext } from './localTools';
 
 let cfg: HqConfig;
@@ -40,7 +41,7 @@ const ctx: LocalContext = {
 const isStale = staleGuard();
 
 const server = new McpServer({ name: 'hq', version: '0.1.0' });
-for (const t of [...TOOLS, ...LOCAL_TOOLS]) {
+for (const t of [...TOOLS, ...LOCAL_TOOLS, ...QUESTION_TOOLS]) {
   server.registerTool(
     t.name,
     {
