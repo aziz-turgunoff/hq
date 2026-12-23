@@ -44,8 +44,11 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------- source
--- Who made the task: 'owner' (a person, in the web app or any connector acting for them) or
--- 'agent' (Aziz SI on its own initiative), so an agent can later close only its own tasks.
+-- Who WROTE the task: 'owner' (a person, in the web app or any connector acting for them) or
+-- 'agent' (Aziz SI wrote the row). 'agent' does NOT mean "Aziz SI's own idea": Aziz SI also writes
+-- the tasks Azizbek asks for in Telegram, and those are 'agent' too. So source is provenance for
+-- display and filtering only. Nothing may auto-close, auto-delete or otherwise act on a task because
+-- of its source alone; closing a task is always the owner's decision (or an accepted Inbox card).
 -- Set by the database, never by the client, like created_by (003):
 --   * signed-in users (authenticated/anon): 'owner' on insert, never changed on update;
 --   * service_role (the local connector): 'agent' when the request says x-hq-actor: aziz-si, else
@@ -54,7 +57,7 @@ end $$;
 --   * the next occurrence of a repeating task (hq_repeat_next, definer) copies the source of the
 --     task just completed, whoever ticked it.
 -- Existing rows: every row is 'owner' (the column default), except the tasks whose insert the
--- activity log records under actor 'aziz-si': those become 'agent' (step at the end).
+-- activity log records under actor 'aziz-si': those become 'agent' (step at the end, one DO block).
 alter table public.tasks add column if not exists source text not null default 'owner';
 
 do $$
@@ -164,12 +167,18 @@ $$;
 revoke all on function public.hq_repeat_next() from public, anon, authenticated;
 
 -- ---------------------------------------------------------------- existing rows
--- Tasks Aziz SI created: the activity log has the insert under actor 'aziz-si'. User triggers are
--- off for this one update so it does not add log rows, move updated_at or touch any plan.
-alter table public.tasks disable trigger user;
-update public.tasks
-   set source = 'agent'
- where source <> 'agent'
-   and id in (select l.row_id from public.activity_log l
-               where l.table_name = 'tasks' and l.action = 'insert' and l.actor = 'aziz-si');
-alter table public.tasks enable trigger user;
+-- Tasks Aziz SI wrote: the activity log has the insert under actor 'aziz-si'. User triggers are off
+-- for this one update so it does not add log rows, move updated_at or touch any plan.
+-- One DO block is one statement: if the update fails, the whole block rolls back, including the
+-- DISABLE TRIGGER, so a failure can never leave the task triggers off (tests: rls.sql
+-- source_backfill_statement and source_backfill_failure_keeps_triggers; tools/migration-009.test.mjs).
+do $$
+begin
+  alter table public.tasks disable trigger user;
+  update public.tasks
+     set source = 'agent'
+   where source <> 'agent'
+     and id in (select l.row_id from public.activity_log l
+                 where l.table_name = 'tasks' and l.action = 'insert' and l.actor = 'aziz-si');
+  alter table public.tasks enable trigger user;
+end $$;

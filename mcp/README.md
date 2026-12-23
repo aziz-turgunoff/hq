@@ -123,15 +123,17 @@ The response also has `day`, today's Tashkent date. There is no `limit` any more
   database keeps whole minutes and returns `HH:MM:SS`. `remind_minutes` (0..10080, or `null`) is how many
   minutes before `due_time` a reminder should fire (0 = at that time) and needs a `due_time`. Both are stored data
   only: nothing in HQ sends the reminder, a later job (Aziz SI) reads them. A call that shows the problem itself
-  (a time with no date, a lead with no time) is refused before any write; if the database later drops them
-  because the date or time was cleared, the returned row shows what was kept. A repeating task keeps its time
+  (a time with no date, a lead with no time) is refused before any write, and so is an update whose stored task
+  has no date (for a time) or no time (for a lead): the message says what is missing and that nothing was saved. A repeating task keeps its time
   and lead on every next occurrence. A task with only a date has `due_time: null, remind_minutes: null` and
   behaves exactly as before.
 - `source` is `owner` or `agent`, set by the database and not writable here. It is `agent` when the local
   connector creates the task as `x-hq-actor: aziz-si`, and `owner` for everything else (the web app, the hosted
   connector, Claude sessions acting for him). The next occurrence of a repeating task copies the source of the
-  occurrence just completed. `hq_list_tasks { source: "agent" }` returns only the tasks an agent made, which is
-  what an agent that closes its own tasks should read.
+  occurrence just completed. `hq_list_tasks { source: "agent" }` returns the tasks Aziz SI wrote.
+  **`agent` means "written by Aziz SI", not "Aziz SI's own idea":** Aziz SI also writes the tasks Azizbek asks for
+  in Telegram, and those are `agent` too. Source is provenance for display and filtering. **Nothing may close,
+  delete or change a task because of its source alone**; closing is the owner's decision or an accepted Inbox card.
 
 Examples:
 

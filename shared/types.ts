@@ -24,7 +24,7 @@ export const TASK_STATUSES = ['todo', 'doing', 'blocked', 'done'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 export const TASK_SOURCES = ['owner', 'agent'] as const;
-/** Who made a task: a person (any connector acting for them) or Aziz SI on its own. Set by the database (009). */
+/** Who wrote a task row: a person (any connector acting for them) or Aziz SI. Set by the database (009). Provenance only. */
 export type TaskSource = (typeof TASK_SOURCES)[number];
 
 export const VISIBILITIES = ['board', 'task'] as const;
@@ -87,7 +87,7 @@ export interface Task {
   due_time: string | null;
   /** minutes before due_time to remind, 0 = at that time; only with due_time (009) */
   remind_minutes: number | null;
-  /** owner | agent, set by the database, never by the client (009) */
+  /** owner | agent, set by the database, never by the client (009). 'agent' = Aziz SI wrote the row, whether on its own idea or because Azizbek asked in Telegram: provenance for display and filtering only, never a reason to close or change a task. */
   source: TaskSource;
   money_flag: boolean;
   waiting_flag: boolean;

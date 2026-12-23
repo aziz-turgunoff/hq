@@ -561,6 +561,21 @@ async function upsertTask(ctx, input) {
   if (rest.assignee_id === void 0 && (inId === void 0 ? !rest.project_id : rest.project_id === null)) {
     body.assignee_id = await meId(ctx);
   }
+  if (inId !== void 0 && (body.due_time && body.due_date === void 0 || typeof rest.remind_minutes === "number" && rest.due_time === void 0)) {
+    const cur = await oneRow(ctx, "tasks", requireId(inId, "update task"), "read task");
+    const date = body.due_date === void 0 ? cur.due_date : body.due_date;
+    const time = rest.due_time === void 0 ? cur.due_time : body.due_time;
+    const repeats = (body.repeat_rule === void 0 ? cur.repeat_rule : body.repeat_rule) !== null;
+    if (body.due_time && !date && !repeats) {
+      fail(null, "task: due_time needs a due_date, and this task has none, so the time would be dropped; send due_date together with due_time. Nothing was saved", "bad_input");
+    }
+    if (typeof rest.remind_minutes === "number" && !time) {
+      fail(null, "task: remind_minutes needs a due_time, and this task has none, so the reminder would be dropped; send due_time together with remind_minutes. Nothing was saved", "bad_input");
+    }
+    if (typeof rest.remind_minutes === "number" && !date && !repeats) {
+      fail(null, "task: remind_minutes needs a due_date and due_time, and the date is being cleared, so the reminder would be dropped. Nothing was saved", "bad_input");
+    }
+  }
   const planOnly = inId !== void 0 && rest.do_on !== void 0 && Object.keys(body).length === 0;
   const existing = planOnly ? await taskOrNotFound(ctx, requireId(inId, "update task"), "update task") : null;
   if (typeof rest.do_on === "string") {
@@ -745,14 +760,14 @@ var TOOLS = [
   },
   {
     name: "hq_list_tasks",
-    description: "List tasks in position order. Filters combine (AND). Default limit 200. Each row has due_time, remind_minutes and source (owner | agent); filter source to find only the tasks an agent made. do_on is Azizbek's own private plan for the task, or null (nobody else's plan is ever shown).",
+    description: "List tasks in position order. Filters combine (AND). Default limit 200. Each row has due_time, remind_minutes and source (owner | agent); filter source to find the tasks Aziz SI wrote (this includes tasks Azizbek asked it for in Telegram, so source is provenance for display and filtering only, never a reason to close or change a task). do_on is Azizbek's own private plan for the task, or null (nobody else's plan is ever shown).",
     schema: {
       project_id: uid("project").optional(),
       personal: z.boolean().optional().describe("only personal tasks (no project)"),
       assignee_id: uid("assignee").optional(),
       status: z.enum(TASK_STATUSES).optional(),
       open: z.boolean().optional().describe("status is not done"),
-      source: z.enum(TASK_SOURCES).optional().describe("owner = made by a person, agent = made by Aziz SI on its own"),
+      source: z.enum(TASK_SOURCES).optional().describe("owner = written by a person, agent = written by Aziz SI (including tasks Azizbek asked it for); provenance only, never a reason to close or change a task"),
       limit: z.number().int().min(1).max(1e3).optional()
     },
     readOnly: true,
@@ -760,7 +775,7 @@ var TOOLS = [
   },
   {
     name: "hq_upsert_task",
-    description: "Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. due_time (HH:MM, Asia/Tashkent) and remind_minutes (lead before it) are optional and need a due_date / due_time; a task with only a date is unchanged, and a repeating task keeps its time on every occurrence. source (owner | agent) is set by the database and cannot be written: a task made by Aziz SI on its own has source agent. do_on is the private plan of Azizbek (table task_plans), not a task field: it is written after the task, because the database deletes the plans of a task when assignee_id or project_id changes; do_on null clears only his own plan. The returned row shows his saved do_on. Never deletes.",
+    description: "Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. due_time (HH:MM, Asia/Tashkent) and remind_minutes (lead before it) are optional and need a due_date / due_time; a task with only a date is unchanged, and a repeating task keeps its time on every occurrence. source (owner | agent) is set by the database and cannot be written: a task Aziz SI wrote has source agent, whether Aziz SI thought of it itself or Azizbek asked for it. Never close or change a task because of its source alone. do_on is the private plan of Azizbek (table task_plans), not a task field: it is written after the task, because the database deletes the plans of a task when assignee_id or project_id changes; do_on null clears only his own plan. The returned row shows his saved do_on. Never deletes.",
     schema: {
       id: uid("task").optional().describe("omit to create"),
       project_id: uid("project").nullable().optional().describe("null = personal task"),

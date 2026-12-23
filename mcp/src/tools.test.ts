@@ -132,9 +132,9 @@ describe('hq_today board', () => {
 
   it('hq_today_returns_unassigned', async () => {
     const tasks = [
-      task({ id: 'u1', title: 'unowned due today', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-06' }),
-      task({ id: 'u2', title: 'unowned tomorrow', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-07' }),
-      task({ id: 'u3', title: 'unowned undated', project_id: PROJ_IDEA, assignee_id: null }),
+      task({ id: '00000000-0000-4000-8000-0000000000a1', title: 'unowned due today', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-06' }),
+      task({ id: '00000000-0000-4000-8000-0000000000a2', title: 'unowned tomorrow', project_id: PROJ_IDEA, assignee_id: null, due_date: '2026-12-07' }),
+      task({ id: '00000000-0000-4000-8000-0000000000a3', title: 'unowned undated', project_id: PROJ_IDEA, assignee_id: null }),
       task({ id: 'mine', title: 'mine tomorrow' }),
     ];
     const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks, task_plans: [plan('mine', OWNER, '2026-12-07')] });
@@ -1094,6 +1094,38 @@ describe('due_time, remind_minutes and source (009)', () => {
     expect(tables.tasks[0]).toMatchObject({ due_time: null, remind_minutes: null, due_date: '2026-12-10' });
     await expect(upsertTask(ctx, { id: t.id as string, due_date: null, due_time: '10:00' })).rejects.toThrow(/due_time needs a due_date/);
     await expect(upsertTask(ctx, { id: t.id as string, due_time: null, remind_minutes: 5 })).rejects.toThrow(/remind_minutes needs a due_time/);
+  });
+
+  it('update_task_says_when_a_time_or_lead_cannot_be_kept', async () => {
+    const dateless = task({ id: '00000000-0000-4000-8000-0000000000a1' });
+    const timeless = task({ id: '00000000-0000-4000-8000-0000000000a2', due_date: '2026-12-10' });
+    const repeating = task({ id: '00000000-0000-4000-8000-0000000000a3', repeat_rule: 'daily' });
+    const timed = task({ id: '00000000-0000-4000-8000-0000000000a4', due_date: '2026-12-10', due_time: '14:30:00' });
+    const { ctx, calls, tables } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [dateless, timeless, repeating, timed] });
+    // a time on a task with no stored date: refused with the reason, nothing written
+    await expect(upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000a1', due_time: '09:00' })).rejects.toThrow(/this task has none, so the time would be dropped.*Nothing was saved/);
+    // a lead on a task with no stored time
+    await expect(upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000a2', remind_minutes: 15 })).rejects.toThrow(/this task has none, so the reminder would be dropped.*Nothing was saved/);
+    await expect(upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000a1', remind_minutes: 15 })).rejects.toThrow(/remind_minutes needs a due_time/);
+    // the date is cleared in the same call as a lead for a stored time
+    await expect(upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000a4', due_date: null, remind_minutes: 15 })).rejects.toThrow(/date is being cleared/);
+    expect(calls.filter((c) => c.op !== 'select')).toEqual([]); // every one refused before a write
+    // what is allowed still goes through
+    await upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000a1', due_date: '2026-12-10', due_time: '09:00' });
+    await upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000a2', due_time: '10:00', remind_minutes: 15 });
+    await upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000a4', remind_minutes: 5 });
+    await upsertTask(ctx, { id: '00000000-0000-4000-8000-0000000000a3', due_time: '08:00' }); // a repeating task gets its date from the database
+    expect(tables.tasks.find((x) => x.id === '00000000-0000-4000-8000-0000000000a1')).toMatchObject({ due_date: '2026-12-10', due_time: '09:00' });
+    expect(tables.tasks.find((x) => x.id === '00000000-0000-4000-8000-0000000000a2')).toMatchObject({ due_time: '10:00', remind_minutes: 15 });
+    expect(tables.tasks.find((x) => x.id === '00000000-0000-4000-8000-0000000000a4')).toMatchObject({ remind_minutes: 5 });
+    expect(tables.tasks.find((x) => x.id === '00000000-0000-4000-8000-0000000000a3')).toMatchObject({ due_time: '08:00' });
+  });
+
+  it('the tool descriptions say source is provenance only', () => {
+    const up = TOOLS.find((x) => x.name === 'hq_upsert_task')!;
+    const list = TOOLS.find((x) => x.name === 'hq_list_tasks')!;
+    expect(list.description).toMatch(/never a reason to close or change a task/);
+    expect(up.description).toMatch(/Never close or change a task because of its source alone/);
   });
 
   it('a date-only task sends exactly what it did before', async () => {

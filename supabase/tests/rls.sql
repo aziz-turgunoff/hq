@@ -1619,13 +1619,16 @@ begin
     update public.tasks set source = 'owner' where id = s_ag;      -- pretend it predates the column
     reset role;
     select count(*) into n_log_before from public.activity_log where row_id in (s_ag, s_cl);
-    alter table public.tasks disable trigger user;
-    update public.tasks
-       set source = 'agent'
-     where source <> 'agent'
-       and id in (select l.row_id from public.activity_log l
-                   where l.table_name = 'tasks' and l.action = 'insert' and l.actor = 'aziz-si');
-    alter table public.tasks enable trigger user;
+    do $bf$
+    begin
+      alter table public.tasks disable trigger user;
+      update public.tasks
+         set source = 'agent'
+       where source <> 'agent'
+         and id in (select l.row_id from public.activity_log l
+                     where l.table_name = 'tasks' and l.action = 'insert' and l.actor = 'aziz-si');
+      alter table public.tasks enable trigger user;
+    end $bf$;
     select count(*) into n_log_after from public.activity_log where row_id in (s_ag, s_cl);
     select source into r_s from public.tasks where id = s_ag; if r_s <> 'agent' then raise exception 'FAIL % aziz-si task is %', v_check, r_s; end if;
     select source into r_s from public.tasks where id = s_cl; if r_s <> 'owner' then raise exception 'FAIL % claude task is %', v_check, r_s; end if;
@@ -1633,6 +1636,24 @@ begin
     if n_log_after <> n_log_before then raise exception 'FAIL % the backfill wrote % log rows', v_check, n_log_after - n_log_before; end if;
     select count(*) into n from pg_trigger where tgrelid = 'public.tasks'::regclass and not tgisinternal and tgenabled <> 'O';
     if n <> 0 then raise exception 'FAIL % % task triggers left disabled', v_check, n; end if;
+
+    v_check := 'source_backfill_failure_keeps_triggers';
+    -- The same three statements as the migration, with a failure after the update: a DO block is one
+    -- statement, so the DISABLE TRIGGER is undone with it and no task trigger stays off.
+    begin
+      do $bf$
+      begin
+        alter table public.tasks disable trigger user;
+        update public.tasks set source = 'agent' where id in (select l.row_id from public.activity_log l where l.actor = 'aziz-si');
+        perform 1 / 0;
+        alter table public.tasks enable trigger user;
+      end $bf$;
+      raise exception 'FAIL % the failing block did not fail', v_check;
+    exception when division_by_zero then
+      null;
+    end;
+    select count(*) into n from pg_trigger where tgrelid = 'public.tasks'::regclass and not tgisinternal and tgenabled <> 'O';
+    if n <> 0 then raise exception 'FAIL % % task triggers left disabled after a failed backfill', v_check, n; end if;
   end;
 
   raise exception 'TESTS_OK';
