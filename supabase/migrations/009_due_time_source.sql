@@ -6,15 +6,17 @@
 -- the tests as one query, so the TESTS_OK exception rolls the migration back too.
 -- Tests: supabase/tests/rls.sql (due_time_*, remind_*, repeat_keeps_time, source_*).
 --
--- Rollback (comment only, run by hand; it drops the three columns and their data):
---   drop trigger if exists tasks_source_before on public.tasks;
---   drop function if exists public.hq_tasks_source_before();
---   alter table public.tasks drop constraint if exists tasks_remind_needs_time,
---     drop constraint if exists tasks_due_time_needs_date, drop constraint if exists tasks_remind_minutes_check,
---     drop constraint if exists tasks_source_check;
---   alter table public.tasks drop column if exists remind_minutes, drop column if exists due_time,
---     drop column if exists source;
---   then re-run the hq_tasks_plan_before and hq_repeat_next definitions of 006_private_plans.sql.
+-- Rollback (comment only, run by hand, in this order; it drops the three columns and their data):
+--   1. re-create hq_tasks_plan_before (006, section 5) and hq_repeat_next (006, section 9) with the bodies
+--      in 006_private_plans.sql (copy those two CREATE OR REPLACE FUNCTION statements; do not re-run the
+--      whole file, it is run-once), so no function names the columns any more;
+--   2. drop trigger if exists tasks_source_before on public.tasks;
+--      drop function if exists public.hq_tasks_source_before();
+--   3. alter table public.tasks drop constraint if exists tasks_remind_needs_time,
+--        drop constraint if exists tasks_due_time_needs_date, drop constraint if exists tasks_remind_minutes_check,
+--        drop constraint if exists tasks_source_check;
+--      alter table public.tasks drop column if exists remind_minutes, drop column if exists due_time,
+--        drop column if exists source;
 --
 -- ---------------------------------------------------------------- due_time, remind_minutes
 -- due_time is a wall-clock time in Asia/Tashkent (the zone every HQ day uses), whole minutes, and

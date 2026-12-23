@@ -283,8 +283,8 @@ export function useBoard() {
             assignee_id: assignee,
             visibility: draft.visibility,
             due_date: draft.due_date || null,
-            due_time: draft.due_date && draft.due_time ? draft.due_time : null,
-            remind_minutes: draft.due_date && draft.due_time ? draft.remind_minutes : null,
+            // Only when a time is chosen, so a date-only task sends exactly what it always did.
+            ...(draft.due_date && draft.due_time ? { due_time: draft.due_time, remind_minutes: draft.remind_minutes } : {}),
             do_on: plannable ? draft.do_on || null : null,
             repeat_rule: draft.repeat_rule || null,
             money_flag: draft.money_flag,

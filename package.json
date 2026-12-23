@@ -8,7 +8,9 @@
   ],
   "scripts": {
     "test": "vitest run",
-    "test:rls:local": "node tools/local-db.mjs rls"
+    "test:rls:local": "node tools/local-db.mjs rls",
+    "test:backup:local": "node tools/backup.mjs selftest",
+    "backup": "node tools/backup.mjs export"
   },
   "devDependencies": {
     "sharp": "^0.34.5",

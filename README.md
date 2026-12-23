@@ -18,6 +18,7 @@ Personal command centre: a PWA on GitHub Pages backed by Supabase (project `svql
 - `tools/set-env-secret.ps1 -Name <VAR>` stores a secret as a User environment variable (prompts twice, prints only "Saved").
 - `tools/set-function-secret.ps1 -Name <NAME>` sets an Edge Function secret (prompts securely, prints only the status).
 - `node tools/make-icons.mjs [--preview <dir>]` regenerates the app icons in `web/public/icons` from `web/src/ui/mark.ts` (needs the `sharp` dev dependency). `--preview` also writes the maskable icon under a circle mask for checking by eye.
+- `node tools/backup.mjs export` reads every table of the live project (SELECTs only) into `backups/hq-<time>/`; `restore-local`, `verify` and `selftest` check a backup. Needs `SUPABASE_ACCESS_TOKEN` for `export`. See `docs/backup.md`.
 - `node tools/dev-login.mjs <telegram_username> [--base <url>]` prints a one-time sign-in URL (treat it like a password). `--base` accepts only `http://localhost`, `http://127.0.0.1` or the live origin. Needs `SUPABASE_ACCESS_TOKEN`.
 
 ## Design system
@@ -29,3 +30,5 @@ Personal command centre: a PWA on GitHub Pages backed by Supabase (project `svql
 `npm install` then `npm test`.
 
 `npm run test:rls:local` runs every migration and `supabase/tests/rls.sql` on a throwaway local Postgres in Docker (container `hq-local-pg`, port 54329; Docker must be running). It never touches the live project. A pass ends with `TESTS_OK`.
+
+`npm run test:backup:local` does the whole backup round trip on synthetic data in the same container: fixture, export, verify, restore into a fresh database, compare every table by row count and checksum. A pass ends with `SELFTEST_OK`. No network and no live data.

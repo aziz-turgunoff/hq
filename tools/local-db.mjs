@@ -8,7 +8,7 @@
 // Exit 0 only in that case. The password is a fixed throwaway; the port is bound to localhost only.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
 const CONTAINER = 'hq-local-pg';
@@ -23,7 +23,8 @@ const MIGRATIONS_DIR = join(ROOT, 'supabase', 'migrations');
 const RLS = join(ROOT, 'supabase', 'tests', 'rls.sql');
 
 function docker(args, opts = {}) {
-  return spawnSync('docker', args, { encoding: 'utf8', ...opts });
+  // A page of exported rows can be larger than spawnSync's 1 MiB default.
+  return spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, ...opts });
 }
 
 function fail(msg) {
@@ -68,31 +69,41 @@ function down() {
 
 // Run SQL text through psql inside the container; returns the spawnSync result.
 // singleTx wraps the script in one transaction, like the Management API does for a whole query.
-function psql(db, sql, singleTx = false) {
+function psql(db, sql, singleTx = false, extraArgs = []) {
   const args = ['exec', '-i', CONTAINER, 'psql', '-U', 'postgres', '-d', db, '-X', '-q', '-v', 'ON_ERROR_STOP=1'];
   if (singleTx) args.push('--single-transaction');
+  args.push(...extraArgs);
   return docker(args, { input: sql });
 }
 
-function applyFile(label, path) {
+function applyFile(label, path, db = DB) {
   const sql = readFileSync(path, 'utf8');
   // Files that manage their own begin/commit are left alone; the rest (e.g. 006's LOCK TABLE)
   // need the implicit transaction the live API gives them.
-  const r = psql(DB, sql, !/^begin;/im.test(sql));
+  const r = psql(db, sql, !/^begin;/im.test(sql));
   if (r.status !== 0) fail(`FAILED applying ${label}:\n${(r.stderr || r.stdout).trim()}`);
 }
 
-function rls() {
+// A fresh database `db` with the shim and every migration in name order (the schema of the live
+// project, as the repo defines it). Roles are cluster-wide and the shim creates them only if missing.
+function buildDatabase(db) {
   up();
-  // Fresh database every run so migrations never see leftovers; roles are cluster-wide and the
-  // shim creates them only if missing.
-  for (const sql of [`drop database if exists ${DB} with (force)`, `create database ${DB}`]) {
+  for (const sql of [`drop database if exists ${db} with (force)`, `create database ${db}`]) {
     const r = psql('postgres', sql);
     if (r.status !== 0) fail(`FAILED preparing database:\n${(r.stderr || r.stdout).trim()}`);
   }
-  applyFile('supabase/tests/local-shim.sql', SHIM);
+  applyFile('supabase/tests/local-shim.sql', SHIM, db);
   const migrations = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
-  for (const f of migrations) applyFile(`supabase/migrations/${f}`, join(MIGRATIONS_DIR, f));
+  for (const f of migrations) applyFile(`supabase/migrations/${f}`, join(MIGRATIONS_DIR, f), db);
+}
+
+function dropDatabase(db) {
+  psql('postgres', `drop database if exists ${db} with (force)`);
+}
+
+function rls() {
+  // Fresh database every run so migrations never see leftovers.
+  buildDatabase(DB);
 
   const r = psql(DB, readFileSync(RLS, 'utf8'));
   const out = `${r.stderr || ''}${r.stdout || ''}`;
@@ -104,8 +115,13 @@ function rls() {
   fail(m ? `FAILED: ${m[1].trim()}\n${out.trim()}` : `rls.sql did not end with TESTS_OK:\n${out.trim()}`);
 }
 
-const cmd = process.argv[2];
-if (cmd === 'up') up();
-else if (cmd === 'down') down();
-else if (cmd === 'rls') rls();
-else fail('Usage: node tools/local-db.mjs <up|rls|down>');
+// Used by tools/backup.mjs. Importing this file runs nothing; running it does.
+export { CONTAINER, MIGRATIONS_DIR, ROOT, buildDatabase, dropDatabase, psql, up };
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const cmd = process.argv[2];
+  if (cmd === 'up') up();
+  else if (cmd === 'down') down();
+  else if (cmd === 'rls') rls();
+  else fail('Usage: node tools/local-db.mjs <up|rls|down>');
+}
