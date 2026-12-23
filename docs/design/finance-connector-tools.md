@@ -59,3 +59,20 @@ unknown the tool refuses; it never guesses.
 The accounts put the LIST of Azizbek's cards (bank and last four digits) and their balances into HQ. Until now that list
 stayed on his PC. In HQ it is owner-only by RLS (one policy per table, tests for Islam, friends, anon, the morning
 summary), but it also lands in the daily backup file. The go for the live step must name this.
+
+## Settled after Aziz SI's test version (v2.1)
+* Aziz SI sends the balance on its own (`hq_set_balance`, last one per card), not on the payment. `balance_after` stays
+  optional and unused.
+* A transfer's second side carries the first side's `external_id` AND its `occurred_at` (the two mails differ by minutes
+  and a differing value is refused). Both are fine with the rules above.
+* A card known only by digits arrives as `{ last4, currency }`.
+* No category is sent; `hq_record_payment` looks the shop up itself.
+
+### Plain `hq_add_money` entry first, `hq_record_payment` later (same external_id)
+Rule: the repeat FILLS what is empty, it does not stay silent. If an entry with that external_id exists, has no
+`account_id`, no project, and `kind`, `amount`, `currency` and `entry_date` equal the call, then `hq_record_payment`
+sets `account_id`, `payee` and `occurred_at` on it (and the remembered category if it has none) and returns
+`already_existed: true, filled: [...]`. Any difference in kind, amount, currency or date, or an entry that belongs to a
+project, is refused (`conflict`); nothing is changed.
+Recommended live order anyway: screen and tools first, card payments only through `hq_record_payment`. Reason: a plain
+personal entry (no project, no card) shows in the Projects view under "Personal" and in its totals until it is adopted.
