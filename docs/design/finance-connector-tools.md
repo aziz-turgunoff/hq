@@ -68,11 +68,8 @@ summary), but it also lands in the daily backup file. The go for the live step m
 * A card known only by digits arrives as `{ last4, currency }`.
 * No category is sent; `hq_record_payment` looks the shop up itself.
 
-### Plain `hq_add_money` entry first, `hq_record_payment` later (same external_id)
-Rule: the repeat FILLS what is empty, it does not stay silent. If an entry with that external_id exists, has no
-`account_id`, no project, and `kind`, `amount`, `currency` and `entry_date` equal the call, then `hq_record_payment`
-sets `account_id`, `payee` and `occurred_at` on it (and the remembered category if it has none) and returns
-`already_existed: true, filled: [...]`. Any difference in kind, amount, currency or date, or an entry that belongs to a
-project, is refused (`conflict`); nothing is changed.
-Recommended live order anyway: screen and tools first, card payments only through `hq_record_payment`. Reason: a plain
-personal entry (no project, no card) shows in the Projects view under "Personal" and in its totals until it is adopted.
+### Plain `hq_add_money` entry first, `hq_record_payment` later (same external_id): NOT built
+Aziz SI never re-sends a payment once HQ has given it an id, and the agreed live order is screen and tools first, card
+payments only through `hq_record_payment`. So `hq_record_payment` keeps the plain rule: an exact repeat changes nothing,
+a difference is refused (`conflict`). No adoption of old plain entries. (A plain personal entry would otherwise show in
+the Projects view under "Personal"; another reason to keep that order.) The fill for the SECOND TRANSFER SIDE stays.
