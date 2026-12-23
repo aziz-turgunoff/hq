@@ -2913,6 +2913,9 @@ begin
   begin
     reset role;
     perform set_config('request.jwt.claims', '', true);
+    -- the agent functions act for the oldest owner. A live database already has its real owner, so make the fixture
+    -- owner the oldest one (rolled back with everything else): the test then sees what a one-owner database sees.
+    update public.people set created_at = '1970-01-01' where id = p_owner;
 
     -- fixtures written by the superuser
     insert into public.money_accounts (id, name, bank, bank_name, kind, currency, last4, tracking, created_by)
