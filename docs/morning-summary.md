@@ -7,16 +7,47 @@ is a separate thing and is not changed by this.
 
 ## What is in it
 
-The same placement as that person's Today screen (`planBoard`, `web/src/lib/plan.ts`):
+The same placement as that person's Today screen (`planBoard`, `web/src/lib/plan.ts`), in the same look as the
+Aziz SI morning plan. Sent as Telegram HTML (`parse_mode: HTML`, only `<b>` and `<i>`), in the person's HQ
+language (ru or en):
 
-- **Today**: for the owner the ranked top tasks plus what is planned or due today; for everyone else
-  what is planned or due today, by due date and time.
-- **Overdue**: those of today's tasks whose due date has passed, with how many days late.
-- **Waiting on others**: open tasks the person created and handed to someone else (or flagged waiting).
-- **Next days**: their own tasks for the next three days.
+```
+☀️ Thursday, 24 Dec
 
-Titles and project names only: no notes, no money amounts. Long sections stop at 7 lines ("+N more").
-Text: `web/src/lib/morning.ts` (tests next to it), in the person's HQ language (ru or en).
+🎯 Today
+1. Call the client — 🟡 today 14:30 · Kadr          (name in bold, due state in italic)
+
+📌 Also due / overdue
+• Send the deck — 🔴 overdue since 21 Dec · Kadr
+
+🔄 In progress
+• Building the bot · Kadr
+
+⏳ Waiting on
+• Friend One: Design review, Another one
+
+📅 Next days
+• Fri, 25 Dec: Plan sprint, Another one
+
+1 more open task has no date                        (small italic line)
+Turn this off: HQ → Settings → Morning summary.     (small italic line)
+```
+
+- **Today**: for the owner the ranked top tasks; for everyone else what is due or planned today. Numbered.
+- **Also due / overdue**: the rest of today, and the overdue ones (`🔴 overdue since <date>`).
+- States: `🟡 today` (with the time when there is one), `🔴 overdue since 21 Dec`, `⚪ no date`, `⚪ due 30 Dec`
+  (planned for today but due later).
+- **In progress**, **Waiting on** (grouped by person, tasks the person handed out), **Next days** (their own
+  tasks for the next three days, up to three titles a day), then the count of open tasks with no date.
+- Empty sections are left out; one blank line between sections; nothing due: "✅ Nothing due today and nothing overdue."
+- Titles and project names only: no notes, no money amounts. Each section stops at 7 lines ("+N more").
+
+Text: `web/src/lib/morning.ts` (tests next to it). Every task, project and person name goes through `escapeHtml`
+(`&`, `<`, `>`), after the title was cut to 120 characters, so an entity is never split. The message is kept
+under 4000 characters (tags count); when it is longer, whole lines are dropped from the end of the last section
+(with a "+N more" note), never half a line or half a tag. The builder also returns a `plain` twin with no markup:
+if Telegram answers that it cannot parse the HTML (`sendHtmlOrPlain`, `_shared/morning-run.ts`), the same
+text goes out plain, so nobody misses the summary. Any other Telegram error is not retried.
 
 ## Who sees what
 
@@ -46,7 +77,7 @@ The retry at 09:30 sends only to people whose 09:00 send failed or never happene
 - `node tools/build-morning.mjs` after changing `web/src/lib/morning.ts` or the board rules (a test fails
   while the committed bundle is stale).
 - Deploy: `npx supabase@latest functions deploy morning-summary --no-verify-jwt --project-ref svqldsxelocvsslgifpn --use-api`.
-- `node tools/morning.mjs dry-run <people.id>` prints what that person would get; nothing is sent.
+- `node tools/morning.mjs dry-run <people.id>` prints the HTML text that person would get; nothing is sent.
 - `node tools/morning.mjs test <people.id>` sends a test summary now (marked as a test; the daily one still goes).
 - `node tools/morning.mjs run` runs the daily send now.
 - Turn it off for everyone: `select cron.unschedule('hq-morning-summary'); select cron.unschedule('hq-morning-summary-retry');`

@@ -24,9 +24,12 @@ export interface MorningDeps {
   claim(personId: string, date: string): Promise<string | null>;
   /** hq_morning_board() run as the person (their RLS, read-only); null when they are nobody in HQ. */
   board(person: MorningPerson): Promise<unknown | null>;
-  build(board: unknown, now: Date, opts: { test: boolean }): { text: string; count: number };
-  /** Sends the text to the person's Telegram; returns the message id or throws a short, secret-free Error. */
-  send(chatId: number, text: string): Promise<number>;
+  build(board: unknown, now: Date, opts: { test: boolean }): { text: string; plain: string; count: number };
+  /**
+   * Sends the message to the person's Telegram (`text` is Telegram HTML, `plain` the same without markup, for
+   * when Telegram refuses the HTML); returns the message id or throws a short, secret-free Error.
+   */
+  send(chatId: number, text: string, plain: string): Promise<number>;
   /** Final state of a daily log row (claimed) or a new test row. */
   log(entry: { id?: string; personId: string; date: string; kind: 'daily' | 'test'; ok: boolean; note: string | null; messageId: number | null }): Promise<void>;
   now(): Date;
@@ -69,12 +72,12 @@ export async function runMorning(req: MorningRequest, deps: MorningDeps): Promis
     try {
       const board = await deps.board(p);
       if (!board) throw new Error('not an active person in HQ');
-      const { text } = deps.build(board, now, { test: !!req.test });
+      const { text, plain } = deps.build(board, now, { test: !!req.test });
       if (req.dry_run) {
         results.push({ person_id: p.id, status: 'dry_run', text });
         continue;
       }
-      const messageId = await deps.send(p.telegram_user_id, text);
+      const messageId = await deps.send(p.telegram_user_id, text, plain);
       await deps.log({ id: claimId, personId: p.id, date, kind, ok: true, note: null, messageId });
       results.push({ person_id: p.id, status: 'sent' });
     } catch (e) {
@@ -86,6 +89,37 @@ export async function runMorning(req: MorningRequest, deps: MorningDeps): Promis
     }
   }
   return results;
+}
+
+/** Telegram answered, but refused the message; `description` is its short reason (no token in it). */
+export class TelegramRefused extends Error {
+  constructor(message: string, readonly description: string) {
+    super(message);
+  }
+}
+
+/** Telegram's reasons for not reading the HTML (an unclosed or unknown tag, a bad entity). */
+export const NOT_PARSEABLE = /can't parse entities|unsupported start tag|unmatched end tag|can't find end tag/i;
+
+/**
+ * Sends the HTML text; if Telegram says it cannot read the markup, sends `plain` instead, so nobody misses
+ * the summary because of formatting. Any other failure is passed on unchanged (no second attempt).
+ */
+export async function sendHtmlOrPlain(
+  post: (text: string, parseMode?: 'HTML') => Promise<number>,
+  text: string,
+  plain: string,
+  onFallback: () => void = () => {},
+): Promise<number> {
+  try {
+    return await post(text, 'HTML');
+  } catch (e) {
+    if (e instanceof TelegramRefused && NOT_PARSEABLE.test(e.description)) {
+      onFallback();
+      return await post(plain);
+    }
+    throw e;
+  }
 }
 
 /** Constant-time string comparison for the scheduler's shared secret. */

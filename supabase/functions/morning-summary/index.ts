@@ -8,7 +8,7 @@
 // Logs never hold the message text, the bot token or the secret.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import postgres from 'npm:postgres@3.4.5';
-import { runMorning, sameSecret, type MorningPerson, type MorningRequest } from '../_shared/morning-run.ts';
+import { runMorning, sameSecret, sendHtmlOrPlain, TelegramRefused, type MorningPerson, type MorningRequest } from '../_shared/morning-run.ts';
 import { buildMorningSummary } from './_gen/summary.js';
 
 const APP_URL = 'https://aziz-turgunoff.github.io/hq/';
@@ -32,7 +32,16 @@ function parseRequest(body: unknown): MorningRequest | null {
   return { person_id: b.person_id as string | undefined, test: b.test as boolean | undefined, dry_run: b.dry_run as boolean | undefined };
 }
 
-async function sendTelegram(token: string, chatId: number, text: string, lang: 'ru' | 'en'): Promise<number> {
+async function sendTelegram(token: string, chatId: number, text: string, plain: string, lang: 'ru' | 'en'): Promise<number> {
+  return await sendHtmlOrPlain(
+    (body, parseMode) => postMessage(token, chatId, body, parseMode, lang),
+    text,
+    plain,
+    () => console.error('morning-summary: telegram refused the HTML, sending plain text'),
+  );
+}
+
+async function postMessage(token: string, chatId: number, text: string, parseMode: 'HTML' | undefined, lang: 'ru' | 'en'): Promise<number> {
   let res: Response;
   try {
     res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -41,6 +50,7 @@ async function sendTelegram(token: string, chatId: number, text: string, lang: '
       body: JSON.stringify({
         chat_id: chatId,
         text,
+        ...(parseMode ? { parse_mode: parseMode } : {}),
         link_preview_options: { is_disabled: true },
         reply_markup: { inline_keyboard: [[{ text: lang === 'ru' ? 'Открыть HQ' : 'Open HQ', web_app: { url: APP_URL } }]] },
       }),
@@ -52,7 +62,8 @@ async function sendTelegram(token: string, chatId: number, text: string, lang: '
   }
   const out = (await res.json().catch(() => null)) as { ok?: boolean; result?: { message_id?: number }; description?: string } | null;
   if (!res.ok || !out?.ok || typeof out.result?.message_id !== 'number') {
-    throw new Error(`telegram ${res.status}: ${String(out?.description ?? 'no answer').slice(0, 200)}`);
+    const description = String(out?.description ?? 'no answer').slice(0, 200);
+    throw new TelegramRefused(`telegram ${res.status}: ${description}`, description);
   }
   return out.result.message_id;
 }
@@ -110,7 +121,7 @@ Deno.serve(async (req) => {
         });
       },
       build: (board, now, opts) => buildMorningSummary(board as Parameters<typeof buildMorningSummary>[0], now, opts),
-      send: (chatId, text) => sendTelegram(botToken, chatId, text, langOf.get(chatId) ?? 'ru'),
+      send: (chatId, text, plain) => sendTelegram(botToken, chatId, text, plain, langOf.get(chatId) ?? 'ru'),
       async log({ id, personId, date, kind, ok, note, messageId }) {
         const fields = { status: ok ? 'sent' : 'failed', error_note: note, telegram_message_id: messageId };
         const { error } = id

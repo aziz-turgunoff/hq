@@ -135,48 +135,75 @@ function planBoard({ tasks, meId, isOwner, stageOf, now }) {
 // web/src/lib/morning.ts
 var MAX_PER_SECTION = 7;
 var UPCOMING_DAYS = 3;
+var TITLES_PER_DAY = 3;
 var MAX_TITLE = 120;
 var MAX_TEXT = 4e3;
 var WORDS = {
   en: {
-    hello: (name) => `Good morning, ${name}!`,
     test: "Test message",
     today: "Today",
-    overdue: "Overdue",
-    waiting: "Waiting on others",
-    upcoming: "Next days",
+    also: "Also due / overdue",
     doing: "In progress",
-    undated: (n) => n === 1 ? "1 more open task has no date." : `${n} more open tasks have no date.`,
+    waiting: "Waiting on",
+    upcoming: "Next days",
+    dueToday: "today",
+    noDate: "no date",
+    dueOn: (d) => `due ${d}`,
+    since: (d) => `overdue since ${d}`,
+    undated: (n) => n === 1 ? "1 more open task has no date" : `${n} more open tasks have no date`,
     clear: "Nothing due today and nothing overdue.",
     more: (n) => `+${n} more`,
-    late: (n) => n === 1 ? "1 day late" : `${n} days late`,
     off: "Turn this off: HQ → Settings → Morning summary."
   },
   ru: {
-    hello: (name) => `Доброе утро, ${name}!`,
     test: "Тестовое сообщение",
     today: "Сегодня",
-    overdue: "Просрочено",
-    waiting: "Ждёте от других",
-    upcoming: "Ближайшие дни",
+    also: "Ещё на сегодня / просрочено",
     doing: "В работе",
-    undated: (n) => `Ещё без срока: ${n}.`,
+    waiting: "Ждёте от",
+    upcoming: "Ближайшие дни",
+    dueToday: "сегодня",
+    noDate: "без срока",
+    dueOn: (d) => `срок ${d}`,
+    since: (d) => `просрочено с ${d}`,
+    undated: (n) => `Ещё без срока: ${n}`,
     clear: "На сегодня ничего нет, просроченного тоже.",
     more: (n) => `ещё ${n}`,
-    late: (n) => `опоздание ${n} дн.`,
     off: "Отключить: HQ → Настройки → Утренняя сводка."
   }
 };
-var dayNum = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 864e5);
 function fmt(lang, date, opts) {
   return new Intl.DateTimeFormat(lang === "ru" ? "ru-RU" : "en-GB", { ...opts, timeZone: "UTC" }).format(
     /* @__PURE__ */ new Date(`${date}T00:00:00Z`)
   );
 }
 var cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+var longDay = (lang, d) => `${cap(fmt(lang, d, { weekday: "long" }))}, ${fmt(lang, d, { day: "numeric", month: "short" })}`;
+var shortDay = (lang, d) => `${cap(fmt(lang, d, { weekday: "short" }))}, ${fmt(lang, d, { day: "numeric", month: "short" })}`;
+var dayMonth = (lang, d) => fmt(lang, d, { day: "numeric", month: "short" });
+function escapeHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
 function title(t) {
   const s = t.title.replace(/\s+/g, " ").trim();
   return s.length > MAX_TITLE ? `${s.slice(0, MAX_TITLE - 1)}…` : s;
+}
+function assemble(top, sections, footer, italic, more) {
+  const live = sections.map((s) => ({ ...s, items: [...s.items] }));
+  const render = () => [
+    ...top,
+    ...live.filter((s) => s.items.length).flatMap((s) => ["", s.head, ...s.items, ...s.hidden ? [italic(more(s.hidden))] : []]),
+    ...footer
+  ].join("\n");
+  let text = render();
+  while (text.length > MAX_TEXT) {
+    const last = [...live].reverse().find((s) => s.items.length);
+    if (!last) break;
+    last.items.pop();
+    last.hidden += 1;
+    text = render();
+  }
+  return text;
 }
 function buildMorningSummary(board, now, opts = {}) {
   const lang = board.me.language === "en" ? "en" : "ru";
@@ -195,53 +222,81 @@ function buildMorningSummary(board, now, opts = {}) {
   });
   const dueToday = [...plan.today.top, ...plan.today.also];
   const isOverdue = (t) => t.due_date !== null && t.due_date < today && (effectiveDay(t) ?? today) <= today;
-  const overdue = dueToday.filter(isOverdue).sort((a, b) => a.due_date < b.due_date ? -1 : 1);
-  const todayList = dueToday.filter((t) => !isOverdue(t));
+  const focus = plan.today.top.length ? plan.today.top : dueToday.filter((t) => !isOverdue(t));
+  const focusIds = new Set(focus.map((t) => t.id));
+  const also = dueToday.filter((t) => !focusIds.has(t.id)).sort((a, b) => (isOverdue(a) === isOverdue(b) ? 0 : isOverdue(a) ? -1 : 1) || ((a.due_date ?? "9") < (b.due_date ?? "9") ? -1 : 1));
   const waiting = waitingOnOthers(tasks, meId);
-  const upcoming = plan.days.slice(0, UPCOMING_DAYS).map((d) => ({
-    date: d.date,
-    tasks: d.items.filter((i) => i.kind === "mine").map((i) => i.task)
-  }));
-  const listed = new Set([...todayList, ...overdue, ...waiting, ...upcoming.flatMap((d) => d.tasks)].map((t) => t.id));
+  const upcoming = plan.days.slice(0, UPCOMING_DAYS).map((d) => ({ date: d.date, tasks: d.items.filter((i) => i.kind === "mine").map((i) => i.task) })).filter((d) => d.tasks.length);
+  const listed = new Set([...focus, ...also, ...waiting, ...upcoming.flatMap((d) => d.tasks)].map((t) => t.id));
   const mineElsewhere = [...plan.none, ...plan.later, ...plan.days.slice(UPCOMING_DAYS).flatMap((d) => d.items)].filter((i) => i.kind === "mine" && !listed.has(i.task.id)).map((i) => i.task);
   const doing = mineElsewhere.filter((t) => t.status === "doing");
   const undated = plan.none.filter((i) => i.kind === "mine" && !listed.has(i.task.id) && i.task.status !== "doing").length;
-  const where = (t) => t.project_id ? projects.get(t.project_id)?.name : null;
-  const line = (t, extra = []) => {
-    const bits = [where(t), ...extra].filter((x) => !!x);
-    return `• ${title(t)}${bits.length ? ` — ${bits.join(" · ")}` : ""}`;
-  };
-  const time = (t) => t.due_date === today && t.due_time ? t.due_time.slice(0, 5) : null;
-  const list = (items, render) => {
-    const shown = items.slice(0, MAX_PER_SECTION).map(render);
-    if (items.length > MAX_PER_SECTION) shown.push(`  ${w.more(items.length - MAX_PER_SECTION)}`);
-    return shown;
-  };
-  const out = [];
-  if (opts.test) out.push(`🧪 ${w.test}`);
-  out.push(`☀️ ${w.hello(board.me.name)}`, cap(fmt(lang, today, { weekday: "long", day: "numeric", month: "long" })));
-  if (todayList.length) out.push("", `📌 ${w.today} (${todayList.length})`, ...list(todayList, (t) => line(t, [time(t)])));
-  if (overdue.length) {
-    out.push("", `⚠️ ${w.overdue} (${overdue.length})`, ...list(overdue, (t) => line(t, [w.late(dayNum(today) - dayNum(t.due_date))])));
-  }
-  if (!todayList.length && !overdue.length) out.push("", `✅ ${w.clear}`);
-  if (waiting.length) {
-    out.push("", `⏳ ${w.waiting} (${waiting.length})`, ...list(waiting, (t) => line(t, [t.assignee_id ? names.get(t.assignee_id) : null])));
-  }
-  const next = upcoming.filter((d) => d.tasks.length);
-  if (next.length) {
-    out.push("", `🗓 ${w.upcoming}`);
-    for (const d of next) {
-      out.push(cap(fmt(lang, d.date, { weekday: "short", day: "numeric", month: "short" })), ...list(d.tasks, (t) => line(t)));
+  const build = (mode) => {
+    const html = mode === "html";
+    const e = (s) => html ? escapeHtml(s) : s;
+    const b = (s) => html ? `<b>${escapeHtml(s)}</b>` : s;
+    const i = (s) => html ? `<i>${escapeHtml(s)}</i>` : s;
+    const italicRaw = (s) => html ? `<i>${s}</i>` : s;
+    const state = (t) => {
+      if (isOverdue(t)) return `🔴 ${w.since(dayMonth(lang, t.due_date))}`;
+      if (t.due_date === today) return `🟡 ${w.dueToday}${t.due_time ? ` ${t.due_time.slice(0, 5)}` : ""}`;
+      if (t.due_date) return `⚪ ${w.dueOn(dayMonth(lang, t.due_date))}`;
+      return `⚪ ${w.noDate}`;
+    };
+    const project = (t) => {
+      const name = t.project_id ? projects.get(t.project_id)?.name : null;
+      return name ? ` · ${e(name)}` : "";
+    };
+    const capped = (items) => ({
+      items: items.slice(0, MAX_PER_SECTION),
+      hidden: Math.max(0, items.length - MAX_PER_SECTION)
+    });
+    const section = (head, lines) => ({ head, ...capped(lines) });
+    const sections = [];
+    if (focus.length) {
+      sections.push(section(`🎯 ${b(w.today)}`, focus.map((t, n) => `${n + 1}. ${b(title(t))} — ${i(state(t))}${project(t)}`)));
     }
-  }
-  if (doing.length) out.push("", `🔄 ${w.doing} (${doing.length})`, ...list(doing, (t) => line(t)));
-  if (undated) out.push("", `📥 ${w.undated(undated)}`);
-  out.push("", w.off);
-  let text = out.join("\n");
-  if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT - 1)}…`;
-  return { text, count: listed.size + doing.length };
+    if (also.length) {
+      sections.push(section(`📌 ${b(w.also)}`, also.map((t) => `• ${b(title(t))} — ${i(state(t))}${project(t)}`)));
+    }
+    if (doing.length) sections.push(section(`🔄 ${b(w.doing)}`, doing.map((t) => `• ${b(title(t))}${project(t)}`)));
+    if (waiting.length) {
+      const byPerson = /* @__PURE__ */ new Map();
+      for (const t of waiting) {
+        const who = (t.assignee_id ? names.get(t.assignee_id) : null) ?? "";
+        byPerson.set(who, [...byPerson.get(who) ?? [], title(t)]);
+      }
+      sections.push(
+        section(
+          `⏳ ${b(w.waiting)}`,
+          [...byPerson].map(([who, list]) => `• ${who ? `${e(who)}: ` : ""}${e(list.join(", "))}`)
+        )
+      );
+    }
+    if (upcoming.length) {
+      sections.push(
+        section(
+          `📅 ${b(w.upcoming)}`,
+          upcoming.map((d) => {
+            const shown = d.tasks.slice(0, TITLES_PER_DAY).map(title).join(", ");
+            const rest = d.tasks.length > TITLES_PER_DAY ? ` ${w.more(d.tasks.length - TITLES_PER_DAY)}` : "";
+            return `• ${i(shortDay(lang, d.date))}: ${e(shown + rest)}`;
+          })
+        )
+      );
+    }
+    const top = [];
+    if (opts.test) top.push(`🧪 ${i(w.test)}`, "");
+    top.push(`☀️ ${b(longDay(lang, today))}`);
+    const footer = [];
+    if (!focus.length && !also.length) top.push("", `✅ ${e(w.clear)}`);
+    if (undated) footer.push("", i(w.undated(undated)));
+    footer.push("", i(w.off));
+    return assemble(top, sections, footer, italicRaw, (n) => html ? escapeHtml(w.more(n)) : w.more(n));
+  };
+  return { text: build("html"), plain: build("plain"), count: listed.size + doing.length };
 }
 export {
-  buildMorningSummary
+  buildMorningSummary,
+  escapeHtml
 };

@@ -16,49 +16,55 @@ export interface MorningBoard {
 }
 
 export interface MorningSummary {
+  /** Telegram HTML (parse_mode HTML): <b> and <i> only, every name escaped, cut only between lines. */
   text: string;
+  /** The same message with no markup at all: what is sent if Telegram refuses the HTML. */
+  plain: string;
   /** Open tasks the summary lists (0 = an "all clear" message). */
   count: number;
 }
 
 const MAX_PER_SECTION = 7;
 const UPCOMING_DAYS = 3;
+const TITLES_PER_DAY = 3;
 const MAX_TITLE = 120;
-/** Telegram's limit for one message is 4096 characters. */
+/** Telegram's limit for one message is 4096 characters; the HTML tags count, so stay well under. */
 const MAX_TEXT = 4000;
 
 const WORDS = {
   en: {
-    hello: (name: string) => `Good morning, ${name}!`,
     test: 'Test message',
     today: 'Today',
-    overdue: 'Overdue',
-    waiting: 'Waiting on others',
-    upcoming: 'Next days',
+    also: 'Also due / overdue',
     doing: 'In progress',
-    undated: (n: number) => (n === 1 ? '1 more open task has no date.' : `${n} more open tasks have no date.`),
+    waiting: 'Waiting on',
+    upcoming: 'Next days',
+    dueToday: 'today',
+    noDate: 'no date',
+    dueOn: (d: string) => `due ${d}`,
+    since: (d: string) => `overdue since ${d}`,
+    undated: (n: number) => (n === 1 ? '1 more open task has no date' : `${n} more open tasks have no date`),
     clear: 'Nothing due today and nothing overdue.',
     more: (n: number) => `+${n} more`,
-    late: (n: number) => (n === 1 ? '1 day late' : `${n} days late`),
     off: 'Turn this off: HQ → Settings → Morning summary.',
   },
   ru: {
-    hello: (name: string) => `Доброе утро, ${name}!`,
     test: 'Тестовое сообщение',
     today: 'Сегодня',
-    overdue: 'Просрочено',
-    waiting: 'Ждёте от других',
-    upcoming: 'Ближайшие дни',
+    also: 'Ещё на сегодня / просрочено',
     doing: 'В работе',
-    undated: (n: number) => `Ещё без срока: ${n}.`,
+    waiting: 'Ждёте от',
+    upcoming: 'Ближайшие дни',
+    dueToday: 'сегодня',
+    noDate: 'без срока',
+    dueOn: (d: string) => `срок ${d}`,
+    since: (d: string) => `просрочено с ${d}`,
+    undated: (n: number) => `Ещё без срока: ${n}`,
     clear: 'На сегодня ничего нет, просроченного тоже.',
     more: (n: number) => `ещё ${n}`,
-    late: (n: number) => `опоздание ${n} дн.`,
     off: 'Отключить: HQ → Настройки → Утренняя сводка.',
   },
 } as const;
-
-const dayNum = (d: string) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86_400_000);
 
 function fmt(lang: Language, date: string, opts: Intl.DateTimeFormatOptions): string {
   return new Intl.DateTimeFormat(lang === 'ru' ? 'ru-RU' : 'en-GB', { ...opts, timeZone: 'UTC' }).format(
@@ -68,12 +74,54 @@ function fmt(lang: Language, date: string, opts: Intl.DateTimeFormatOptions): st
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+/** "Thursday, 24 Dec" / "Четверг, 24 дек." */
+const longDay = (lang: Language, d: string) => `${cap(fmt(lang, d, { weekday: 'long' }))}, ${fmt(lang, d, { day: 'numeric', month: 'short' })}`;
+const shortDay = (lang: Language, d: string) => `${cap(fmt(lang, d, { weekday: 'short' }))}, ${fmt(lang, d, { day: 'numeric', month: 'short' })}`;
+const dayMonth = (lang: Language, d: string) => fmt(lang, d, { day: 'numeric', month: 'short' });
+
+/** The one place a name goes into Telegram HTML: &, < and > become entities. */
+export function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** One-line title, cut BEFORE escaping so an entity is never split. */
 function title(t: Pick<Task, 'title'>): string {
   const s = t.title.replace(/\s+/g, ' ').trim();
   return s.length > MAX_TITLE ? `${s.slice(0, MAX_TITLE - 1)}…` : s;
 }
 
-/** Builds the summary text for `board` at `now` (Asia/Tashkent dates). */
+type Mode = 'html' | 'plain';
+
+interface Section {
+  head: string;
+  /** Whole lines, each with balanced tags: a section is only ever shortened by dropping whole lines. */
+  items: string[];
+  hidden: number;
+}
+
+/** Joins the sections into the message; while it is too long, whole lines are dropped from the end. */
+function assemble(top: string[], sections: Section[], footer: string[], italic: (s: string) => string, more: (n: number) => string): string {
+  const live = sections.map((s) => ({ ...s, items: [...s.items] }));
+  const render = () =>
+    [
+      ...top,
+      ...live
+        .filter((s) => s.items.length)
+        .flatMap((s) => ['', s.head, ...s.items, ...(s.hidden ? [italic(more(s.hidden))] : [])]),
+      ...footer,
+    ].join('\n');
+  let text = render();
+  while (text.length > MAX_TEXT) {
+    const last = [...live].reverse().find((s) => s.items.length);
+    if (!last) break;
+    last.items.pop();
+    last.hidden += 1;
+    text = render();
+  }
+  return text;
+}
+
+/** Builds the summary for `board` at `now` (Asia/Tashkent dates), as Telegram HTML and as plain text. */
 export function buildMorningSummary(board: MorningBoard, now: Date, opts: { test?: boolean } = {}): MorningSummary {
   const lang: Language = board.me.language === 'en' ? 'en' : 'ru';
   const w = WORDS[lang];
@@ -93,60 +141,95 @@ export function buildMorningSummary(board: MorningBoard, now: Date, opts: { test
 
   const dueToday = [...plan.today.top, ...plan.today.also];
   const isOverdue = (t: Task) => t.due_date !== null && t.due_date < today && (effectiveDay(t) ?? today) <= today;
-  const overdue = dueToday.filter(isOverdue).sort((a, b) => (a.due_date! < b.due_date! ? -1 : 1));
-  const todayList = dueToday.filter((t) => !isOverdue(t));
+  // The owner's ranked top picks are "Today"; everyone else's Today is what is due or planned today.
+  // The rest (more of today for the owner, the overdue ones for everyone) is "Also due / overdue".
+  const focus = plan.today.top.length ? plan.today.top : dueToday.filter((t) => !isOverdue(t));
+  const focusIds = new Set(focus.map((t) => t.id));
+  const also = dueToday
+    .filter((t) => !focusIds.has(t.id))
+    .sort((a, b) => (isOverdue(a) === isOverdue(b) ? 0 : isOverdue(a) ? -1 : 1) || ((a.due_date ?? '9') < (b.due_date ?? '9') ? -1 : 1));
   // The web board shows "waiting on others" to the owner only; the summary shows it to everyone who
   // handed tasks out (the rows are the person's own, from hq_morning_board).
   const waiting = waitingOnOthers(tasks, meId);
-  const upcoming = plan.days.slice(0, UPCOMING_DAYS).map((d) => ({
-    date: d.date,
-    tasks: d.items.filter((i) => i.kind === 'mine').map((i) => i.task),
-  }));
+  const upcoming = plan.days
+    .slice(0, UPCOMING_DAYS)
+    .map((d) => ({ date: d.date, tasks: d.items.filter((i) => i.kind === 'mine').map((i) => i.task) }))
+    .filter((d) => d.tasks.length);
 
   // Beyond the dated lists: what is in progress, then how many open tasks have no date at all.
-  const listed = new Set([...todayList, ...overdue, ...waiting, ...upcoming.flatMap((d) => d.tasks)].map((t) => t.id));
+  const listed = new Set([...focus, ...also, ...waiting, ...upcoming.flatMap((d) => d.tasks)].map((t) => t.id));
   const mineElsewhere = [...plan.none, ...plan.later, ...plan.days.slice(UPCOMING_DAYS).flatMap((d) => d.items)]
     .filter((i) => i.kind === 'mine' && !listed.has(i.task.id))
     .map((i) => i.task);
   const doing = mineElsewhere.filter((t) => t.status === 'doing');
   const undated = plan.none.filter((i) => i.kind === 'mine' && !listed.has(i.task.id) && i.task.status !== 'doing').length;
 
-  const where = (t: Task) => (t.project_id ? projects.get(t.project_id)?.name : null);
-  const line = (t: Task, extra: (string | null | undefined)[] = []) => {
-    const bits = [where(t), ...extra].filter((x): x is string => !!x);
-    return `• ${title(t)}${bits.length ? ` — ${bits.join(' · ')}` : ''}`;
-  };
-  const time = (t: Task) => (t.due_date === today && t.due_time ? t.due_time.slice(0, 5) : null);
-  const list = (items: Task[], render: (t: Task) => string) => {
-    const shown = items.slice(0, MAX_PER_SECTION).map(render);
-    if (items.length > MAX_PER_SECTION) shown.push(`  ${w.more(items.length - MAX_PER_SECTION)}`);
-    return shown;
-  };
+  const build = (mode: Mode): string => {
+    const html = mode === 'html';
+    const e = (s: string) => (html ? escapeHtml(s) : s);
+    const b = (s: string) => (html ? `<b>${escapeHtml(s)}</b>` : s);
+    const i = (s: string) => (html ? `<i>${escapeHtml(s)}</i>` : s);
+    const italicRaw = (s: string) => (html ? `<i>${s}</i>` : s);
 
-  const out: string[] = [];
-  if (opts.test) out.push(`🧪 ${w.test}`);
-  out.push(`☀️ ${w.hello(board.me.name)}`, cap(fmt(lang, today, { weekday: 'long', day: 'numeric', month: 'long' })));
+    const state = (t: Task): string => {
+      if (isOverdue(t)) return `🔴 ${w.since(dayMonth(lang, t.due_date!))}`;
+      if (t.due_date === today) return `🟡 ${w.dueToday}${t.due_time ? ` ${t.due_time.slice(0, 5)}` : ''}`;
+      if (t.due_date) return `⚪ ${w.dueOn(dayMonth(lang, t.due_date))}`;
+      return `⚪ ${w.noDate}`;
+    };
+    const project = (t: Task) => {
+      const name = t.project_id ? projects.get(t.project_id)?.name : null;
+      return name ? ` · ${e(name)}` : '';
+    };
+    const capped = (items: string[]): { items: string[]; hidden: number } => ({
+      items: items.slice(0, MAX_PER_SECTION),
+      hidden: Math.max(0, items.length - MAX_PER_SECTION),
+    });
+    const section = (head: string, lines: string[]): Section => ({ head, ...capped(lines) });
 
-  if (todayList.length) out.push('', `📌 ${w.today} (${todayList.length})`, ...list(todayList, (t) => line(t, [time(t)])));
-  if (overdue.length) {
-    out.push('', `⚠️ ${w.overdue} (${overdue.length})`, ...list(overdue, (t) => line(t, [w.late(dayNum(today) - dayNum(t.due_date!))])));
-  }
-  if (!todayList.length && !overdue.length) out.push('', `✅ ${w.clear}`);
-  if (waiting.length) {
-    out.push('', `⏳ ${w.waiting} (${waiting.length})`, ...list(waiting, (t) => line(t, [t.assignee_id ? names.get(t.assignee_id) : null])));
-  }
-  const next = upcoming.filter((d) => d.tasks.length);
-  if (next.length) {
-    out.push('', `🗓 ${w.upcoming}`);
-    for (const d of next) {
-      out.push(cap(fmt(lang, d.date, { weekday: 'short', day: 'numeric', month: 'short' })), ...list(d.tasks, (t) => line(t)));
+    const sections: Section[] = [];
+    if (focus.length) {
+      sections.push(section(`🎯 ${b(w.today)}`, focus.map((t, n) => `${n + 1}. ${b(title(t))} — ${i(state(t))}${project(t)}`)));
     }
-  }
-  if (doing.length) out.push('', `🔄 ${w.doing} (${doing.length})`, ...list(doing, (t) => line(t)));
-  if (undated) out.push('', `📥 ${w.undated(undated)}`);
-  out.push('', w.off);
+    if (also.length) {
+      sections.push(section(`📌 ${b(w.also)}`, also.map((t) => `• ${b(title(t))} — ${i(state(t))}${project(t)}`)));
+    }
+    if (doing.length) sections.push(section(`🔄 ${b(w.doing)}`, doing.map((t) => `• ${b(title(t))}${project(t)}`)));
+    if (waiting.length) {
+      const byPerson = new Map<string, string[]>();
+      for (const t of waiting) {
+        const who = (t.assignee_id ? names.get(t.assignee_id) : null) ?? '';
+        byPerson.set(who, [...(byPerson.get(who) ?? []), title(t)]);
+      }
+      sections.push(
+        section(
+          `⏳ ${b(w.waiting)}`,
+          [...byPerson].map(([who, list]) => `• ${who ? `${e(who)}: ` : ''}${e(list.join(', '))}`),
+        ),
+      );
+    }
+    if (upcoming.length) {
+      sections.push(
+        section(
+          `📅 ${b(w.upcoming)}`,
+          upcoming.map((d) => {
+            const shown = d.tasks.slice(0, TITLES_PER_DAY).map(title).join(', ');
+            const rest = d.tasks.length > TITLES_PER_DAY ? ` ${w.more(d.tasks.length - TITLES_PER_DAY)}` : '';
+            return `• ${i(shortDay(lang, d.date))}: ${e(shown + rest)}`;
+          }),
+        ),
+      );
+    }
 
-  let text = out.join('\n');
-  if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT - 1)}…`;
-  return { text, count: listed.size + doing.length };
+    const top: string[] = [];
+    if (opts.test) top.push(`🧪 ${i(w.test)}`, '');
+    top.push(`☀️ ${b(longDay(lang, today))}`);
+    const footer: string[] = [];
+    if (!focus.length && !also.length) top.push('', `✅ ${e(w.clear)}`);
+    if (undated) footer.push('', i(w.undated(undated)));
+    footer.push('', i(w.off));
+    return assemble(top, sections, footer, italicRaw, (n) => (html ? escapeHtml(w.more(n)) : w.more(n)));
+  };
+
+  return { text: build('html'), plain: build('plain'), count: listed.size + doing.length };
 }
