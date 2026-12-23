@@ -1,48 +1,61 @@
-# Finance v1: connector tools for Aziz SI (proposal, local connector only)
+# Finance v1: connector tools for Aziz SI (shape v2, agreed with the Aziz SI session)
 
-Status: proposal to agree with the Aziz SI session. Not built. Local connector only (service-owner viewer), never in the
-hosted bundle. Nothing is written to live HQ without Azizbek's typed go.
+Status: shape fixed for the TEST version, not built yet. Local connector only (service-owner viewer), never in the hosted
+bundle. Nothing is written to live HQ without Azizbek's typed go.
 
-Common rules
-* Every write is idempotent by `external_id` (an opaque id per bank mail, unique per creator). A repeat returns the
-  same row with `already_existed: true` and changes nothing.
-* A card is named by `{ bank, last4, currency }`. Bank is a fixed string per bank ("Kapitalbank"), last4 a string of 4
-  digits. One card with two currencies = two accounts; the tool picks the one that matches `currency`.
-* Times are ISO 8601 with offset ("2026-12-23T13:42:00+05:00"). Amounts are positive numbers; the tool decides the sign
-  from the operation, never from the amount.
-* Unknown card: created on first sight (`kind: card`, `tracking: auto`, name "<bank> ·<last4>"), reply says
-  `created_account: true` so it can be named later. A card we cannot track (only a bank name, or only digits) is created
-  with `tracking: none`: it can be a transfer end, it never has a balance, and it is left out of the totals.
+Basis: Aziz SI has seen only two real bank mails (one UZS purchase, one code). Everything about transfers, exchanges
+and USD purchases is tested on invented data and must be corrected when a real mail exists. Where something is
+unknown the tool refuses; it never guesses.
 
-Tools
-1. `hq_record_payment { external_id, account, kind: "spend"|"income", amount, occurred_at, shop, balance_after? }`
+## Common rules
+* Idempotent by `external_id` (opaque, unique per creator). An exact repeat returns `already_existed: true` and changes
+  nothing. Exception (transfers only): a repeat may FILL a value that is still empty; a value that differs from a stored
+  one is refused (`conflict`).
+* A card is `{ bank, last4, currency, bank_name? }`. `bank` is a fixed lower-case id ("kapitalbank", "uzum"); `bank_name`
+  is the display name and is stored separately. Amounts are positive; HQ decides the sign. Times are ISO with offset.
+* Card lookup is by (last4, currency). If the stored account has no bank yet, a call that brings the bank FILLS it (no
+  second account). A different non-empty bank for the same digits is a different card. If only the digits are given and
+  two cards share them, the call is refused (`ambiguous_card`), never guessed.
+* An unseen card is created on first sight (`kind: card`, `tracking: auto`, name "<bank_name or bank> ·<last4>"; reply has
+  `created_account: true`). A card we cannot track (only a bank, or only digits) gets `tracking: none`: it can be a
+  transfer end, never has a balance, and is left out of the totals.
+
+## Tools
+1. `hq_record_payment { external_id, account, kind: "spend"|"income", amount, currency?, occurred_at, shop, balance_after? }`
    -> `{ entry, category | null, created_account, already_existed, balance: {applied, reason?} }`.
-   Category comes from the shop memory (empty -> entry goes to "To sort"). If `balance_after` is given it is stored as a
-   bank balance at `occurred_at` (see 2).
-2. `hq_set_balance { account, amount, as_of, source: "bank" }` -> `{ applied, reason? }`.
-   Mails arrive out of order: a balance older than the newest bank balance of that account is NOT applied
-   (`applied: false, reason: "older_than_current"`); same time and same account is a harmless repeat. The screen then
-   adds later entries as an estimate.
-3. `hq_record_transfer_side { external_id, side: "out"|"in", account, amount, occurred_at, counterpart?: {bank?, last4?},
-   fee?: {amount} }` -> `{ transfer_id, complete, matched, ambiguous? }`.
-   For when one mail shows one side. It first looks for an open transfer missing exactly this side: the other side's card
-   equals `counterpart` (or is unknown), within 36 hours, and in the same currency also the same amount. One candidate ->
-   the transfer is completed (`matched: true`). None -> a new open transfer. Two or more -> not merged, both stay open,
-   `ambiguous: true` (they show in "To sort"). A fee becomes a normal spending entry linked to the transfer.
-4. `hq_add_transfer { external_id, from: account, to: account, from_amount, to_amount, occurred_at, fee? }` for when both
-   sides are known at once. Different currencies are allowed (amounts differ); inside one currency they must be equal.
-5. `hq_exchange { external_id, account: {bank, last4}, from: {amount, currency}, to: {amount, currency}, occurred_at, fee? }`
-   = a transfer between the two currency accounts of the same card (it is not spending).
-6. `hq_shop_category { shop }` -> `{ category | null }` (read only). `hq_set_category { entry_id | shop, category }`
-   sets one entry (and, with `shop`, the remembered category for that shop and the entries of it that still have none).
-7. `hq_list_accounts {}` -> accounts with their current balance view (amount, as_of, kind bank/hand/estimate).
+   `account.currency` is the currency of the balance; `currency` (default: the same) is the currency of the amount.
+   In this test version they must be equal; a different pair is refused (`currency_mismatch`) until a real mail shows
+   how the bank reports it. Category comes from the shop memory; null -> "To sort". A repeat (`already_existed`) never
+   touches the balance.
+2. `hq_set_balance { account, amount, as_of, source: "bank" }` -> `{ applied, reason? }`. Newest time wins: older than the
+   newest stored bank balance -> `applied: false, reason: "older_than_current"`. At EQUAL time the later call wins
+   (the bank gives no seconds; Aziz SI sends same-minute mails in the order in which the balances add up).
+   `balance_after` in tool 1 follows the same rule.
+3. `hq_record_transfer { external_id, from?, to?, from_amount?, to_amount?, occurred_at, fee?: {amount, currency?} }`
+   -> `{ transfer_id, complete, already_existed, filled: [...] }`.
+   * `from` / `to` are card refs; either may be missing at first. The second side arrives later with the SAME
+     `external_id`; only empty values are filled; a differing value is refused. HQ never searches for a match.
+   * `from_amount` = everything that left the card, fee included; `to_amount` = what arrived. Inside one currency
+     `from_amount - to_amount` must equal the fee, else refused (`amounts_dont_add_up`). The transfer row stores the
+     moved amount, the fee becomes an ordinary spending entry (category "Fees") on the sending card.
+     Different currencies: both amounts as given; the fee defaults to the sending side's currency.
+   * A fee needs the sending side to be known (in this or an earlier call).
+   * Undecided transfers are not sent; they stay "needs a look" on Aziz SI's side.
+4. `hq_exchange { external_id, account: {bank, last4}, from: {amount, currency}, to: {amount, currency}, occurred_at, fee? }`
+   = a transfer between the two currency accounts of one card. Not spending.
+5. `hq_shop_category { shop }` -> `{ category | null }`; `hq_set_category { entry_id | shop, category }`.
+6. `hq_list_accounts {}` -> accounts with the current balance view (amount, as_of, bank / hand / estimate).
 
-What changes in migration 015 for this (it is not live yet, so it can change freely)
-* `money_transfers`: each side may be empty while only one mail has been seen (`from_account_id` / `to_account_id` and
-  their amounts nullable, at least one side set), plus `from_external_id` / `to_external_id` so a repeat of either mail
-  is recognised. A transfer with a missing side shows as "waiting for the other side" and is not counted in balances of
-  the missing account.
-* `money_accounts.tracking` gains `none`.
+(The earlier tools 3 "record one transfer side" and 4 "add transfer" are merged into tool 3 above.)
 
-Not yet seen by the sender: real transfer and exchange mails (tested on invented data only), purchases in USD.
-Those two tools are built to the proposal and corrected when a real mail is available.
+## What changes in migration 015 (not live, so free to change)
+* `money_transfers`: both account ids and both amounts nullable (at least one side set), `fee_entry_id`; a transfer
+  with a missing side shows as "waiting for the other side", is not in "To sort" (Aziz SI does not send undecided ones),
+  and does not move the balance of the side that is missing.
+* `money_accounts`: `bank` becomes the lower-case id, new `bank_name`, `tracking` gains `none`; the unique index stays on
+  (creator, bank, last4, currency) and bank is filled by UPDATE, never by a second row.
+
+## Privacy note for the go
+The accounts put the LIST of Azizbek's cards (bank and last four digits) and their balances into HQ. Until now that list
+stayed on his PC. In HQ it is owner-only by RLS (one policy per table, tests for Islam, friends, anon, the morning
+summary), but it also lands in the daily backup file. The go for the live step must name this.
