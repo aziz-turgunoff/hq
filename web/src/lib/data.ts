@@ -511,6 +511,12 @@ export async function deleteTask(id: Uuid): Promise<void> {
   if (!data?.length) fail(null, 'delete task: not allowed or not found', 'not_found');
 }
 
+/** Turns the caller's own morning summary in Telegram on or off (hq_set_my_morning_summary, 012). */
+export async function setMyMorningSummary(on: boolean): Promise<void> {
+  const { error } = await supabase.rpc('hq_set_my_morning_summary', { p_on: on });
+  if (error) fail(error, 'set morning summary');
+}
+
 /** Projects of tasks assigned to me (hq_my_task_projects): names for task-only friends. */
 export async function listMyTaskProjects(): Promise<{ id: Uuid; name: string }[]> {
   const { data, error } = await supabase.rpc('hq_my_task_projects');
