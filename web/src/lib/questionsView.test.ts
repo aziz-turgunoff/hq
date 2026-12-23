@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentQuestion, DailyPlan } from '../../../shared/questions';
-import { agoOf, answerProblem, cardState, effectiveStatus, groupQuestions, hoursLeft, isUrgent, paragraphs, pickedOption, planView } from './questionsView';
+import { agoOf, answerProblem, cardState, effectiveStatus, groupQuestions, hoursLeft, isUrgent, paragraphs, pickedOption, planView, showPlanCard } from './questionsView';
 
 const NOW = new Date('2026-12-23T09:05:00Z');
 const iso = (hoursFromNow: number) => new Date(NOW.getTime() + hoursFromNow * 3_600_000).toISOString();
@@ -90,6 +90,24 @@ describe('paragraphs', () => {
   it('splits on blank lines and drops empties', () => {
     expect(paragraphs('One.\n\nTwo.\n  \n\nThree.')).toEqual(['One.', 'Two.', 'Three.']);
     expect(paragraphs(null)).toEqual([]);
+  });
+});
+
+describe('showPlanCard', () => {
+  const plan = (date: string, status: DailyPlan['status']): DailyPlan => ({
+    id: date, person_id: 'p', plan_date: date, status, body: status === 'ready' ? 'Hello' : null,
+    error_note: status === 'failed' ? 'timeout' : null, sources: [], written_by: 'aziz-si', written_at: `${date}T03:00:00Z`,
+  });
+  it('stays hidden while loading and until a plan has ever been stored', () => {
+    expect(showPlanCard({ status: 'loading' })).toBe(false);
+    expect(showPlanCard({ status: 'ready', plans: [] })).toBe(false);
+  });
+  it('shows once any plan exists, whatever its date or status', () => {
+    expect(showPlanCard({ status: 'ready', plans: [plan('2026-12-20', 'failed')] })).toBe(true);
+    expect(showPlanCard({ status: 'ready', plans: [plan('2026-12-22', 'ready')] })).toBe(true);
+  });
+  it('shows a read error, which is a real problem', () => {
+    expect(showPlanCard({ status: 'error' })).toBe(true);
   });
 });
 

@@ -8,9 +8,9 @@ import { t } from '../../i18n';
 import { clock, daysLate, lateness, nextAction, reminderOf, scheduleOf, tashkentMinutes } from '../../lib/focus';
 import { beforeText, reminderSentence, untilText } from '../../lib/focusText';
 import { useMorningPlan } from '../../lib/focusHooks';
-import { planView, paragraphs } from '../../lib/questionsView';
+import { planView, paragraphs, showPlanCard } from '../../lib/questionsView';
 import { waitingWho } from '../../lib/today';
-import { Button, Card, EmptyState, Icon, Skeleton, SkeletonText, Tag } from '../../ui';
+import { Button, Card, EmptyState, Icon, Skeleton, Tag } from '../../ui';
 import type { useBoard } from '../../screens/today/useBoard';
 import { FocusIcon } from './FocusIcons';
 import './focus.css';
@@ -85,8 +85,8 @@ function NextCard({ b, task, kind, minutesUntil, hasOverdue, today, nowMin }: { 
   );
 }
 
-function PlanBlock({ today }: { today: string }) {
-  const { load, retry } = useMorningPlan(true);
+function PlanBlock({ today, plan }: { today: string; plan: ReturnType<typeof useMorningPlan> }) {
+  const { load, retry } = plan;
   const [open, setOpen] = useState(false);
   const view = load.status === 'ready' ? planView(load.plans, today) : null;
   const old = view?.state === 'old';
@@ -103,14 +103,6 @@ function PlanBlock({ today }: { today: string }) {
       {old && <Tag tone="warning">{t('focus.planFromYesterday')}</Tag>}
     </header>
   );
-  if (load.status === 'loading') {
-    return (
-      <Card className="fc-plan" aria-busy="true">
-        {head}
-        <SkeletonText lines={4} />
-      </Card>
-    );
-  }
   if (load.status === 'error') {
     return (
       <Card className="fc-plan">
@@ -299,17 +291,14 @@ export function FocusSkeleton() {
           <Skeleton height={300} radius={14} />
         </div>
       </div>
-      <div className="fc-col fc-col-side">
-        <div className="fc-a-plan">
-          <Skeleton height={170} radius={14} />
-        </div>
-      </div>
     </div>
   );
 }
 
 /** The focus view. `b` is the one useBoard of the Today screen, so the task sheet and writes are shared. */
 export function TodayFocus({ b }: { b: Board }) {
+  const plan = useMorningPlan(b.isOwner);
+  const showPlan = b.isOwner && showPlanCard(plan.load);
   const { board, data, today } = b;
   if (!board || !data || !today) return <FocusSkeleton />;
 
@@ -340,9 +329,11 @@ export function TodayFocus({ b }: { b: Board }) {
       </div>
       {b.isOwner && (
         <div className="fc-col fc-col-side">
-          <div className="fc-a-plan">
-            <PlanBlock today={today} />
-          </div>
+          {showPlan && (
+            <div className="fc-a-plan">
+              <PlanBlock today={today} plan={plan} />
+            </div>
+          )}
           <div className="fc-a-waiting">
             <WaitingBlock b={b} items={waiting} />
           </div>

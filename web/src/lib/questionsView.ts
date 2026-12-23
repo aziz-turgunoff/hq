@@ -80,6 +80,17 @@ export function planView(plans: readonly DailyPlan[], today: string): PlanView {
   return earlier ? { state: 'old', plan: earlier } : { state: 'none', plan: null };
 }
 
+/**
+ * Whether the morning plan card is shown at all. Until the owner has at least one stored plan (any date,
+ * any status) nothing says a plan is coming, so "no plan yet today" would be untrue: the card stays
+ * hidden, while loading too. A read error is still shown, because that is a real problem.
+ */
+export function showPlanCard(load: { status: 'loading' } | { status: 'error' } | { status: 'ready'; plans: readonly DailyPlan[] }): boolean {
+  if (load.status === 'loading') return false;
+  if (load.status === 'error') return true;
+  return load.plans.length > 0;
+}
+
 /** Paragraphs of a plan body (blank-line separated), trimmed, never empty. */
 export function paragraphs(body: string | null): string[] {
   return (body ?? '')
