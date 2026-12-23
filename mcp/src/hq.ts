@@ -647,6 +647,8 @@ export interface MoneyInput {
   category?: string | null;
   paid_by?: string | null;
   note?: string | null;
+  /** A stable outside id for retries (migration 014): the same id again returns the first entry. */
+  external_id?: string | null;
 }
 
 /**
@@ -668,7 +670,21 @@ export async function addMoney(ctx: HqContext, input: MoneyInput) {
   if (!validDay(entry_date)) fail(null, 'add money: entry_date must be a real YYYY-MM-DD date', 'bad_input');
   if (!(input.amount > 0)) fail(null, 'add money: amount must be greater than 0', 'bad_input');
   const amount = Math.round(input.amount * 100) / 100;
+  const external_id = clean(input.external_id) ?? null;
+  if (external_id !== null && external_id.length > 200) fail(null, 'add money: external_id is at most 200 characters', 'bad_input');
   await checkMoney(ctx, 'add money', input.project_id ?? null);
+  // An entry with an outside id is looked up first (per creator: the owner's agent, or the caller hosted),
+  // so a retry costs no rate fetch and adds nothing.
+  const creator = external_id === null ? null : ((await authorship(ctx)).created_by ?? (await meId(ctx)));
+  const existing = async () => {
+    const { data, error } = await ctx.db.from('money_entries').select('*').eq('created_by', creator!).eq('external_id', external_id!).maybeSingle();
+    if (error) fail(error, 'add money');
+    return (data as MoneyEntry | null) ?? null;
+  };
+  if (external_id !== null) {
+    const first = await existing();
+    if (first) return { ...first, already_existed: true };
+  }
   // R3: a future date has no rate; any failure leaves usd_rate null for the web app to backfill.
   const usd_rate = entry_date > day ? null : await ctx.rate(entry_date);
   // Spec 5.1: paid by defaults to the person entering it (the owner locally, the caller hosted). Explicit null stays null.
@@ -686,9 +702,18 @@ export async function addMoney(ctx: HqContext, input: MoneyInput) {
     paid_by,
     note: clean(input.note) ?? null,
     usd_rate,
+    ...(external_id === null ? {} : { external_id }),
   });
-  if (error) fail(error, 'add money');
-  return oneRow<MoneyEntry>(ctx, 'money_entries', id, 'read money');
+  if (error) {
+    // Two calls at once with the same outside id: the unique index lets one in; the other gets the first entry.
+    if (external_id !== null && error.code === '23505') {
+      const first = await existing();
+      if (first) return { ...first, already_existed: true };
+    }
+    fail(error, 'add money');
+  }
+  const row = await oneRow<MoneyEntry>(ctx, 'money_entries', id, 'read money');
+  return external_id === null ? row : { ...row, already_existed: false };
 }
 
 /** Permanent. The activity log keeps the deleted row. */
@@ -890,6 +915,7 @@ export const TOOLS: ToolDef[] = [
       category: z.string().nullable().optional(),
       paid_by: uid('person').nullable().optional().describe('who paid / received; default: Azizbek. Pass null for nobody'),
       note: z.string().nullable().optional(),
+      external_id: z.string().min(1).max(200).nullable().optional().describe('stable outside id for safe retries (for example a hash of card, time, amount, shop, balance): the same id again returns the first entry with already_existed: true and adds nothing. Unique per creator.'),
     },
     readOnly: false,
     run: addMoney,

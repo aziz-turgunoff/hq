@@ -2748,6 +2748,149 @@ begin
   end;
 
 
+  -- ======================================================================== 014: money external_id
+  -- A stable outside id for entries an agent saves from bank mails. Unique per creator (a retry returns the
+  -- first entry); frozen after insert; an entry without a project is the owner's alone, so Islom, Uba (a
+  -- friend here) and the morning summary never see it, and the id is only in the owner's activity log.
+  declare
+    me1 constant uuid := 'e0000000-0000-4000-8000-000000000140';
+    me2 constant uuid := 'e0000000-0000-4000-8000-000000000141';
+    me3 constant uuid := 'e0000000-0000-4000-8000-000000000142';
+    me4 constant uuid := 'e0000000-0000-4000-8000-000000000143';
+    me5 constant uuid := 'e0000000-0000-4000-8000-000000000144';
+    v_board_e jsonb;
+  begin
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+
+    v_check := 'money_external_id_unique_per_creator';
+    insert into public.money_entries (id, project_id, kind, amount, currency, entry_date, created_by, external_id, note)
+    values (me1, null, 'spend', 10000, 'UZS', fx_date, p_owner, 'ext-rls-1', 'EXTMARK personal card payment');
+    begin
+      insert into public.money_entries (id, project_id, kind, amount, currency, entry_date, created_by, external_id)
+      values (me2, null, 'spend', 10000, 'UZS', fx_date, p_owner, 'ext-rls-1');
+      ok := true;
+    exception when unique_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % the same creator saved the same outside id twice', v_check; end if;
+    -- The same id for another creator is a different entry (no collision, so nobody can probe another's ids).
+    insert into public.money_entries (id, project_id, kind, amount, currency, entry_date, created_by, external_id)
+    values (me3, pr1, 'spend', 5, 'USD', fx_date, p_islom, 'ext-rls-1');
+    -- Entries without an outside id never collide, however many there are.
+    insert into public.money_entries (project_id, kind, amount, currency, entry_date, created_by)
+    values (null, 'spend', 1, 'UZS', fx_date, p_owner), (null, 'spend', 1, 'UZS', fx_date, p_owner);
+    -- The agent's own role (service_role) is held to the same rule.
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    begin
+      insert into public.money_entries (project_id, kind, amount, currency, entry_date, created_by, external_id)
+      values (null, 'spend', 10000, 'UZS', fx_date, p_owner, 'ext-rls-1');
+      ok := true;
+    exception when unique_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % service_role saved a duplicate outside id', v_check; end if;
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+
+    v_check := 'money_external_id_shape';
+    begin
+      insert into public.money_entries (project_id, kind, amount, currency, entry_date, external_id)
+      values (null, 'spend', 1, 'UZS', fx_date, 'no-creator');
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % an outside id without a creator was accepted', v_check; end if;
+    foreach v_text in array array['', ' padded', 'padded ', repeat('x', 201)] loop
+      begin
+        insert into public.money_entries (project_id, kind, amount, currency, entry_date, created_by, external_id)
+        values (null, 'spend', 1, 'UZS', fx_date, p_owner, v_text);
+        ok := true;
+      exception when check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % a bad outside id was accepted: "%"', v_check, left(v_text, 12); end if;
+    end loop;
+
+    v_check := 'money_external_id_frozen';
+    begin
+      update public.money_entries set external_id = 'ext-rls-moved' where id = me1;
+      ok := true;
+    exception when sqlstate '55000' then ok := false;
+    end;
+    if ok then raise exception 'FAIL % the outside id was changed', v_check; end if;
+    begin
+      update public.money_entries set external_id = null where id = me1;
+      ok := true;
+    exception when sqlstate '55000' then ok := false;
+    end;
+    if ok then raise exception 'FAIL % the outside id was cleared', v_check; end if;
+    -- Editing the rest of the entry still works and keeps the id.
+    update public.money_entries set note = 'EXTMARK edited', category = 'food' where id = me1;
+    select count(*) into n from public.money_entries where id = me1 and external_id = 'ext-rls-1' and category = 'food';
+    if n <> 1 then raise exception 'FAIL % editing an entry lost its outside id', v_check; end if;
+
+    v_check := 'money_external_id_owner_sees_it';
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.money_entries where id = me1 and external_id = 'ext-rls-1';
+    if n <> 1 then raise exception 'FAIL % the owner does not see his entry', v_check; end if;
+    -- A signed-in owner can also add one with an outside id; a second add of the same id is refused.
+    insert into public.money_entries (id, project_id, kind, amount, currency, entry_date, external_id)
+    values (me4, null, 'spend', 3, 'UZS', fx_date, 'ext-rls-own');
+    select count(*) into n from public.money_entries where id = me4 and created_by = p_owner;
+    if n <> 1 then raise exception 'FAIL % created_by of the owner''s own add is not the owner', v_check; end if;
+    begin
+      insert into public.money_entries (project_id, kind, amount, currency, entry_date, external_id)
+      values (null, 'spend', 3, 'UZS', fx_date, 'ext-rls-own');
+      ok := true;
+    exception when unique_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % the owner saved the same outside id twice', v_check; end if;
+
+    v_check := 'money_external_id_others_never_see_it';
+    perform set_config('request.jwt.claims', json_build_object('sub', u_islom, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.money_entries where project_id is null;
+    if n <> 0 then raise exception 'FAIL % Islom sees % entries without a project', v_check, n; end if;
+    select count(*) into n from public.money_entries where id in (me1, me4) or note like 'EXTMARK%';
+    if n <> 0 then raise exception 'FAIL % Islom sees the owner''s outside-id entries', v_check; end if;
+    -- He may use the same id on his own project's entry (his own namespace): no collision, no probe.
+    insert into public.money_entries (id, project_id, kind, amount, currency, entry_date, external_id)
+    values (me5, pr1, 'spend', 2, 'USD', fx_date, 'ext-rls-own');
+    select count(*) into n from public.money_entries where id = me5 and created_by = p_islom;
+    if n <> 1 then raise exception 'FAIL % Islom''s own entry with the same id is missing', v_check; end if;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.money_entries;
+    if n <> 0 then raise exception 'FAIL % a friend sees % money entries', v_check, n; end if;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_none, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.money_entries;
+    if n <> 0 then raise exception 'FAIL % a user outside HQ sees % money entries', v_check, n; end if;
+    reset role;
+    if has_table_privilege('anon', 'public.money_entries', 'select') then
+      raise exception 'FAIL % anon may read money_entries', v_check;
+    end if;
+
+    v_check := 'money_external_id_not_in_morning_board';
+    set local role authenticated;
+    foreach v_uuid in array array[u_owner, u_islom, u_f1] loop
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uuid, 'role', 'authenticated')::text, true);
+      v_board_e := public.hq_morning_board();
+      if v_board_e is null then raise exception 'FAIL % no board', v_check; end if;
+      if v_board_e::text like '%EXTMARK%' or v_board_e::text like '%ext-rls-%' or v_board_e ? 'money' or v_board_e::text like '%external_id%' then
+        raise exception 'FAIL % the morning board carries money data for %', v_check, v_uuid;
+      end if;
+    end loop;
+
+    v_check := 'money_external_id_activity_log_owner_only';
+    perform set_config('request.jwt.claims', json_build_object('sub', u_islom, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.activity_log where after::text like '%ext-rls-1%';
+    if n <> 0 then raise exception 'FAIL % Islom reads the outside id in the activity log', v_check; end if;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.activity_log where after::text like '%ext-rls-1%';
+    if n < 1 then raise exception 'FAIL % the owner''s activity log lacks the entry', v_check; end if;
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+  end;
+
+
   raise exception 'TESTS_OK';
 exception when others then
   if sqlerrm = 'TESTS_OK' or sqlerrm like 'FAIL %' then

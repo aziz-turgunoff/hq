@@ -24,7 +24,7 @@ import {
   upsertTask,
   type HqContext,
 } from './hq';
-import { fakeDb, type Call, type Deny, type Row } from './fakeDb';
+import { fakeDb, type Call, type Deny, type Row, type Uniques } from './fakeDb';
 
 const OWNER ='11111111-1111-4111-8111-111111111111';
 const SARDOR = '22222222-2222-4222-8222-222222222222';
@@ -66,8 +66,8 @@ const task = (over: Row): Row => ({
   ...over,
 });
 
-function ctxOf(tables: Record<string, Row[]>, now = '2026-12-06T08:00:00Z', extra: Partial<HqContext> = {}, deny?: Deny) {
-  const f = fakeDb(tables, deny);
+function ctxOf(tables: Record<string, Row[]>, now = '2026-12-06T08:00:00Z', extra: Partial<HqContext> = {}, deny?: Deny, uniques?: Uniques) {
+  const f = fakeDb(tables, deny, uniques);
   const ctx: HqContext = { db: f.db, now: () => new Date(now), rate: async () => 4200, viewer: { kind: 'service-owner' }, ...extra };
   return { ...f, ctx };
 }
@@ -637,6 +637,103 @@ describe('writes', () => {
     expect(asked).toBe(0);
     expect(tables.money_entries[0].usd_rate).toBeNull();
     await expect(addMoney(ctx, { kind: 'spend', amount: 0, currency: 'USD' })).rejects.toThrow(/greater than 0/);
+  });
+});
+
+describe('hq_add_money external_id (migration 014)', () => {
+  const UNIQ = { money_entries: ['created_by', 'external_id'] };
+  const ISLOM = '66666666-6666-4666-8666-666666666666';
+  const spend = { kind: 'spend' as const, amount: 10000, currency: 'UZS' as const };
+
+  it('saves_the_outside_id_and_says_it_was_new', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] }, undefined, {}, undefined, UNIQ);
+    const r = (await addMoney(ctx, { ...spend, external_id: ' bank-abc123 ' })) as Record<string, unknown>;
+    expect(tables.money_entries).toHaveLength(1);
+    expect(tables.money_entries[0]).toMatchObject({ external_id: 'bank-abc123', created_by: OWNER });
+    expect(r).toMatchObject({ external_id: 'bank-abc123', already_existed: false });
+  });
+
+  it('the_same_id_again_returns_the_first_entry_and_adds_nothing', async () => {
+    let rates = 0;
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] }, undefined, { rate: async () => (rates++, 4200) }, undefined, UNIQ);
+    const first = (await addMoney(ctx, { ...spend, external_id: 'bank-1' })) as Record<string, unknown>;
+    const again = (await addMoney(ctx, { ...spend, amount: 99, note: 'changed', external_id: 'bank-1' })) as Record<string, unknown>;
+    expect(tables.money_entries).toHaveLength(1);
+    expect(again).toMatchObject({ id: first.id, amount: 10000, already_existed: true });
+    expect(again.note).toBeNull();
+    expect(rates).toBe(1); // the retry did not fetch a rate
+  });
+
+  it('two_calls_at_the_same_time_make_one_entry', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] }, undefined, {}, undefined, UNIQ);
+    const [a, b] = (await Promise.all([addMoney(ctx, { ...spend, external_id: 'race' }), addMoney(ctx, { ...spend, external_id: 'race' })])) as Record<string, unknown>[];
+    expect(tables.money_entries).toHaveLength(1);
+    expect(a.id).toBe(b.id);
+    expect([a.already_existed, b.already_existed].sort()).toEqual([false, true]);
+  });
+
+  it('a_lost_race_is_recovered_through_the_unique_violation_not_the_first_lookup', async () => {
+    // The lookup finds nothing (the other call has not committed), the insert then hits the unique index.
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] }, undefined, {}, undefined, UNIQ);
+    const real = ctx.db.from.bind(ctx.db);
+    ctx.db.from = ((t: string) => {
+      const b = real(t) as unknown as Record<string, (...a: unknown[]) => unknown>;
+      if (t === 'money_entries') {
+        const ins = b.insert.bind(b);
+        b.insert = (...a: unknown[]) => {
+          tables.money_entries.push({ id: 'won', external_id: 'late', created_by: OWNER, amount: 1 }); // the winner commits just before our insert
+          return ins(...a);
+        };
+      }
+      return b;
+    }) as typeof ctx.db.from;
+    const r = (await addMoney(ctx, { ...spend, external_id: 'late' })) as Record<string, unknown>;
+    expect(r).toMatchObject({ id: 'won', already_existed: true });
+    expect(tables.money_entries).toHaveLength(1);
+  });
+
+  it('different_ids_and_entries_without_an_id_all_get_their_own_row', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] }, undefined, {}, undefined, UNIQ);
+    await addMoney(ctx, { ...spend, external_id: 'one' });
+    await addMoney(ctx, { ...spend, external_id: 'two' });
+    await addMoney(ctx, { ...spend });
+    await addMoney(ctx, { ...spend });
+    await addMoney(ctx, { ...spend, external_id: '   ' }); // blank = no id
+    expect(tables.money_entries).toHaveLength(5);
+  });
+
+  it('is_unique_per_creator_so_another_person_never_collides_or_probes', async () => {
+    const rows: Row[] = [{ id: 'theirs', external_id: 'shared', created_by: SARDOR, project_id: null, amount: 5 }];
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: rows }, undefined, {}, undefined, UNIQ);
+    const r = (await addMoney(ctx, { ...spend, external_id: 'shared' })) as Record<string, unknown>;
+    expect(r.already_existed).toBe(false);
+    expect(tables.money_entries).toHaveLength(2);
+    expect(r.id).not.toBe('theirs');
+  });
+
+  it('a_hosted_caller_is_matched_on_their_own_person_id', async () => {
+    const islom = { kind: 'person' as const, personId: ISLOM, isOwner: false };
+    const { ctx, tables } = ctxOf(
+      { people: [...basePeople(), person(ISLOM, 'Islom')], projects: baseProjects(), project_members: [{ project_id: PROJ_PAYING, person_id: ISLOM, role: 'cofounder' }], money_entries: [] },
+      undefined,
+      { viewer: islom },
+    );
+    const a = (await addMoney(ctx, { ...spend, project_id: PROJ_PAYING, external_id: 'mine' })) as Record<string, unknown>;
+    expect(tables.money_entries[0]).toMatchObject({ external_id: 'mine' });
+    expect(a.already_existed).toBe(false);
+  });
+
+  it('rejects_an_id_longer_than_200_characters_and_describes_the_field', async () => {
+    const { ctx, tables } = ctxOf({ people: basePeople(), money_entries: [] });
+    await expect(addMoney(ctx, { ...spend, external_id: 'x'.repeat(201) })).rejects.toThrow(/at most 200/);
+    expect(tables.money_entries).toHaveLength(0);
+    expect(TOOLS.find((t) => t.name === 'hq_add_money')!.schema.external_id).toBeDefined();
+  });
+
+  it('an_entry_without_an_outside_id_looks_exactly_as_before', async () => {
+    const { ctx } = ctxOf({ people: basePeople(), money_entries: [] });
+    const r = (await addMoney(ctx, { ...spend })) as Record<string, unknown>;
+    expect('already_existed' in r).toBe(false);
   });
 });
 

@@ -130,6 +130,8 @@ export interface MoneyEntry {
   /** for income: received by */
   paid_by: Uuid | null;
   note: string | null;
+  /** Stable outside id (an agent's retry key), unique per creator; null for hand-made entries (migration 014) */
+  external_id?: string | null;
   created_by: Uuid | null;
   created_at: Timestamp;
 }

@@ -17,7 +17,10 @@ export interface Call {
 /** `deny` simulates an RLS / tasks_guard refusal (Postgres 42501) for a table and write op. */
 export type Deny = (table: string, op: Call['op'], values: unknown) => boolean;
 
-export function fakeDb(tables: Record<string, Row[]>, deny?: Deny) {
+/** Unique indexes to enforce on insert: table -> columns; a row with a NULL in any of them never collides (as in Postgres). */
+export type Uniques = Record<string, string[]>;
+
+export function fakeDb(tables: Record<string, Row[]>, deny?: Deny, uniques: Uniques = {}) {
   const calls: Call[] = [];
   const db = {
     /** set-returning RPCs read the table `rpc:<name>` */
@@ -43,6 +46,15 @@ export function fakeDb(tables: Record<string, Row[]>, deny?: Deny) {
         }
         const hit = rows().filter((r) => filters.every((f) => f(r)));
         if (op === 'insert') {
+          const cols = uniques[table];
+          if (cols) {
+            for (const v of Array.isArray(values) ? (values as Row[]) : [values as Row]) {
+              if (cols.some((c) => v[c] == null)) continue;
+              if (rows().some((r) => cols.every((c) => r[c] === v[c]))) {
+                return { data: null, error: { message: `duplicate key value violates unique constraint on ${cols.join(',')}`, code: '23505' } };
+              }
+            }
+          }
           rows().push(...(Array.isArray(values) ? (values as Row[]) : [values as Row]));
           return { data: null, error: null };
         }

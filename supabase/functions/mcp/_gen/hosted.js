@@ -642,7 +642,19 @@ async function addMoney(ctx, input) {
   if (!validDay(entry_date)) fail(null, "add money: entry_date must be a real YYYY-MM-DD date", "bad_input");
   if (!(input.amount > 0)) fail(null, "add money: amount must be greater than 0", "bad_input");
   const amount = Math.round(input.amount * 100) / 100;
+  const external_id = clean(input.external_id) ?? null;
+  if (external_id !== null && external_id.length > 200) fail(null, "add money: external_id is at most 200 characters", "bad_input");
   await checkMoney(ctx, "add money", input.project_id ?? null);
+  const creator = external_id === null ? null : (await authorship(ctx)).created_by ?? await meId(ctx);
+  const existing = async () => {
+    const { data, error: error2 } = await ctx.db.from("money_entries").select("*").eq("created_by", creator).eq("external_id", external_id).maybeSingle();
+    if (error2) fail(error2, "add money");
+    return data ?? null;
+  };
+  if (external_id !== null) {
+    const first = await existing();
+    if (first) return { ...first, already_existed: true };
+  }
   const usd_rate = entry_date > day2 ? null : await ctx.rate(entry_date);
   const paid_by = input.paid_by === void 0 ? await meId(ctx) : input.paid_by;
   const id = crypto.randomUUID();
@@ -657,10 +669,18 @@ async function addMoney(ctx, input) {
     category: clean(input.category) ?? null,
     paid_by,
     note: clean(input.note) ?? null,
-    usd_rate
+    usd_rate,
+    ...external_id === null ? {} : { external_id }
   });
-  if (error) fail(error, "add money");
-  return oneRow(ctx, "money_entries", id, "read money");
+  if (error) {
+    if (external_id !== null && error.code === "23505") {
+      const first = await existing();
+      if (first) return { ...first, already_existed: true };
+    }
+    fail(error, "add money");
+  }
+  const row = await oneRow(ctx, "money_entries", id, "read money");
+  return external_id === null ? row : { ...row, already_existed: false };
 }
 async function deleteMoney(ctx, input) {
   const id = requireId(input.id, "delete money");
@@ -830,7 +850,8 @@ var TOOLS = [
       project_id: uid("project").nullable().optional().describe("null = personal money"),
       category: z.string().nullable().optional(),
       paid_by: uid("person").nullable().optional().describe("who paid / received; default: Azizbek. Pass null for nobody"),
-      note: z.string().nullable().optional()
+      note: z.string().nullable().optional(),
+      external_id: z.string().min(1).max(200).nullable().optional().describe("stable outside id for safe retries (for example a hash of card, time, amount, shop, balance): the same id again returns the first entry with already_existed: true and adds nothing. Unique per creator.")
     },
     readOnly: false,
     run: addMoney

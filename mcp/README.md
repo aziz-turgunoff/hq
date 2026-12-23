@@ -15,7 +15,7 @@ It never sends a Telegram or any other message. `hq_overdue` only returns data.
 | `hq_list_projects`, `hq_get_project` | Read the board, one project with its tasks |
 | `hq_upsert_project`, `hq_move_project` | Create/update, or move to a stage |
 | `hq_list_tasks`, `hq_upsert_task`, `hq_move_task` | Read, create/update, move. `hq_upsert_task` takes `do_on`, `repeat_rule`, `due_time` and `remind_minutes`; `hq_list_tasks` can filter by `source`; `hq_move_task` takes `do_on` |
-| `hq_add_money`, `hq_money_summary` | Add an entry, totals (UZS or USD) with per-person split |
+| `hq_add_money`, `hq_money_summary` | Add an entry (optional `external_id`: the same id again returns the first entry, `already_existed: true`, unique per creator, migration 014), totals (UZS or USD) with per-person split |
 | `hq_add_comment` | Comment on a task (`task_id`, `body`), authored by the owner |
 | `hq_list_people` | People and their ids |
 | `hq_brain_search` | Second Brain search (`query`, `limit`). Taken away from the intake run (`intake/disallowed-tools.json`): it searches through this connector's own brain child, which has no client exclusion |
