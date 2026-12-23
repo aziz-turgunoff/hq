@@ -329,6 +329,9 @@
 }
 .segmented-touch button {
   min-height: 30px;
+  min-width: 0;
+  padding: 0 var(--s-1);
+  white-space: nowrap;
 }
 @media (max-width: 899px) {
   .segmented-touch button {

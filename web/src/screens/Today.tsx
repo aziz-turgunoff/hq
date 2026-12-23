@@ -298,7 +298,7 @@ export default function Today() {
           ]}
         />
       </div>
-      {b.isOwner && view === 'plan' && <InboxChip />}
+      {b.isOwner && <InboxChip />}
       {b.isOwner && b.goal && <GoalLine month={b.goal.month} goal={b.goal.row} mutate={b.mutate} onSaved={(row) => b.setGoal((g) => (g ? { ...g, row } : g))} />}
       {body}
       {today && (

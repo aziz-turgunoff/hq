@@ -7,8 +7,7 @@ import { PLAN_HOUR } from '../../../../shared/questions';
 import { t } from '../../i18n';
 import { clock, daysLate, lateness, nextAction, reminderOf, scheduleOf, tashkentMinutes } from '../../lib/focus';
 import { beforeText, reminderSentence, untilText } from '../../lib/focusText';
-import { useInboxCounts, useMorningPlan } from '../../lib/focusHooks';
-import { navigate } from '../../lib/router';
+import { useMorningPlan } from '../../lib/focusHooks';
 import { planView, paragraphs } from '../../lib/questionsView';
 import { waitingWho } from '../../lib/today';
 import { Button, Card, EmptyState, Icon, Skeleton, SkeletonText, Tag } from '../../ui';
@@ -36,25 +35,6 @@ function AgentTag({ task }: { task: Task }) {
       <FocusIcon name="sparkle" size={11} weight={2.2} /> Aziz SI
     </span>
   ) : null;
-}
-
-function InboxLine({ questions, proposals }: { questions: number; proposals: number }) {
-  const total = questions + proposals;
-  if (total === 0) return null;
-  const q = questions === 1 ? t('focus.question1') : t('focus.questions', { n: questions });
-  const p = proposals === 1 ? t('focus.proposal1') : t('focus.proposals', { n: proposals });
-  return (
-    <section className="plan-goal fc-inbox-line" aria-label={t('nav.inbox')}>
-      <button type="button" className="plan-goal-line" onClick={() => navigate('inbox')}>
-        <Icon name="inbox" size={18} />
-        <span className="plan-goal-text">
-          {t('focus.inboxLine', { n: total })}
-          <span className="fc-line-sub"> · {t('focus.inboxLineSub', { q, p })}</span>
-        </span>
-        <Icon name="chevronRight" size={16} />
-      </button>
-    </section>
-  );
 }
 
 function NextCard({ b, task, kind, minutesUntil, hasOverdue, today, nowMin }: { b: Board; task: Task | null; kind: 'soon' | 'now' | 'top'; minutesUntil: number | null; hasOverdue: boolean; today: string; nowMin: number }) {
@@ -330,7 +310,6 @@ export function FocusSkeleton() {
 
 /** The focus view. `b` is the one useBoard of the Today screen, so the task sheet and writes are shared. */
 export function TodayFocus({ b }: { b: Board }) {
-  const counts = useInboxCounts(b.isOwner);
   const { board, data, today } = b;
   if (!board || !data || !today) return <FocusSkeleton />;
 
@@ -361,11 +340,6 @@ export function TodayFocus({ b }: { b: Board }) {
       </div>
       {b.isOwner && (
         <div className="fc-col fc-col-side">
-          {counts && (
-            <div className="fc-a-inbox">
-              <InboxLine questions={counts.questions} proposals={counts.proposals} />
-            </div>
-          )}
           <div className="fc-a-plan">
             <PlanBlock today={today} />
           </div>
