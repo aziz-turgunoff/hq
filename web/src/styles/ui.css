@@ -327,6 +327,14 @@
 .segmented button.is-selected {
   font-weight: 600;
 }
+.segmented-touch button {
+  min-height: 30px;
+}
+@media (max-width: 899px) {
+  .segmented-touch button {
+    min-height: 44px;
+  }
+}
 .segmented-sm button {
   min-height: 26px;
   font: var(--t-footnote);
@@ -473,11 +481,11 @@
 }
 .tag-success {
   background: color-mix(in srgb, var(--success) 15%, transparent);
-  color: var(--success);
+  color: var(--tag-success-text, var(--success));
 }
 .tag-warning {
   background: color-mix(in srgb, var(--warning) 15%, transparent);
-  color: var(--warning);
+  color: var(--tag-warning-text, var(--warning));
 }
 .tag-destructive {
   background: var(--destructive-soft);

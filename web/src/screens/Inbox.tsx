@@ -18,7 +18,12 @@ import { acceptProposal, audienceOf, decisionStats, dismissProposal, lastRun, la
 import { shortTime } from '../lib/taskLabels';
 import { taskAccess, type TaskFormValues } from '../lib/tasks';
 import { haptic } from '../lib/telegram';
-import { Button, EmptyState, Icon, PageShell, Skeleton, useToast } from '../ui';
+import { QuestionCard } from '../components/focus/QuestionCard';
+import { announceInboxChange } from '../lib/focusHooks';
+import { listQuestions } from '../lib/questionsData';
+import { groupQuestions } from '../lib/questionsView';
+import type { AgentQuestion } from '../../../shared/questions';
+import { Button, EmptyState, Icon, PageShell, SegmentedControl, Skeleton, useToast } from '../ui';
 
 const STATS_DAYS = 30;
 
@@ -45,6 +50,12 @@ export default function Inbox() {
   const inFlight = useRef(new Set<string>());
   const [confirming, setConfirming] = useState<IntakeProposal | null>(null);
   const [edit, setEdit] = useState<{ card: IntakeProposal; open: boolean } | null>(null);
+  // Questions from agents sit beside the proposals. null = they could not be read (proposals still work).
+  const [qs, setQs] = useState<AgentQuestion[] | null>(null);
+  const [filter, setFilter] = useState<'all' | 'questions' | 'proposals'>('all');
+  const [decidedOpen, setDecidedOpen] = useState(false);
+  /** Questions answered in this visit stay in place (with the receipt) instead of jumping into the folded list. */
+  const [kept, setKept] = useState<ReadonlySet<string>>(new Set());
 
   // ---- loading: an older response never replaces a newer one; a decision in flight drops loads ----
   const loadSeq = useRef(0);
@@ -58,13 +69,14 @@ export default function Inbox() {
     try {
       const list = await listOpenProposals();
       const since = new Date(Date.now() - STATS_DAYS * 86_400_000).toISOString();
-      const [projects, people, tasks, lastRunRow, decided] = await Promise.all([
+      const [projects, people, tasks, lastRunRow, decided, questions] = await Promise.all([
         settle(listProjects()),
         settle(listPeopleBasic()),
         // Always: who sees a card's task depends on the project's board-visibility tasks (hq_can_see_board), not only on members.
         settle(listAllTasks()),
         lastRun().then((r) => r, () => undefined),
         settle(decisionStats(since)),
+        settle(listQuestions()),
       ]);
       if (seq !== loadSeq.current) return;
       hasData.current = true;
@@ -72,6 +84,7 @@ export default function Inbox() {
       setCtx({ projects, people, tasks });
       setRun(lastRunRow);
       setStats(decided);
+      setQs(questions);
       setState('ready');
     } catch {
       if (seq === loadSeq.current && !hasData.current) setState('error');
@@ -138,6 +151,7 @@ export default function Inbox() {
       haptic('success');
       toast.show({ message: t('inbox.toast.accepted'), icon: 'check' });
       removeCard(card.id);
+      announceInboxChange();
       void load(true);
       return { kind: 'ok' };
     } catch (err) {
@@ -169,6 +183,7 @@ export default function Inbox() {
       haptic('light');
       toast.show({ message: t('inbox.toast.dismissed'), icon: 'check' });
       removeCard(card.id);
+      announceInboxChange();
       void load(true);
     } catch (err) {
       haptic('error');
@@ -192,6 +207,18 @@ export default function Inbox() {
     }
     throw new Error(r.kind); // the sheet keeps the form and shows its own error (the toast says why)
   }
+
+  // ---- questions ----
+  const nowQ = new Date();
+  const grouped = groupQuestions(qs ?? [], nowQ);
+  const waitingQs = [...grouped.waiting, ...(qs ?? []).filter((q) => kept.has(q.id) && !grouped.waiting.some((w) => w.id === q.id))];
+  const decidedQs = grouped.decided.filter((q) => !kept.has(q.id));
+  /** A card got its answer (or lost the race): replace the row and update the badge. */
+  const onQuestionResolved = (row: AgentQuestion) => {
+    setQs((list) => (list ? list.map((x) => (x.id === row.id ? row : x)) : list));
+    setKept((s) => new Set(s).add(row.id));
+    announceInboxChange();
+  };
 
   // ---- render ----
   const state36 = lastRunState(run ?? null, new Date());
@@ -219,12 +246,33 @@ export default function Inbox() {
         ))}
       </div>
     );
-  } else if (cards.length === 0) {
+  } else if (cards.length === 0 && waitingQs.length === 0 && decidedQs.length === 0) {
     body = <EmptyState icon="inbox" title={t('inbox.empty')} message={t('inbox.emptyHint')} />;
   } else {
     body = (
       <div className="inbox-list">
-        {cards.map((card) => (
+        {qs !== null && (
+          <SegmentedControl
+            block
+            touch
+            label={t('q.filterLabel')}
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'all', label: t('q.filterAll', { n: waitingQs.length + cards.length }) },
+              { value: 'questions', label: t('q.filterQuestions', { n: waitingQs.length }) },
+              { value: 'proposals', label: t('q.filterProposals', { n: cards.length }) },
+            ]}
+          />
+        )}
+        {qs === null && (
+          <p className="inbox-banner" role="status">
+            <Icon name="alert" size={16} weight={2} />
+            <span>{t('q.loadFailed')}</span>
+          </p>
+        )}
+        {filter !== 'proposals' && waitingQs.map((q) => <QuestionCard key={q.id} q={q} now={nowQ} onResolved={onQuestionResolved} />)}
+        {filter !== 'questions' && cards.map((card) => (
           <IntakeCard
             key={card.id}
             card={card}
@@ -238,6 +286,15 @@ export default function Inbox() {
             onDismiss={(reason) => void onDismiss(card, reason)}
           />
         ))}
+        {filter !== 'proposals' && decidedQs.length > 0 && (
+          <div className="fc-decided">
+            <button type="button" className="fc-decided-head" aria-expanded={decidedOpen} onClick={() => setDecidedOpen((v) => !v)}>
+              <span>{t('q.decided', { n: decidedQs.length })}</span>
+              <Icon name="chevronDown" size={16} weight={2} />
+            </button>
+            {decidedOpen && decidedQs.map((q) => <QuestionCard key={q.id} q={q} now={nowQ} onResolved={onQuestionResolved} />)}
+          </div>
+        )}
       </div>
     );
   }

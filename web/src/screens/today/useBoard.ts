@@ -320,6 +320,40 @@ export function useBoard() {
     closeSheet();
   }
 
+  /**
+   * Moves a task to `to` from the focus screen (the done circle and its Undo). The change shows at once
+   * and is rolled back if the write fails; the refetch after the write brings the next occurrence of a
+   * repeating task.
+   */
+  async function setStatus(task: Task, to: Task['status']): Promise<boolean> {
+    patchLocal(task.id, { status: to });
+    try {
+      const position = await endIn(task.project_id, to, task.id);
+      const saved = await mutate(() => updateTask(task.id, { status: to, position }));
+      patchLocal(saved.id, saved);
+      haptic('success');
+      return true;
+    } catch {
+      patchLocal(task.id, { status: task.status });
+      haptic('error');
+      toast.show({ message: t('focus.doneFailed'), tone: 'error', icon: 'alert' });
+      return false;
+    }
+  }
+
+  /** Ticks a task done and offers Undo, which puts it back to the status it had. */
+  async function completeTask(task: Task) {
+    const before = task.status;
+    if (before === 'done') return;
+    if (!(await setStatus(task, 'done'))) return;
+    toast.show({
+      message: t('focus.completed'),
+      icon: 'check',
+      duration: 6000,
+      action: { label: t('focus.undo'), onAction: () => void setStatus({ ...task, status: 'done' }, before) },
+    });
+  }
+
   return {
     me,
     isOwner,
@@ -349,5 +383,6 @@ export function useBoard() {
     openNew,
     closeSheet,
     saveTask,
+    completeTask,
   };
 }

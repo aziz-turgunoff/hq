@@ -15,6 +15,9 @@ import Project from './screens/Project';
 import Money from './screens/Money';
 import People from './screens/People';
 import Inbox from './screens/Inbox';
+import More from './screens/More';
+import { useInboxCounts } from './lib/focusHooks';
+import './components/focus/focus.css';
 import Settings from './screens/Settings';
 import Consent, { ConsentNotAvailable } from './screens/Consent';
 import { ConfigError, Launch, NotInvited, ProfileError } from './screens/States';
@@ -49,11 +52,13 @@ interface TabDef {
   id: Tab;
   label: TKey;
   icon: IconName;
-  /** In the laptop sidebar only; on a phone it is reached from the chip on Today. */
+  /** In the laptop sidebar only; on a phone it is reached from More. */
   sidebarOnly?: boolean;
+  /** In the phone tab bar only (More). */
+  phoneOnly?: boolean;
 }
 
-const SCREENS: Record<Tab, ComponentType> = { today: Today, board: Board, inbox: Inbox, money: Money, people: People, settings: Settings };
+const SCREENS: Record<Tab, ComponentType> = { today: Today, board: Board, inbox: Inbox, money: Money, more: More, people: People, settings: Settings };
 
 function Shell() {
   const { me, isOwner, isCofounder, meStatus, refreshMe } = useAuth();
@@ -61,6 +66,9 @@ function Shell() {
   const toast = useToast();
   const [searchOpen, setSearchOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
+  // Owner only: waiting questions + open proposals, for the badge on the Inbox tab.
+  const inboxCounts = useInboxCounts(isOwner);
+  const inboxBadge = inboxCounts ? inboxCounts.questions + inboxCounts.proposals : 0;
 
   // Ctrl+K / Cmd+K opens the search palette from anywhere, also while typing in a field.
   // Opening is idempotent: a second press while it is open changes nothing.
@@ -97,15 +105,20 @@ function Shell() {
   }, [meStatus, toast, refreshMe]);
 
   // Visibility as in Task 6: Money for owner/cofounder, People for the owner only.
+  // Phone tab bar: owner = Today / Inbox / Projects / Money / More; everyone else = Today / Projects
+  // (Money for a co-founder) / Settings. The Inbox (questions and auto-intake review) is the owner's alone.
   const tabs: TabDef[] = [
     { id: 'today', label: 'nav.today', icon: 'today' },
+    ...(isOwner ? [{ id: 'inbox' as const, label: 'nav.inbox' as const, icon: 'inbox' as const }] : []),
     { id: 'board', label: 'nav.board', icon: 'board' },
-    // The Inbox (auto-intake review) is the owner's alone; phones reach it from the Today chip.
-    ...(isOwner ? [{ id: 'inbox' as const, label: 'nav.inbox' as const, icon: 'inbox' as const, sidebarOnly: true }] : []),
     ...(isOwner || isCofounder ? [{ id: 'money' as const, label: 'nav.money' as const, icon: 'money' as const }] : []),
-    ...(isOwner ? [{ id: 'people' as const, label: 'nav.people' as const, icon: 'people' as const }] : []),
-    { id: 'settings', label: 'nav.settings', icon: 'settings' },
+    ...(isOwner ? [{ id: 'people' as const, label: 'nav.people' as const, icon: 'people' as const, sidebarOnly: true }] : []),
+    { id: 'settings', label: 'nav.settings', icon: 'settings', sidebarOnly: isOwner },
+    ...(isOwner ? [{ id: 'more' as const, label: 'nav.more' as const, icon: 'more' as const, phoneOnly: true }] : []),
   ];
+  const badgeOf = (id: Tab) => (id === 'inbox' && inboxBadge > 0 ? inboxBadge : 0);
+  // On a phone the owner's People and Settings live under More, so the More tab stays lit for them.
+  const tabLit = (id: Tab) => active === id || (id === 'more' && (active === 'people' || active === 'settings'));
   // A project page sits under Board, or under Today when it was opened from there.
   const routeTab = route.name === 'project' && projectOrigin() === 'today' ? 'today' : tabOf(route);
   const active: Tab | 'gallery' = routeTab === 'gallery' ? 'gallery' : tabs.some((x) => x.id === routeTab) ? routeTab : 'today';
@@ -133,7 +146,7 @@ function Shell() {
           </button>
           <nav className="sidebar-nav">
             {tabs
-              .filter((x) => x.id !== 'settings')
+              .filter((x) => x.id !== 'settings' && !x.phoneOnly)
               .map((x) => (
                 <button
                   key={x.id}
@@ -143,7 +156,8 @@ function Shell() {
                   onClick={() => go(x.id)}
                 >
                   <Icon name={x.icon} size={20} />
-                  {t(x.label)}
+                  <span className="fc-side-label">{t(x.label)}</span>
+                  {badgeOf(x.id) > 0 && <span className="fc-badge fc-badge-inline" aria-label={t('focus.inboxLine', { n: badgeOf(x.id) })}>{badgeOf(x.id)}</span>}
                 </button>
               ))}
           </nav>
@@ -188,10 +202,13 @@ function Shell() {
               key={x.id}
               type="button"
               className="tab"
-              aria-current={active === x.id || (x.id === 'today' && active === 'inbox') ? 'page' : undefined}
+              aria-current={tabLit(x.id) ? 'page' : undefined}
               onClick={() => go(x.id)}
             >
-              <Icon name={x.icon} size={25} weight={active === x.id ? 2 : 1.7} />
+              <span className="fc-tab-icon">
+                <Icon name={x.icon} size={25} weight={tabLit(x.id) ? 2 : 1.7} />
+                {badgeOf(x.id) > 0 && <span className="fc-badge" aria-label={t('focus.inboxLine', { n: badgeOf(x.id) })}>{badgeOf(x.id)}</span>}
+              </span>
               <span className="tab-label">{t(x.label)}</span>
             </button>
           ))}

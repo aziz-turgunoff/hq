@@ -14,10 +14,12 @@ export interface SegmentedControlProps<T extends string> {
   size?: 'sm' | 'md';
   /** Stretch to the container width. */
   block?: boolean;
+  /** 44 px tall segments on a phone (a filter that is tapped often). */
+  touch?: boolean;
 }
 
 /** iOS segmented control: a sliding thumb on a filled track. Arrow keys move the selection. */
-export function SegmentedControl<T extends string>({ value, options, onChange, label, size = 'md', block }: SegmentedControlProps<T>) {
+export function SegmentedControl<T extends string>({ value, options, onChange, label, size = 'md', block, touch }: SegmentedControlProps<T>) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const index = Math.max(0, options.findIndex((o) => o.value === value));
 
@@ -32,7 +34,7 @@ export function SegmentedControl<T extends string>({ value, options, onChange, l
 
   return (
     <div
-      className={['segmented', `segmented-${size}`, block && 'segmented-block'].filter(Boolean).join(' ')}
+      className={['segmented', `segmented-${size}`, block && 'segmented-block', touch && 'segmented-touch'].filter(Boolean).join(' ')}
       role="radiogroup"
       aria-label={label}
       onKeyDown={onKey}

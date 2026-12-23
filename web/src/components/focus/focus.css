@@ -1,0 +1,743 @@
+/* Today focus screen, question card and More (design decisions 1 to 10).
+ * Ported from the approved mockups; rules named fc-* are only used by components/focus and screens/Today|Inbox|More. */
+
+/* ---------------- Today ---------------- */
+.fc-today {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.fc-col {
+  display: contents;
+}
+.fc-a-inbox {
+  order: 1;
+}
+.fc-a-next {
+  order: 2;
+}
+.fc-a-plan {
+  order: 3;
+}
+.fc-a-overdue {
+  order: 4;
+}
+.fc-a-board {
+  order: 5;
+}
+.fc-a-waiting {
+  order: 6;
+}
+@media (min-width: 900px) {
+  .fc-today {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+    gap: var(--s-5);
+    align-items: start;
+  }
+  .fc-col {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+    min-width: 0;
+  }
+  .fc-a-plan {
+    order: 1;
+  }
+  .fc-a-inbox {
+    order: 2;
+  }
+  .fc-a-waiting {
+    order: 3;
+  }
+  .fc-a-next {
+    order: 1;
+  }
+  .fc-a-overdue {
+    order: 2;
+  }
+  .fc-a-board {
+    order: 3;
+  }
+}
+.fc-line-sub {
+  color: var(--label-2);
+}
+.fc-inbox-line .plan-goal-text {
+  white-space: normal;
+}
+
+.fc-next {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.fc-next.is-now {
+  box-shadow: inset 0 0 0 2px var(--tint), var(--shadow-1);
+}
+.fc-next-label {
+  margin: 0;
+  font: var(--t-footnote);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--tint-text);
+}
+.fc-next-title {
+  margin: 0;
+  font: var(--t-title2);
+  letter-spacing: var(--t-title2-track);
+  overflow-wrap: anywhere;
+}
+.fc-next-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.fc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-full);
+  font: var(--t-footnote);
+  font-weight: 600;
+}
+.fc-chip-time {
+  background: var(--tint-soft);
+  color: var(--tint-text);
+}
+.fc-next-rem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font: var(--t-subhead);
+  color: var(--label-2);
+}
+.fc-next-actions {
+  display: flex;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+.fc-next-done {
+  flex: 2;
+}
+.fc-next-actions .btn-secondary {
+  flex: 1;
+}
+
+.fc-plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.fc-plan-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+.fc-plan-titles {
+  flex: 1;
+  min-width: 0;
+}
+.fc-plan-title {
+  margin: 0;
+  font: var(--t-headline);
+}
+.fc-plan-by {
+  margin: 0;
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.fc-glyph {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-full);
+  background: var(--tint-soft);
+  color: var(--tint-text);
+}
+.fc-glyph.is-small {
+  width: 18px;
+  height: 18px;
+}
+.fc-plan-text p {
+  margin: 0;
+  font: var(--t-body);
+}
+.fc-plan-text p + p {
+  margin-top: var(--s-3);
+}
+.fc-more {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  min-height: 44px;
+  margin: calc(var(--s-2) * -1) 0;
+  padding: 0 var(--s-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--tint-text);
+  font: var(--t-subhead);
+  font-weight: 600;
+  cursor: pointer;
+}
+.fc-more[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.fc-plan-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  padding-top: var(--s-3);
+  border-top: 0.5px solid var(--separator);
+  font: var(--t-caption);
+  color: var(--label-2);
+}
+.fc-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--label);
+}
+.fc-plan-error {
+  display: flex;
+  gap: var(--s-2);
+  margin: 0;
+  color: var(--warning);
+  font: var(--t-subhead);
+}
+.fc-plan-error > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.fc-overdue-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  min-height: 48px;
+  padding: 0 var(--s-4);
+  border: 0;
+  background: none;
+  color: var(--warning);
+  font: var(--t-headline);
+  text-align: left;
+  cursor: pointer;
+}
+.fc-overdue-title {
+  flex: none;
+}
+.fc-overdue-hint {
+  flex: 1;
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.fc-overdue-head[aria-expanded='true'] > svg:last-child {
+  transform: rotate(180deg);
+}
+.fc-overdue-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fc-overdue-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-height: 56px;
+  padding: 0 var(--s-4) 0 var(--s-2);
+  border-top: 0.5px solid var(--separator);
+}
+.fc-row-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--s-2) 0;
+  border: 0;
+  background: none;
+  color: var(--label);
+  text-align: left;
+  cursor: pointer;
+}
+.fc-row-title {
+  font: var(--t-body);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.fc-row-sub {
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.fc-late {
+  color: var(--warning);
+  font-weight: 600;
+}
+.fc-block-title {
+  margin: 0;
+  padding: var(--s-3) var(--s-4) var(--s-2);
+  font: var(--t-footnote);
+  font-weight: 700;
+  color: var(--label-2);
+}
+.fc-waiting-dot {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin: 0 17px;
+  border-radius: 50%;
+  background: var(--stage-review);
+}
+
+/* done circle: a 44 px hit area around a 24 px ring */
+.fc-check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.fc-check-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--label-2);
+  border-radius: 50%;
+  color: #fff;
+  transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.fc-check:active .fc-check-ring {
+  transform: scale(0.9);
+}
+.fc-check.is-done .fc-check-ring {
+  border-color: var(--success);
+  background: var(--success);
+}
+.fc-check:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: -4px;
+  border-radius: var(--r-md);
+}
+.fc-board .fc-check-ring {
+  border-color: var(--pb-text-2);
+}
+.fc-board .fc-check.is-done .fc-check-ring {
+  border-color: var(--success);
+}
+
+/* schedule inside the existing dark board */
+.fc-board {
+  margin: 0;
+}
+.fc-board .plan-add {
+  min-height: 44px;
+}
+.fc-slist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fc-srow {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  gap: var(--s-2);
+  margin-bottom: var(--s-2);
+}
+.fc-time {
+  padding-top: 15px;
+  color: var(--pb-text-2);
+  font: var(--t-caption);
+  text-align: right;
+}
+.fc-scard {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  padding-left: 2px;
+}
+.fc-scard-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  min-height: 52px;
+  padding: 8px 10px 8px 0;
+  border: 0;
+  background: none;
+  color: var(--pb-text);
+  font: var(--t-subhead);
+  text-align: left;
+  cursor: pointer;
+}
+.fc-scard-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.fc-srow.is-done .fc-scard-title {
+  color: var(--pb-text-2);
+  text-decoration: line-through;
+}
+.fc-srow.is-missed .fc-time {
+  color: var(--pb-red);
+}
+.fc-srow.is-next .plan-card {
+  border-color: var(--pb-accent);
+  box-shadow: 0 0 0 1px var(--pb-accent);
+}
+.fc-bell {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: var(--t-caption2);
+  line-height: 17px;
+  color: var(--pb-text-2);
+}
+.fc-tag-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--pb-free-bg);
+  color: var(--pb-free);
+}
+
+/* ---------------- Inbox ---------------- */
+.fc-filter {
+  margin-bottom: var(--s-4);
+}
+.fc-section {
+  margin-top: var(--s-5);
+}
+.fc-section:first-child {
+  margin-top: 0;
+}
+.fc-section-title {
+  margin: 0 0 var(--s-2) var(--s-1);
+  font: var(--t-footnote);
+  font-weight: 700;
+  color: var(--label-2);
+}
+.fc-fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: var(--s-2);
+  padding: 0 var(--s-1);
+  border: 0;
+  background: none;
+  color: var(--label-2);
+  font: var(--t-footnote);
+  font-weight: 700;
+  cursor: pointer;
+}
+.fc-fold[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+
+.fc-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: var(--t-footnote);
+  font-weight: 600;
+  color: var(--label);
+}
+.fc-when {
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.fc-opts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.fc-opts.is-confirm {
+  flex-direction: row;
+}
+.fc-opt.btn {
+  height: auto;
+  min-height: 52px;
+  padding: var(--s-2) var(--s-4);
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+}
+.fc-opt .btn-content {
+  width: 100%;
+  justify-content: flex-start;
+}
+.fc-opts.is-confirm .fc-opt.btn {
+  flex: 1;
+  justify-content: center;
+  text-align: center;
+}
+.fc-opts.is-confirm .fc-opt .btn-content {
+  justify-content: center;
+}
+.fc-opt-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.fc-opts.is-confirm .fc-opt-text {
+  align-items: center;
+}
+.fc-opt-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  font: var(--t-body);
+  font-weight: 600;
+}
+.fc-opt-rec {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(26, 20, 0, 0.16);
+  font: var(--t-caption2);
+  font-weight: 700;
+}
+.fc-opt-detail {
+  font: var(--t-footnote);
+  font-weight: 400;
+}
+.fc-own {
+  align-self: flex-start;
+}
+.fc-callout {
+  display: flex;
+  gap: var(--s-2);
+  margin: 0;
+  padding: var(--s-3);
+  border-radius: var(--r-md);
+  background: var(--fill);
+  font: var(--t-subhead);
+}
+.fc-callout > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.fc-callout.is-error {
+  background: var(--destructive-soft);
+  color: var(--destructive);
+}
+.fc-q.is-quiet .fc-muted,
+.fc-muted {
+  color: var(--label-2);
+}
+.fc-ans-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.fc-ans-tick {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--success);
+  color: #fff;
+}
+.fc-ans-line {
+  margin: 0;
+  font: var(--t-headline);
+  overflow-wrap: anywhere;
+}
+.fc-ans-q {
+  margin: 0;
+  font: var(--t-subhead);
+  color: var(--label-2);
+}
+.fc-ans-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+.fc-receipt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font: var(--t-footnote);
+  color: var(--label-2);
+}
+.fc-receipt.is-ok {
+  color: color-mix(in srgb, var(--success) 78%, var(--label));
+  font-weight: 600;
+}
+
+
+/* ---------------- fixes found by the audit  ---------------- */
+
+/* The existing Inbox line is 40 px high: 44 px on a phone. */
+@media (max-width: 899px) {
+  .fc-inbox-line .plan-goal-line {
+    min-height: 44px;
+  }
+  .fc-line-sub {
+    display: none;
+  }
+}
+
+/* The board's count badge uses --pb-text-3 (2.96:1): use the secondary board text. */
+.fc-board .plan-col-count {
+  color: var(--pb-text-2);
+}
+
+/* The schedule is a single full-width column inside the existing dark board. */
+.fc-board.plan-board {
+  padding: var(--s-2);
+}
+.fc-board .plan-col,
+.fc-board .plan-col.is-today {
+  flex: 1 1 auto;
+  width: auto;
+  min-height: 0;
+}
+
+/* The focus screen follows the theme. The LIVE Today board is dark in both themes on purpose
+      (plan.css: "the board alone is dark", v2 spec 5.1), so the live app looks like the dark panel in
+      the old light-theme screenshots. On this screen the board takes a light
+      palette in the light theme; the dark theme keeps the live dark one. Text pairs measure 4.5:1 or
+      better on their own fills. */
+:root[data-theme='light'] .fc-board {
+  color-scheme: light;
+  --pb-bg: #eceff4;
+  --pb-col: #f7f7fa;
+  --pb-col-edge: #dcdce3;
+  --pb-today: #fff8ee;
+  --pb-today-edge: rgba(184, 95, 0, 0.45);
+  --pb-card: #ffffff;
+  --pb-card-hover: #f3f3f8;
+  --pb-card-edge: #dedee5;
+  --pb-text: #1c1c1e;
+  --pb-text-2: #55555e;
+  --pb-text-3: #62626b;
+  --pb-accent: #a85600;
+  --pb-accent-soft: rgba(168, 86, 0, 0.12);
+  --pb-project-bg: #ece8ff;
+  --pb-project: #4b3aa8;
+  --pb-red-bg: #fde8e6;
+  --pb-red: #b3261e;
+  --pb-wait-bg: #e4f0fb;
+  --pb-wait: #1c5d99;
+  --pb-free-bg: #fdf0d9;
+  --pb-free: #7a4a00;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .fc-board {
+    color-scheme: light;
+    --pb-bg: #eceff4;
+    --pb-col: #f7f7fa;
+    --pb-col-edge: #dcdce3;
+    --pb-today: #fff8ee;
+    --pb-today-edge: rgba(184, 95, 0, 0.45);
+    --pb-card: #ffffff;
+    --pb-card-hover: #f3f3f8;
+    --pb-card-edge: #dedee5;
+    --pb-text: #1c1c1e;
+    --pb-text-2: #55555e;
+    --pb-text-3: #62626b;
+    --pb-accent: #a85600;
+    --pb-accent-soft: rgba(168, 86, 0, 0.12);
+    --pb-project-bg: #ece8ff;
+    --pb-project: #4b3aa8;
+    --pb-red-bg: #fde8e6;
+    --pb-red: #b3261e;
+    --pb-wait-bg: #e4f0fb;
+    --pb-wait: #1c5d99;
+    --pb-free-bg: #fdf0d9;
+    --pb-free: #7a4a00;
+  }
+}
+
+/* Focus / Plan switch above Today (the segments are 44 px tall on a phone). */
+.fc-view-switch {
+  display: flex;
+  margin: 0 0 var(--s-3);
+}
+.fc-view-switch .segmented {
+  min-width: 200px;
+}
+
+/* More: a short list of the places that left the phone tab bar. */
+.fc-more-list {
+  margin-top: var(--s-2);
+}
+
+/* Folded list of questions settled in the last day. */
+.fc-decided {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.fc-decided-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0 var(--s-2);
+  border: 0;
+  background: transparent;
+  color: var(--label-2);
+  font: var(--t-subhead);
+  cursor: pointer;
+}
+
+/* Count badge on the Inbox tab (phone tab bar) and sidebar item (laptop). */
+.fc-tab-icon {
+  position: relative;
+  display: inline-flex;
+}
+.fc-badge {
+  position: absolute;
+  top: -5px;
+  right: -11px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--tint);
+  color: var(--on-tint);
+  font: var(--t-caption2);
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.fc-badge-inline {
+  position: static;
+  margin-left: auto;
+  box-shadow: none;
+}

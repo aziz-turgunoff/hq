@@ -19,7 +19,7 @@
   --fill-2: rgba(120, 120, 128, 0.08); /* pressed rows, skeletons */
   --separator: rgba(60, 60, 67, 0.17); /* hairlines */
   --label: #0b0b0d;
-  --label-2: rgba(60, 60, 67, 0.64); /* secondary label */
+  --label-2: rgba(60, 60, 67, 0.82); /* secondary label (5.5:1 on white and on tints; was 0.64 = 3.84:1) */
   --label-3: rgba(60, 60, 67, 0.34); /* tertiary: placeholders, chevrons */
   --tint: #f5b400; /* brand amber, fills */
   --on-tint: #1a1400; /* text/icons on --tint (contrast 10:1) */
@@ -29,6 +29,9 @@
   --destructive-soft: rgba(215, 0, 21, 0.1);
   --success: #248a3d;
   --warning: #c93400;
+  /* Text of small tags on their 15% tint: 4.5:1 or better (plain --success / --warning measure 3.65 / 3.8 to 4.2). Dark theme reuses the plain colours. */
+  --tag-success-text: #1b7131;
+  --tag-warning-text: #a82a00;
   --bar: rgba(249, 249, 251, 0.8); /* translucent bars (tab bar, nav bar) */
   --sidebar: rgba(236, 236, 241, 0.86);
   --scrim: rgba(0, 0, 0, 0.3);
@@ -151,6 +154,8 @@
     --destructive-soft: rgba(255, 69, 58, 0.16);
     --success: #30d158;
     --warning: #ff9f0a;
+    --tag-success-text: var(--success);
+    --tag-warning-text: var(--warning);
     --bar: rgba(22, 22, 24, 0.74);
     --sidebar: rgba(28, 28, 30, 0.82);
     --scrim: rgba(0, 0, 0, 0.55);
@@ -185,6 +190,8 @@
   --destructive-soft: rgba(255, 69, 58, 0.16);
   --success: #30d158;
   --warning: #ff9f0a;
+  --tag-success-text: var(--success);
+  --tag-warning-text: var(--warning);
   --bar: rgba(22, 22, 24, 0.74);
   --sidebar: rgba(28, 28, 30, 0.82);
   --scrim: rgba(0, 0, 0, 0.55);

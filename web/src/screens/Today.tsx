@@ -3,6 +3,8 @@
 // (lib/plan.ts). Laptops scroll the columns sideways; phones show one column under a day strip,
 // with long-press "Move to…". Dragging a card sets only its "do on" day. The month goal is a slim
 // line above the board (owner only). Data, load guards and writes: today/useBoard.ts.
+// Two views of the same data: Focus (default: the next action, the morning plan, overdue, the schedule;
+// components/focus/TodayFocus.tsx) and Plan (this day board, where cards are dragged to a day).
 import { DndContext, DragOverlay, pointerWithin, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { useEffect, useRef, useState } from 'react';
 import type { Task } from '../../../shared/types';
@@ -19,7 +21,8 @@ import { AUTO_SCROLL, useDragSensors } from '../lib/dnd';
 import type { BoardItem } from '../lib/plan';
 import { haptic } from '../lib/telegram';
 import { waitingWho } from '../lib/today';
-import { Button, EmptyState, PageShell, Skeleton, useIsDesktop } from '../ui';
+import { Button, EmptyState, PageShell, SegmentedControl, Skeleton, useIsDesktop } from '../ui';
+import { TodayFocus } from '../components/focus/TodayFocus';
 import { LATER, NONE, TODAY, addDays, colKeys, colName, colSub, placeOf, type ColKey } from './today/columns';
 import { createSerialGate } from './today/serialGate';
 import { useBoard } from './today/useBoard';
@@ -62,8 +65,28 @@ interface Move {
   mode: 'targets' | 'date';
 }
 
+type TodayView = 'focus' | 'plan';
+const VIEW_KEY = 'hq360.todayView';
+
+function readView(): TodayView {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'plan' ? 'plan' : 'focus';
+  } catch {
+    return 'focus'; // no storage (private mode, tests)
+  }
+}
+
 export default function Today() {
   const b = useBoard();
+  const [view, setViewState] = useState<TodayView>(readView);
+  const setView = (v: TodayView) => {
+    setViewState(v);
+    try {
+      localStorage.setItem(VIEW_KEY, v);
+    } catch {
+      /* the choice just does not persist */
+    }
+  };
   const desktop = useIsDesktop();
   const sensors = useDragSensors();
   const [activeCol, setActiveCol] = useState<ColKey>(TODAY);
@@ -208,7 +231,9 @@ export default function Today() {
 
   // ---- render ----
   let body: JSX.Element;
-  if (b.state === 'error') {
+  if (view === 'focus' && b.state !== 'error') {
+    body = <TodayFocus b={b} />;
+  } else if (b.state === 'error') {
     body = (
       <EmptyState
         icon="alert"
@@ -261,7 +286,19 @@ export default function Today() {
   const closeMove = () => setMove((m) => ({ ...m, open: false }));
   return (
     <PageShell title={t('nav.today')} eyebrow={todayLabel()} wide>
-      {b.isOwner && <InboxChip />}
+      <div className="fc-view-switch">
+        <SegmentedControl
+          touch
+          label={t('focus.view')}
+          value={view}
+          onChange={setView}
+          options={[
+            { value: 'focus', label: t('focus.viewFocus') },
+            { value: 'plan', label: t('focus.viewPlan') },
+          ]}
+        />
+      </div>
+      {b.isOwner && view === 'plan' && <InboxChip />}
       {b.isOwner && b.goal && <GoalLine month={b.goal.month} goal={b.goal.row} mutate={b.mutate} onSaved={(row) => b.setGoal((g) => (g ? { ...g, row } : g))} />}
       {body}
       {today && (
