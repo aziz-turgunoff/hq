@@ -23,6 +23,9 @@ const task = (extra: Partial<Task> = {}): Task => ({
   do_on: null,
   repeat_rule: null,
   series_id: null,
+  due_time: null,
+  remind_minutes: null,
+  source: 'owner',
   ...extra,
 });
 
@@ -101,6 +104,14 @@ describe('friendOrder', () => {
     const soon = task({ due_date: '2026-12-07' });
     const done = task({ due_date: '2026-12-01', status: 'done' });
     expect(friendOrder([noDueNew, late, done, noDueOld, soon])).toEqual([soon, late, noDueOld, noDueNew]);
+  });
+
+  it('same_day_timed_tasks_by_time_then_date_only_by_age', () => {
+    const dateOnlyOld = task({ due_date: '2026-12-07', created_at: '2026-11-01T00:00:00Z' });
+    const dateOnlyNew = task({ due_date: '2026-12-07', created_at: '2026-12-01T00:00:00Z' });
+    const nine = task({ due_date: '2026-12-07', due_time: '09:00:00', created_at: '2026-12-02T00:00:00Z' });
+    const three = task({ due_date: '2026-12-07', due_time: '15:00:00', created_at: '2026-11-02T00:00:00Z' });
+    expect(friendOrder([dateOnlyNew, three, dateOnlyOld, nine])).toEqual([nine, three, dateOnlyOld, dateOnlyNew]);
   });
 });
 

@@ -14,7 +14,7 @@ It never sends a Telegram or any other message. `hq_overdue` only returns data.
 | `hq_overdue` | Open tasks past due (Tashkent day) with assignee name. For nudge drafts. Data only |
 | `hq_list_projects`, `hq_get_project` | Read the board, one project with its tasks |
 | `hq_upsert_project`, `hq_move_project` | Create/update, or move to a stage |
-| `hq_list_tasks`, `hq_upsert_task`, `hq_move_task` | Read, create/update, move. `hq_upsert_task` takes `do_on` and `repeat_rule`; `hq_move_task` takes `do_on` |
+| `hq_list_tasks`, `hq_upsert_task`, `hq_move_task` | Read, create/update, move. `hq_upsert_task` takes `do_on`, `repeat_rule`, `due_time` and `remind_minutes`; `hq_list_tasks` can filter by `source`; `hq_move_task` takes `do_on` |
 | `hq_add_money`, `hq_money_summary` | Add an entry, totals (UZS or USD) with per-person split |
 | `hq_add_comment` | Comment on a task (`task_id`, `body`), authored by the owner |
 | `hq_list_people` | People and their ids |
@@ -97,7 +97,7 @@ owner. They are driven by the daily Inbox check in `intake/` (see `intake/README
 | `none` | His tasks with no day |
 
 `days`, `later` and `none` hold only his own tasks; unassigned ones are all in `unassigned`. Every task carries
-`id, title, status, due_date, do_on, repeat_rule, project, project_id, assignee, money_flag, waiting_flag`.
+`id, title, status, due_date, due_time, remind_minutes, source, do_on, repeat_rule, project, project_id, assignee, money_flag, waiting_flag`.
 The response also has `day`, today's Tashkent date. There is no `limit` any more: `top` is always 3.
 
 ## Do-on day and repeat rules
@@ -117,9 +117,27 @@ The response also has `day`, today's Tashkent date. There is no `limit` any more
   connector sends the canonical form (`weekly:4,1,4` is stored as `weekly:1,4`). A repeating task with no due date
   gets one from the database. `series_id` is managed by the database and cannot be set here.
 
+## Time of day, reminder lead and source (migration 009)
+
+- `due_time` (`HH:MM`, 24 h, Asia/Tashkent wall clock, or `null`) is optional and needs a `due_date`. The
+  database keeps whole minutes and returns `HH:MM:SS`. `remind_minutes` (0..10080, or `null`) is how many
+  minutes before `due_time` a reminder should fire (0 = at that time) and needs a `due_time`. Both are stored data
+  only: nothing in HQ sends the reminder, a later job (Aziz SI) reads them. A call that shows the problem itself
+  (a time with no date, a lead with no time) is refused before any write; if the database later drops them
+  because the date or time was cleared, the returned row shows what was kept. A repeating task keeps its time
+  and lead on every next occurrence. A task with only a date has `due_time: null, remind_minutes: null` and
+  behaves exactly as before.
+- `source` is `owner` or `agent`, set by the database and not writable here. It is `agent` when the local
+  connector creates the task as `x-hq-actor: aziz-si`, and `owner` for everything else (the web app, the hosted
+  connector, Claude sessions acting for him). The next occurrence of a repeating task copies the source of the
+  occurrence just completed. `hq_list_tasks { source: "agent" }` returns only the tasks an agent made, which is
+  what an agent that closes its own tasks should read.
+
 Examples:
 
 ```
+hq_upsert_task { title: "Call the notary", due_date: "2026-12-10", due_time: "14:30", remind_minutes: 30 }
+hq_list_tasks  { source: "agent", open: true }
 hq_upsert_task { title: "Pay rent", repeat_rule: "monthly:5" }
 hq_upsert_task { id: "<task id>", do_on: "2026-12-10" }          // plan it for Thursday
 hq_upsert_task { id: "<task id>", do_on: null, repeat_rule: null }

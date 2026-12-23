@@ -17,6 +17,9 @@ var SOON_DAYS = 3;
 function tashkentDay(d) {
   return DAY_FMT.format(d);
 }
+function timeSortKey(time) {
+  return time ? time.slice(0, 5) : "99:99";
+}
 function dayNumber(day2) {
   return Date.parse(`${day2}T00:00:00Z`) / DAY_MS;
 }
@@ -88,6 +91,7 @@ function byPerson(rows, target) {
 var STAGES = ["review", "idea", "building", "pilot", "paying", "scaling", "paused", "done"];
 var AREAS = ["tech", "marketing", "sales", "design", "ops", "other"];
 var TASK_STATUSES = ["todo", "doing", "blocked", "done"];
+var TASK_SOURCES = ["owner", "agent"];
 var VISIBILITIES = ["board", "task"];
 var MONEY_KINDS = ["spend", "income"];
 var CURRENCIES = ["UZS", "USD"];
@@ -127,6 +131,9 @@ function friendOrder(tasks) {
       if (!b.due_date) return -1;
       return a.due_date < b.due_date ? -1 : 1;
     }
+    const ta = timeSortKey(a.due_time);
+    const tb = timeSortKey(b.due_time);
+    if (ta !== tb) return ta < tb ? -1 : 1;
     return byCreated(a, b);
   });
 }
@@ -149,6 +156,9 @@ function byDueThenCreated(a, b) {
     if (!y) return -1;
     return x < y ? -1 : 1;
   }
+  const tx = timeSortKey(a.task.due_time);
+  const ty = timeSortKey(b.task.due_time);
+  if (tx !== ty) return tx < ty ? -1 : 1;
   return byCreated2(a.task, b.task);
 }
 function planBoard({ tasks, meId: meId2, isOwner, stageOf, now }) {
@@ -273,6 +283,9 @@ function validDay(s) {
   const d = /* @__PURE__ */ new Date(`${s}T00:00:00Z`);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 }
+function validTime(s) {
+  return /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(s);
+}
 var clean = (s) => s === void 0 ? void 0 : s === null ? null : s.trim() || null;
 async function ownerId(ctx) {
   const { data, error } = await ctx.db.from("people").select("id").eq("is_owner", true).limit(1);
@@ -361,6 +374,9 @@ function brief(t, names, projects) {
     title: t.title,
     status: t.status,
     due_date: t.due_date,
+    due_time: t.due_time ?? null,
+    remind_minutes: t.remind_minutes ?? null,
+    source: t.source ?? "owner",
     project: t.project_id ? projects.get(t.project_id) ?? null : null,
     project_id: t.project_id,
     assignee: t.assignee_id ? names.get(t.assignee_id) ?? null : null,
@@ -487,6 +503,7 @@ async function listTasks(ctx, input = {}) {
   if (input.assignee_id !== void 0) q = q.eq("assignee_id", input.assignee_id);
   if (input.status !== void 0) q = q.eq("status", input.status);
   if (input.open) q = q.neq("status", "done");
+  if (input.source !== void 0) q = q.eq("source", input.source);
   const { data, error } = await q.order("position").limit(input.limit ?? 200);
   if (error) fail(error, "list tasks");
   return withMyPlans(ctx, data ?? []);
@@ -523,6 +540,24 @@ async function upsertTask(ctx, input) {
     if (rest.due_date && !validDay(rest.due_date)) fail(null, "task: due_date must be a real YYYY-MM-DD date", "bad_input");
     body.due_date = rest.due_date || null;
   }
+  delete body.source;
+  if (rest.due_time !== void 0) {
+    if (rest.due_time && !validTime(rest.due_time)) fail(null, "task: due_time must be HH:MM (24 h, Asia/Tashkent), or null", "bad_input");
+    body.due_time = rest.due_time || null;
+  }
+  if (rest.remind_minutes !== void 0) {
+    if (rest.remind_minutes !== null && !(Number.isInteger(rest.remind_minutes) && rest.remind_minutes >= 0 && rest.remind_minutes <= 10080)) {
+      fail(null, "task: remind_minutes must be a whole number of minutes from 0 to 10080, or null", "bad_input");
+    }
+  }
+  if (body.due_time && inId === void 0 && !body.due_date && !rest.repeat_rule) {
+    fail(null, "task: due_time needs a due_date", "bad_input");
+  }
+  if (rest.due_time !== void 0 && body.due_time && body.due_date === null) fail(null, "task: due_time needs a due_date", "bad_input");
+  if (typeof rest.remind_minutes === "number" && inId === void 0 && !body.due_time) {
+    fail(null, "task: remind_minutes needs a due_time", "bad_input");
+  }
+  if (typeof rest.remind_minutes === "number" && rest.due_time === null) fail(null, "task: remind_minutes needs a due_time", "bad_input");
   if (rest.assignee_id === void 0 && (inId === void 0 ? !rest.project_id : rest.project_id === null)) {
     body.assignee_id = await meId(ctx);
   }
@@ -710,13 +745,14 @@ var TOOLS = [
   },
   {
     name: "hq_list_tasks",
-    description: "List tasks in position order. Filters combine (AND). Default limit 200. do_on is Azizbek's own private plan for the task, or null (nobody else's plan is ever shown).",
+    description: "List tasks in position order. Filters combine (AND). Default limit 200. Each row has due_time, remind_minutes and source (owner | agent); filter source to find only the tasks an agent made. do_on is Azizbek's own private plan for the task, or null (nobody else's plan is ever shown).",
     schema: {
       project_id: uid("project").optional(),
       personal: z.boolean().optional().describe("only personal tasks (no project)"),
       assignee_id: uid("assignee").optional(),
       status: z.enum(TASK_STATUSES).optional(),
       open: z.boolean().optional().describe("status is not done"),
+      source: z.enum(TASK_SOURCES).optional().describe("owner = made by a person, agent = made by Aziz SI on its own"),
       limit: z.number().int().min(1).max(1e3).optional()
     },
     readOnly: true,
@@ -724,7 +760,7 @@ var TOOLS = [
   },
   {
     name: "hq_upsert_task",
-    description: "Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. do_on is the private plan of Azizbek (table task_plans), not a task field: it is written after the task, because the database deletes the plans of a task when assignee_id or project_id changes; do_on null clears only his own plan. The returned row shows his saved do_on. Never deletes.",
+    description: "Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. due_time (HH:MM, Asia/Tashkent) and remind_minutes (lead before it) are optional and need a due_date / due_time; a task with only a date is unchanged, and a repeating task keeps its time on every occurrence. source (owner | agent) is set by the database and cannot be written: a task made by Aziz SI on its own has source agent. do_on is the private plan of Azizbek (table task_plans), not a task field: it is written after the task, because the database deletes the plans of a task when assignee_id or project_id changes; do_on null clears only his own plan. The returned row shows his saved do_on. Never deletes.",
     schema: {
       id: uid("task").optional().describe("omit to create"),
       project_id: uid("project").nullable().optional().describe("null = personal task"),
@@ -735,6 +771,8 @@ var TOOLS = [
       assignee_id: uid("assignee").nullable().optional(),
       visibility: z.enum(VISIBILITIES).optional(),
       due_date: day.nullable().optional().describe("YYYY-MM-DD"),
+      due_time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/).nullable().optional().describe("HH:MM, 24 h Asia/Tashkent wall clock; needs due_date; null makes it a date-only task"),
+      remind_minutes: z.number().int().min(0).max(10080).nullable().optional().describe("minutes before due_time to remind (0 = at that time); needs due_time; null clears"),
       do_on: day.nullable().optional().describe("YYYY-MM-DD day Azizbek plans to do it; null clears only his own plan. Only for tasks assigned to him or personal"),
       repeat_rule: z.string().nullable().optional().describe("daily | weekly:1,4 (ISO 1=Mon..7=Sun) | monthly:N (1..31) | every:N (1..999); null stops repeating. A repeating task with no due date gets one from the database"),
       money_flag: z.boolean().optional(),

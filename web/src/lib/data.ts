@@ -324,7 +324,7 @@ export type TaskInput = Pick<
   | 'waiting_flag'
   | 'position'
 > &
-  Partial<Pick<Task, 'do_on' | 'repeat_rule'>>;
+  Partial<Pick<Task, 'do_on' | 'repeat_rule' | 'due_time' | 'remind_minutes'>>;
 
 /** Every key is optional and narrows the result (AND). No keys: everything the caller can see. */
 export interface TaskQuery {
@@ -351,6 +351,7 @@ function cleanTask<T extends TaskPatch>(p: T): { body: Omit<T, 'do_on'>; day: Da
   if (body.notes !== undefined) body.notes = body.notes?.trim() || null;
   if (body.due_date !== undefined) body.due_date = body.due_date || null;
   if (body.repeat_rule !== undefined) body.repeat_rule = body.repeat_rule || null;
+  if (body.due_time !== undefined) body.due_time = body.due_time || null;
   return { body: body as Omit<T, 'do_on'>, day: do_on === undefined ? undefined : do_on || null };
 }
 

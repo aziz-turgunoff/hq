@@ -24,6 +24,14 @@ export function tashkentDay(d: Date): string {
   return DAY_FMT.format(d);
 }
 
+/**
+ * Sort key for a task's time of day within one day: 'HH:MM', and a task with no time sorts after the
+ * timed ones. Date-only tasks all share the same key, so their order does not change.
+ */
+export function timeSortKey(time: string | null | undefined): string {
+  return time ? time.slice(0, 5) : '99:99';
+}
+
 function dayNumber(day: string): number {
   return Date.parse(`${day}T00:00:00Z`) / DAY_MS;
 }

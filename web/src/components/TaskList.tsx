@@ -18,7 +18,7 @@ import { useCallback, useMemo, useRef, useState, type CSSProperties, type Keyboa
 import { TASK_STATUSES, type Task, type TaskStatus } from '../../../shared/types';
 import { t } from '../i18n';
 import { AUTO_SCROLL, columnCollision, isBelow, useDragSensors } from '../lib/dnd';
-import { dueState, groupByStatus, notePreview, waitingOn } from '../lib/tasks';
+import { dueState, formatDueTime, groupByStatus, notePreview, waitingOn } from '../lib/tasks';
 import { areaLabel, firstName, shortDay, statusColor, statusLabel } from '../lib/taskLabels';
 import { haptic } from '../lib/telegram';
 import { Avatar, Icon, IconButton, useIsDesktop, useReducedMotion } from '../ui';
@@ -73,6 +73,7 @@ export function TaskCard({ task, names, now, overlay, placeholder }: CardProps) 
             <span className={['tcard-chip', !done && due === 'overdue' && 'is-overdue', !done && due === 'soon' && 'is-soon'].filter(Boolean).join(' ')}>
               <Icon name="calendar" size={13} weight={2.2} />
               {!done && due === 'overdue' ? t('tasks.overdue', { date: shortDay(task.due_date) }) : shortDay(task.due_date)}
+              {task.due_time ? ` ${formatDueTime(task.due_time)}` : ''}
             </span>
           )}
           {task.area !== 'other' && <span className="tcard-chip">{areaLabel(task.area)}</span>}

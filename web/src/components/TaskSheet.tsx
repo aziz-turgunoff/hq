@@ -8,8 +8,8 @@ import { AREAS, TASK_STATUSES, type Area, type Task, type TaskStatus, type Uuid,
 import { t, useLang } from '../i18n';
 import { parseRepeat, repeatLabel } from '../lib/repeat';
 import { DataError, type BoardProject, type MemberRef, type PersonBasic } from '../lib/data';
-import { doOnField, formOf, showVisibility, taskChanges, type TaskAccess, type TaskFormValues, type TaskPatch } from '../lib/tasks';
-import { areaLabel, shortDay, statusColor, statusLabel } from '../lib/taskLabels';
+import { REMIND_CHOICES, doOnField, formOf, formatDueTime, showVisibility, taskChanges, type TaskAccess, type TaskFormValues, type TaskPatch } from '../lib/tasks';
+import { areaLabel, remindLabel, shortDay, statusColor, statusLabel } from '../lib/taskLabels';
 import { Button, Chip, ListGroup, ListRow, SegmentedControl, Select, Sheet, Tag, TextArea, TextField } from '../ui';
 import { Comments } from './Comments';
 import { RepeatField } from './RepeatField';
@@ -62,6 +62,8 @@ function blank(d: TaskSheetProps['defaults'], meId: Uuid, prefill?: Partial<Task
     assignee_id: d.project_id === null ? meId : null,
     visibility: 'task',
     due_date: '',
+    due_time: '',
+    remind_minutes: null,
     do_on: d.do_on ?? '',
     repeat_rule: '',
     area: 'other',
@@ -131,6 +133,12 @@ export function TaskSheet(props: TaskSheetProps) {
       if (k === 'project_id' && v === null) next.assignee_id = meId;
       if (intake && k === 'waiting_flag' && v === true) next.assignee_id = null;
       if (intake && k === 'assignee_id' && v) next.waiting_flag = false;
+      // A time needs a date and a reminder needs a time (the database enforces the same).
+      if (k === 'due_date' && !v) {
+        next.due_time = '';
+        next.remind_minutes = null;
+      }
+      if (k === 'due_time' && !v) next.remind_minutes = null;
       return next;
     });
     if (k === 'title' && String(v).trim()) setTitleError(false);
@@ -276,6 +284,21 @@ export function TaskSheet(props: TaskSheetProps) {
             )}
             {note && note(draft) && <p className="field-hint intake-note">{note(draft)}</p>}
             <TextField label={t('task.due')} type="date" value={draft.due_date} onChange={(e) => set('due_date', e.target.value)} />
+            {!intake && draft.due_date && (
+              <TextField label={t('task.dueTime')} hint={t('task.dueTimeHint')} type="time" value={draft.due_time} onChange={(e) => set('due_time', e.target.value)} />
+            )}
+            {!intake && draft.due_date && draft.due_time && (
+              <div className="field">
+                <span className="field-label">{t('task.remind')}</span>
+                <div className="task-areas" role="group" aria-label={t('task.remind')}>
+                  {REMIND_CHOICES.map((m) => (
+                    <Chip key={String(m)} selected={draft.remind_minutes === m} onClick={() => set('remind_minutes', m)}>
+                      {remindLabel(m)}
+                    </Chip>
+                  ))}
+                </div>
+              </div>
+            )}
             {!intake && <RepeatField key={formEpoch} value={draft.repeat_rule} onChange={(rule, valid) => { set('repeat_rule', rule); setRepeatValid(valid); }} />}
             <div className="field">
               <span className="field-label">{t('task.area')}</span>
@@ -297,6 +320,7 @@ export function TaskSheet(props: TaskSheetProps) {
             <ListRow title={t('task.project')} detail={projectLabel || t('project.empty')} />
             <ListRow title={t('task.assignee')} detail={nameOf(draft.assignee_id)} />
             <ListRow title={t('task.due')} detail={draft.due_date ? shortDay(draft.due_date) : t('project.empty')} />
+            {draft.due_date && draft.due_time && <ListRow title={t('task.dueTime')} detail={formatDueTime(draft.due_time)} />}
             {draft.repeat_rule && <ListRow title={t('repeat.title')} detail={repeatText(draft.repeat_rule)} />}
             <ListRow title={t('task.area')} detail={areaLabel(draft.area)} />
             {draft.money_flag && <ListRow title={t('task.flagMoney')} detail="✓" />}

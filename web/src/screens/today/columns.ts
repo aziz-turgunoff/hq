@@ -6,6 +6,7 @@ import type { DateString, Task } from '../../../../shared/types';
 import { getLang, t } from '../../i18n';
 import type { PlanBoard } from '../../lib/plan';
 import { shortDay } from '../../lib/taskLabels';
+import { formatDueTime } from '../../lib/tasks';
 import { isOverdue } from '../../lib/today';
 
 /** 'today', a future day (YYYY-MM-DD, tomorrow .. today+6), 'later' or 'none'. */
@@ -130,17 +131,25 @@ export interface DueChip {
  * A card's due chip. do_on is the holder's own plan (spec §6.1): only the viewer's own cards read it;
  * a waiting card (a friend holds it) or an unassigned one shows its plain due date, never "due Fri".
  */
-export function cardDueChip(task: Pick<Task, 'due_date' | 'do_on'>, kind: CardKind, now: Date): DueChip | null {
-  return dueChip(kind === 'mine' ? task : { due_date: task.due_date, do_on: null }, now);
+export function cardDueChip(task: DueChipTask, kind: CardKind, now: Date): DueChip | null {
+  return dueChip(kind === 'mine' ? task : { due_date: task.due_date, due_time: task.due_time, do_on: null }, now);
 }
 
-/** The due chip of a card; null without a due date. */
-export function dueChip(task: Pick<Task, 'due_date' | 'do_on'>, now: Date): DueChip | null {
+/** What a due chip reads: the date, the viewer's plan, and the optional time of day (009). */
+export type DueChipTask = Pick<Task, 'due_date' | 'do_on'> & Partial<Pick<Task, 'due_time'>>;
+
+/**
+ * The due chip of a card; null without a due date. A task with a time reads "Today 14:30"; overdue
+ * stays a matter of the date alone, so a date-only task reads exactly as before.
+ */
+export function dueChip(task: DueChipTask, now: Date): DueChip | null {
   const due = task.due_date;
   if (!due) return null;
   const today = tashkentDay(now);
-  if (isOverdue(due, now)) return { text: t('tasks.overdue', { date: shortDay(due) }), overdue: true, moved: false };
+  const at = formatDueTime(task.due_time);
+  const withTime = (text: string) => (at ? `${text} ${at}` : text);
+  if (isOverdue(due, now)) return { text: withTime(t('tasks.overdue', { date: shortDay(due) })), overdue: true, moved: false };
   const moved = !!task.do_on && task.do_on !== due;
-  if (moved) return { text: t('plan.dueOn', { day: dayWord(due, today) }), overdue: false, moved: true };
-  return { text: due === today ? t('plan.dueToday') : shortDay(due), overdue: false, moved: false };
+  if (moved) return { text: withTime(t('plan.dueOn', { day: dayWord(due, today) })), overdue: false, moved: true };
+  return { text: withTime(due === today ? t('plan.dueToday') : shortDay(due)), overdue: false, moved: false };
 }

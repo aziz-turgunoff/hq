@@ -1436,6 +1436,205 @@ begin
     if n <> 1 then raise exception 'FAIL % the project Accept created is not in the log (%)', v_check, n; end if;
   end;
 
+  -- ======================================================================== 009: due time, reminder lead, source
+  declare
+    d1   uuid := gen_random_uuid();
+    d2   uuid := gen_random_uuid();
+    d3   uuid := gen_random_uuid();
+    d4   uuid := gen_random_uuid();
+    d5   uuid := gen_random_uuid();
+    d6   uuid := gen_random_uuid();
+    d7   uuid := gen_random_uuid();
+    s_ag uuid := gen_random_uuid();
+    s_cl uuid := gen_random_uuid();
+    s_no uuid := gen_random_uuid();
+    s_rp uuid := gen_random_uuid();
+    s_ow uuid := gen_random_uuid();
+    s_fr uuid := gen_random_uuid();
+    r_t  time;
+    r_m  int;
+    r_s  text;
+    r_d  date;
+    r_n  uuid;
+    r_ser uuid;
+    n_log_before int;
+    n_log_after  int;
+  begin
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+
+    v_check := 'due_time_whole_minutes';
+    insert into public.tasks (id, project_id, title, assignee_id, due_date, due_time, remind_minutes)
+      values (d1, pr4, 'Timed task', p_owner, v_today + 1, '14:30:45', 30);
+    select due_time, remind_minutes into r_t, r_m from public.tasks where id = d1;
+    if r_t is distinct from '14:30:00'::time then raise exception 'FAIL % due_time=% (want 14:30:00)', v_check, r_t; end if;
+    if r_m is distinct from 30 then raise exception 'FAIL % remind_minutes=% (want 30)', v_check, r_m; end if;
+
+    v_check := 'due_time_date_only_unchanged';
+    insert into public.tasks (id, project_id, title, assignee_id, due_date) values (d2, pr4, 'Date only', p_owner, v_today + 1);
+    select due_time, remind_minutes into r_t, r_m from public.tasks where id = d2;
+    if r_t is not null or r_m is not null then raise exception 'FAIL % a date-only task got time=% lead=%', v_check, r_t, r_m; end if;
+    update public.tasks set title = 'Date only, renamed' where id = d2;
+    select due_time, remind_minutes into r_t, r_m from public.tasks where id = d2;
+    if r_t is not null or r_m is not null then raise exception 'FAIL % an update filled time=% lead=%', v_check, r_t, r_m; end if;
+
+    v_check := 'due_time_needs_date';
+    insert into public.tasks (id, project_id, title, assignee_id, due_time, remind_minutes)
+      values (d3, pr4, 'Time without a date', p_owner, '09:00', 10);
+    select due_time, remind_minutes into r_t, r_m from public.tasks where id = d3;
+    if r_t is not null or r_m is not null then raise exception 'FAIL % insert kept time=% lead=% without a date', v_check, r_t, r_m; end if;
+    update public.tasks set due_date = null where id = d1;
+    select due_time, remind_minutes into r_t, r_m from public.tasks where id = d1;
+    if r_t is not null or r_m is not null then raise exception 'FAIL % clearing the date kept time=% lead=%', v_check, r_t, r_m; end if;
+    update public.tasks set due_date = v_today + 1, due_time = '07:05', remind_minutes = 0 where id = d1;
+    select due_time, remind_minutes into r_t, r_m from public.tasks where id = d1;
+    if r_t is distinct from '07:05:00'::time or r_m is distinct from 0 then raise exception 'FAIL % set again: time=% lead=%', v_check, r_t, r_m; end if;
+
+    v_check := 'remind_needs_time';
+    update public.tasks set due_time = null where id = d1;
+    select remind_minutes into r_m from public.tasks where id = d1;
+    if r_m is not null then raise exception 'FAIL % clearing the time kept lead %', v_check, r_m; end if;
+    update public.tasks set remind_minutes = 15 where id = d2;
+    select remind_minutes into r_m from public.tasks where id = d2;
+    if r_m is not null then raise exception 'FAIL % a lead without a time was kept (%)', v_check, r_m; end if;
+
+    v_check := 'remind_minutes_range';
+    update public.tasks set due_time = '10:00', remind_minutes = 10080 where id = d1;
+    get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % 10080 refused', v_check; end if;
+    foreach n in array array[-1, 10081] loop
+      begin
+        update public.tasks set remind_minutes = n where id = d1;
+        ok := true;
+      exception when check_violation then ok := false;
+      end;
+      if ok then raise exception 'FAIL % lead % was accepted', v_check, n; end if;
+    end loop;
+
+    v_check := 'due_time_repeat_keeps_time';
+    insert into public.tasks (id, project_id, title, assignee_id, due_date, due_time, remind_minutes, repeat_rule)
+      values (d4, pr4, 'Daily at nine', p_owner, v_today, '09:00', 15, 'daily');
+    select series_id into r_ser from public.tasks where id = d4;
+    update public.tasks set status = 'done' where id = d4;
+    select id, due_date, due_time, remind_minutes into r_n, r_d, r_t, r_m from public.tasks where series_id = r_ser and id <> d4;
+    if r_n is null then raise exception 'FAIL % no next occurrence', v_check; end if;
+    if r_d <= v_today then raise exception 'FAIL % next due_date % is not after today', v_check, r_d; end if;
+    if r_t is distinct from '09:00:00'::time or r_m is distinct from 15 then
+      raise exception 'FAIL % next occurrence lost time/lead: % / %', v_check, r_t, r_m;
+    end if;
+
+    v_check := 'due_time_repeat_without_date_fill';
+    -- A repeating task created with a time but no date gets its date from the database and keeps the time.
+    insert into public.tasks (id, project_id, title, assignee_id, due_time, remind_minutes, repeat_rule)
+      values (d7, pr4, 'Repeating, no date given', p_owner, '18:45', 5, 'daily');
+    select due_date, due_time, remind_minutes into r_d, r_t, r_m from public.tasks where id = d7;
+    if r_d is null or r_t is distinct from '18:45:00'::time or r_m is distinct from 5 then
+      raise exception 'FAIL % date=% time=% lead=%', v_check, r_d, r_t, r_m;
+    end if;
+
+    v_check := 'due_time_friend_cannot_edit';
+    insert into public.tasks (id, project_id, title, assignee_id, visibility, due_date, due_time)
+      values (d5, pr4, 'Friend task with time', p_f1, 'board', v_today + 3, '12:00');
+    perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+    foreach v_text in array array['due_time = ''13:00''', 'remind_minutes = 5', 'source = ''agent'''] loop
+      begin
+        execute format('update public.tasks set %s where id = %L', v_text, d5);
+        get diagnostics n = row_count;
+        ok := n > 0;
+      exception when insufficient_privilege then ok := false;
+      end;
+      if ok then raise exception 'FAIL % a friend changed %', v_check, v_text; end if;
+    end loop;
+    update public.tasks set status = 'doing' where id = d5;
+    get diagnostics n = row_count; if n <> 1 then raise exception 'FAIL % a friend could not change status (rows=%)', v_check, n; end if;
+    select due_time into r_t from public.tasks where id = d5;
+    if r_t is distinct from '12:00:00'::time then raise exception 'FAIL % time changed to %', v_check, r_t; end if;
+
+    -- ------------------------------------------------------------ source
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+
+    v_check := 'source_signed_in_is_owner';
+    insert into public.tasks (id, project_id, title, assignee_id, source) values (d6, pr4, 'Forged agent', p_owner, 'agent');
+    select source into r_s from public.tasks where id = d6;
+    if r_s <> 'owner' then raise exception 'FAIL % a signed-in insert got source %', v_check, r_s; end if;
+    update public.tasks set source = 'agent' where id = d6;
+    select source into r_s from public.tasks where id = d6;
+    if r_s <> 'owner' then raise exception 'FAIL % a signed-in update changed source to %', v_check, r_s; end if;
+    begin
+      update public.tasks set source = 'robot' where id = d6;
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    -- the trigger resets it before the check sees it, so 'robot' never reaches the constraint
+    select source into r_s from public.tasks where id = d6;
+    if r_s <> 'owner' then raise exception 'FAIL % source is % after a bad value', v_check, r_s; end if;
+
+    v_check := 'source_service_role_by_actor';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    perform set_config('request.headers', json_build_object('x-hq-actor', 'aziz-si')::text, true);
+    insert into public.tasks (id, project_id, title, assignee_id, created_by) values (s_ag, pr4, 'Made by Aziz SI', p_owner, p_owner);
+    perform set_config('request.headers', json_build_object('x-hq-actor', 'claude')::text, true);
+    insert into public.tasks (id, project_id, title, assignee_id, created_by) values (s_cl, pr4, 'Made in a Claude session', p_owner, p_owner);
+    perform set_config('request.headers', '', true);
+    insert into public.tasks (id, project_id, title, assignee_id, created_by) values (s_no, pr4, 'Made with no actor header', p_owner, p_owner);
+    select source into r_s from public.tasks where id = s_ag; if r_s <> 'agent' then raise exception 'FAIL % aziz-si insert got %', v_check, r_s; end if;
+    select source into r_s from public.tasks where id = s_cl; if r_s <> 'owner' then raise exception 'FAIL % claude insert got %', v_check, r_s; end if;
+    select source into r_s from public.tasks where id = s_no; if r_s <> 'owner' then raise exception 'FAIL % no-header insert got %', v_check, r_s; end if;
+    perform set_config('request.headers', json_build_object('x-hq-actor', 'aziz-si')::text, true);
+    update public.tasks set title = 'Made by Aziz SI, renamed' where id = s_cl;
+    select source into r_s from public.tasks where id = s_cl;
+    if r_s <> 'owner' then raise exception 'FAIL % an aziz-si UPDATE changed source to %', v_check, r_s; end if;
+    perform set_config('request.headers', '', true);
+
+    v_check := 'source_repeat_copies_source';
+    -- an agent task repeats as an agent task (ticked by the owner); an owner task ticked by Aziz SI stays owner's.
+    set local role service_role;
+    perform set_config('request.headers', json_build_object('x-hq-actor', 'aziz-si')::text, true);
+    insert into public.tasks (id, project_id, title, assignee_id, created_by, due_date, repeat_rule)
+      values (s_rp, pr4, 'Agent repeater', p_owner, p_owner, v_today, 'daily');
+    insert into public.tasks (id, project_id, title, assignee_id, created_by, due_date, repeat_rule, source)
+      values (s_ow, pr4, 'Owner repeater', p_owner, p_owner, v_today, 'daily', 'owner');
+    select source into r_s from public.tasks where id = s_ow;
+    if r_s <> 'agent' then raise exception 'FAIL % (setup) an aziz-si insert got %', v_check, r_s; end if;
+    update public.tasks set source = 'owner' where id = s_ow;     -- privileged roles may set it
+    select source into r_s from public.tasks where id = s_ow;
+    if r_s <> 'owner' then raise exception 'FAIL % (setup) privileged update could not set source (%)', v_check, r_s; end if;
+    update public.tasks set status = 'done' where id = s_ow;       -- ticked by Aziz SI
+    select t.source into r_s from public.tasks t
+      where t.series_id = (select series_id from public.tasks where id = s_ow) and t.id <> s_ow;
+    if r_s is distinct from 'owner' then raise exception 'FAIL % next of an owner task ticked by aziz-si got %', v_check, r_s; end if;
+    perform set_config('request.headers', '', true);
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    update public.tasks set status = 'done' where id = s_rp;       -- ticked by the owner
+    select t.source into r_s from public.tasks t
+      where t.series_id = (select series_id from public.tasks where id = s_rp) and t.id <> s_rp;
+    if r_s is distinct from 'agent' then raise exception 'FAIL % next of an agent task ticked by the owner got %', v_check, r_s; end if;
+
+    v_check := 'source_backfill_statement';
+    -- The one-off update at the end of 009, replayed on rows made after it ran: an aziz-si insert that
+    -- is wrongly 'owner' becomes 'agent', a claude insert stays 'owner', and the log gets no new row.
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    update public.tasks set source = 'owner' where id = s_ag;      -- pretend it predates the column
+    reset role;
+    select count(*) into n_log_before from public.activity_log where row_id in (s_ag, s_cl);
+    alter table public.tasks disable trigger user;
+    update public.tasks
+       set source = 'agent'
+     where source <> 'agent'
+       and id in (select l.row_id from public.activity_log l
+                   where l.table_name = 'tasks' and l.action = 'insert' and l.actor = 'aziz-si');
+    alter table public.tasks enable trigger user;
+    select count(*) into n_log_after from public.activity_log where row_id in (s_ag, s_cl);
+    select source into r_s from public.tasks where id = s_ag; if r_s <> 'agent' then raise exception 'FAIL % aziz-si task is %', v_check, r_s; end if;
+    select source into r_s from public.tasks where id = s_cl; if r_s <> 'owner' then raise exception 'FAIL % claude task is %', v_check, r_s; end if;
+    select source into r_s from public.tasks where id = s_no; if r_s <> 'owner' then raise exception 'FAIL % headerless task is %', v_check, r_s; end if;
+    if n_log_after <> n_log_before then raise exception 'FAIL % the backfill wrote % log rows', v_check, n_log_after - n_log_before; end if;
+    select count(*) into n from pg_trigger where tgrelid = 'public.tasks'::regclass and not tgisinternal and tgenabled <> 'O';
+    if n <> 0 then raise exception 'FAIL % % task triggers left disabled', v_check, n; end if;
+  end;
+
   raise exception 'TESTS_OK';
 exception when others then
   if sqlerrm = 'TESTS_OK' or sqlerrm like 'FAIL %' then

@@ -23,6 +23,8 @@ export type TaskField =
   | 'assignee_id'
   | 'visibility'
   | 'due_date'
+  | 'due_time'
+  | 'remind_minutes'
   | 'do_on'
   | 'repeat_rule'
   | 'money_flag'
@@ -38,6 +40,8 @@ const ALL_FIELDS: readonly TaskField[] = [
   'assignee_id',
   'visibility',
   'due_date',
+  'due_time',
+  'remind_minutes',
   'do_on',
   'repeat_rule',
   'money_flag',
@@ -145,6 +149,10 @@ export interface TaskFormValues {
   assignee_id: Uuid | null;
   visibility: Visibility;
   due_date: string;
+  /** 'HH:MM' Asia/Tashkent, '' when the task has a date only. */
+  due_time: string;
+  /** Minutes before due_time to remind, null when none. */
+  remind_minutes: number | null;
   /** Day the assignee plans to do it, '' when none. */
   do_on: string;
   /** Stored repeat rule text (formatRepeat), '' when it does not repeat. */
@@ -163,6 +171,8 @@ export function formOf(t: Task): TaskFormValues {
     assignee_id: t.assignee_id,
     visibility: t.visibility,
     due_date: t.due_date ?? '',
+    due_time: formatDueTime(t.due_time),
+    remind_minutes: t.remind_minutes ?? null,
     do_on: t.do_on ?? '',
     repeat_rule: t.repeat_rule ?? '',
     area: t.area,
@@ -174,6 +184,14 @@ export function formOf(t: Task): TaskFormValues {
 
 const opt = (s: string) => s.trim() || null;
 
+/** The database's 'HH:MM:SS' as the 'HH:MM' shown and edited; '' for none. */
+export function formatDueTime(time: string | null | undefined): string {
+  return time ? time.slice(0, 5) : '';
+}
+
+/** The lead choices of the task sheet, in minutes (null = no reminder). */
+export const REMIND_CHOICES: readonly (number | null)[] = [null, 0, 10, 30, 60, 1440];
+
 /** Only what changed since the sheet opened, normalised the way it is stored. */
 export function taskChanges(initial: TaskFormValues, draft: TaskFormValues): TaskPatch {
   const out: TaskPatch = {};
@@ -183,6 +201,8 @@ export function taskChanges(initial: TaskFormValues, draft: TaskFormValues): Tas
   if (draft.assignee_id !== initial.assignee_id) out.assignee_id = draft.assignee_id;
   if (draft.visibility !== initial.visibility) out.visibility = draft.visibility;
   if (opt(draft.due_date) !== opt(initial.due_date)) out.due_date = opt(draft.due_date);
+  if (opt(draft.due_time) !== opt(initial.due_time)) out.due_time = opt(draft.due_time);
+  if (draft.remind_minutes !== initial.remind_minutes) out.remind_minutes = draft.remind_minutes;
   if (opt(draft.do_on) !== opt(initial.do_on)) out.do_on = opt(draft.do_on);
   if (opt(draft.repeat_rule) !== opt(initial.repeat_rule)) out.repeat_rule = opt(draft.repeat_rule);
   if (draft.area !== initial.area) out.area = draft.area;

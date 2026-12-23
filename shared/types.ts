@@ -23,6 +23,10 @@ export type Area = (typeof AREAS)[number];
 export const TASK_STATUSES = ['todo', 'doing', 'blocked', 'done'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+export const TASK_SOURCES = ['owner', 'agent'] as const;
+/** Who made a task: a person (any connector acting for them) or Aziz SI on its own. Set by the database (009). */
+export type TaskSource = (typeof TASK_SOURCES)[number];
+
 export const VISIBILITIES = ['board', 'task'] as const;
 export type Visibility = (typeof VISIBILITIES)[number];
 
@@ -79,6 +83,12 @@ export interface Task {
   assignee_id: Uuid | null;
   visibility: Visibility;
   due_date: DateString | null;
+  /** wall-clock time of day in Asia/Tashkent, 'HH:MM:SS' (whole minutes); only with due_date, null = date only (009) */
+  due_time: string | null;
+  /** minutes before due_time to remind, 0 = at that time; only with due_time (009) */
+  remind_minutes: number | null;
+  /** owner | agent, set by the database, never by the client (009) */
+  source: TaskSource;
   money_flag: boolean;
   waiting_flag: boolean;
   position: number;

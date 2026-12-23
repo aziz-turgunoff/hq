@@ -1,7 +1,7 @@
 // Pure rules behind the Today screen (spec 5.1, 5.4; controller ruling R20). No React, no network.
 // Ranking itself is shared/rank.ts and the board is plan.ts; this file builds the "waiting on others"
 // and friend lists.
-import { tashkentDay } from '../../../shared/rank';
+import { tashkentDay, timeSortKey } from '../../../shared/rank';
 import type { Task, Uuid } from '../../../shared/types';
 import { dueState, waitingOn } from './tasks';
 
@@ -42,6 +42,9 @@ export function friendOrder(tasks: readonly Task[]): Task[] {
         if (!b.due_date) return -1;
         return a.due_date < b.due_date ? -1 : 1;
       }
+      const ta = timeSortKey(a.due_time);
+      const tb = timeSortKey(b.due_time);
+      if (ta !== tb) return ta < tb ? -1 : 1;
       return byCreated(a, b);
     });
 }

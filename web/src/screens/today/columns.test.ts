@@ -25,6 +25,9 @@ function task(extra: Partial<Task>): Task {
     do_on: null,
     repeat_rule: null,
     series_id: null,
+    due_time: null,
+    remind_minutes: null,
+    source: 'owner',
     money_flag: false,
     waiting_flag: false,
     position: n,
@@ -128,6 +131,18 @@ describe('board columns', () => {
     expect(dueChip({ due_date: '2026-12-08', do_on: '2026-12-10' }, NOW)).toEqual({ text: 'due Tue', overdue: false, moved: true });
     expect(dueChip({ due_date: '2026-12-24', do_on: '2026-12-09' }, NOW)).toEqual({ text: 'due 24 Dec', overdue: false, moved: true });
     expect(dueChip({ due_date: '2026-12-07', do_on: '2026-12-09' }, NOW)?.text).toBe('due today');
+  });
+
+  it('due_chip_shows_the_time_and_a_date_only_chip_is_unchanged', () => {
+    expect(dueChip({ due_date: '2026-12-07', do_on: null, due_time: '14:30:00' }, NOW)).toEqual({ text: 'due today 14:30', overdue: false, moved: false });
+    expect(dueChip({ due_date: '2026-12-20', do_on: null, due_time: '09:05' }, NOW)?.text).toBe('20 Dec 09:05');
+    expect(dueChip({ due_date: '2026-12-11', do_on: '2026-12-09', due_time: '08:00:00' }, NOW)).toEqual({ text: 'due Fri 08:00', overdue: false, moved: true });
+    expect(dueChip({ due_date: '2026-12-06', do_on: null, due_time: '08:00:00' }, NOW)).toEqual({ text: 'Overdue · 6 Dec 08:00', overdue: true, moved: false });
+    // null, undefined and a missing field all read as a date-only task
+    expect(dueChip({ due_date: '2026-12-07', do_on: null, due_time: null }, NOW)?.text).toBe('due today');
+    expect(dueChip({ due_date: '2026-12-07', do_on: null }, NOW)?.text).toBe('due today');
+    // a waiting card shows the plain due date, with its time
+    expect(cardDueChip({ due_date: '2026-12-11', do_on: '2026-12-09', due_time: '08:00:00' }, 'waiting', NOW)?.text).toBe('11 Dec 08:00');
   });
 
   it('neighbour_day_steps_within_the_day_strip', () => {

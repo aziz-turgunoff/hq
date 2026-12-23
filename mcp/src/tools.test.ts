@@ -60,6 +60,9 @@ const task = (over: Row): Row => ({
   done_at: null,
   repeat_rule: null,
   series_id: null,
+  due_time: null,
+  remind_minutes: null,
+  source: 'owner',
   ...over,
 });
 
@@ -1048,5 +1051,81 @@ describe('person viewer (hosted connector)', () => {
     );
     const names = new Set(TOOLS.map((t) => t.name));
     for (const n of HOSTED_TOOL_NAMES) expect(names.has(n)).toBe(true);
+  });
+});
+
+describe('due_time, remind_minutes and source (009)', () => {
+  const fresh = () => ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [] });
+
+  it('upsert_task_time_validated', async () => {
+    const { ctx } = fresh();
+    for (const bad of ['9:00', '24:00', '12:60', '12', 'noon', '12:00:61']) {
+      await expect(upsertTask(ctx, { title: 'x', due_date: '2026-12-10', due_time: bad })).rejects.toThrow(/due_time must be HH:MM/);
+    }
+    for (const bad of [-1, 10081, 1.5]) {
+      await expect(upsertTask(ctx, { title: 'x', due_date: '2026-12-10', due_time: '09:00', remind_minutes: bad })).rejects.toThrow(/remind_minutes must be a whole number/);
+    }
+  });
+
+  it('upsert_task_time_needs_date_and_lead_needs_time', async () => {
+    const { ctx, calls } = fresh();
+    await expect(upsertTask(ctx, { title: 'x', due_time: '09:00' })).rejects.toThrow(/due_time needs a due_date/);
+    await expect(upsertTask(ctx, { title: 'x', due_date: '2026-12-10', remind_minutes: 5 })).rejects.toThrow(/remind_minutes needs a due_time/);
+    expect(calls.filter((c) => c.op !== 'select')).toEqual([]); // refused before any write
+  });
+
+  it('upsert_task_writes_time_and_lead', async () => {
+    const { ctx, tables } = fresh();
+    await upsertTask(ctx, { title: 'Call', due_date: '2026-12-10', due_time: '14:30', remind_minutes: 15 });
+    expect(tables.tasks[0]).toMatchObject({ due_date: '2026-12-10', due_time: '14:30', remind_minutes: 15 });
+  });
+
+  it('upsert_task_repeating_with_time_and_no_date_is_allowed', async () => {
+    // the database gives a repeating task its first date
+    const { ctx, tables } = fresh();
+    await upsertTask(ctx, { title: 'Stand-up', due_time: '09:00', repeat_rule: 'daily' });
+    expect(tables.tasks[0]).toMatchObject({ due_time: '09:00', repeat_rule: 'daily' });
+  });
+
+  it('upsert_task_clears_time_and_lead_with_null', async () => {
+    const t = task({ due_date: '2026-12-10', due_time: '14:30:00', remind_minutes: 15 });
+    const { ctx, tables } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [t] });
+    await upsertTask(ctx, { id: t.id as string, due_time: null, remind_minutes: null });
+    expect(tables.tasks[0]).toMatchObject({ due_time: null, remind_minutes: null, due_date: '2026-12-10' });
+    await expect(upsertTask(ctx, { id: t.id as string, due_date: null, due_time: '10:00' })).rejects.toThrow(/due_time needs a due_date/);
+    await expect(upsertTask(ctx, { id: t.id as string, due_time: null, remind_minutes: 5 })).rejects.toThrow(/remind_minutes needs a due_time/);
+  });
+
+  it('a date-only task sends exactly what it did before', async () => {
+    const { ctx, calls } = fresh();
+    await upsertTask(ctx, { title: 'Plain', due_date: '2026-12-10' });
+    const insert = calls.find((c) => c.table === 'tasks' && c.op === 'insert');
+    expect(JSON.stringify(insert)).not.toMatch(/due_time|remind_minutes|source/);
+  });
+
+  it('source is never written by the connector', async () => {
+    const { ctx, calls } = fresh();
+    await upsertTask(ctx, { title: 'x', ...({ source: 'agent' } as object) });
+    const t = task({});
+    const g = ctxOf({ people: basePeople(), projects: baseProjects(), tasks: [t] });
+    await upsertTask(g.ctx, { id: t.id as string, title: 'y', ...({ source: 'agent' } as object) });
+    expect(JSON.stringify([...calls, ...g.calls].filter((c) => c.op !== 'select'))).not.toContain('source');
+  });
+
+  it('list_tasks_filters_by_source', async () => {
+    const tasks = [task({ id: 'o1', source: 'owner' }), task({ id: 'a1', source: 'agent', due_date: '2026-12-10', due_time: '08:00:00', remind_minutes: 0 })];
+    const { ctx } = ctxOf({ people: basePeople(), projects: baseProjects(), tasks });
+    expect((await listTasks(ctx, { source: 'agent' })).map((t) => t.id)).toEqual(['a1']);
+    expect((await listTasks(ctx, { source: 'owner' })).map((t) => t.id)).toEqual(['o1']);
+    const all = await listTasks(ctx, {});
+    expect(all.find((t) => t.id === 'a1')).toMatchObject({ due_time: '08:00:00', remind_minutes: 0, source: 'agent' });
+  });
+
+  it('tool schemas expose the new fields', () => {
+    const up = TOOLS.find((t) => t.name === 'hq_upsert_task')!;
+    const list = TOOLS.find((t) => t.name === 'hq_list_tasks')!;
+    expect(Object.keys(up.schema)).toEqual(expect.arrayContaining(['due_time', 'remind_minutes']));
+    expect(Object.keys(up.schema)).not.toContain('source');
+    expect(Object.keys(list.schema)).toContain('source');
   });
 });

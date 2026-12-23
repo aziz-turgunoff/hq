@@ -1,7 +1,7 @@
 // Pure placement rules behind the Today "board of days" (v2). No React, no network.
 // Ranking is shared/rank.ts; waiting/friend ordering is today.ts. This file only decides which
 // list every open task lands in, exactly once.
-import { rankToday, tashkentDay, type RankTask } from '../../../shared/rank';
+import { rankToday, tashkentDay, timeSortKey, type RankTask } from '../../../shared/rank';
 import type { DateString, Stage, Task, Uuid } from '../../../shared/types';
 import { friendOrder, waitingOnOthers } from './today';
 
@@ -43,7 +43,7 @@ function addDays(day: DateString, n: number): DateString {
 
 const byCreated = (a: Task, b: Task) => Date.parse(a.created_at) - Date.parse(b.created_at) || (a.id < b.id ? -1 : 1);
 
-/** due_date ascending (nulls last), then created_at ascending. */
+/** due_date ascending (nulls last), then due_time (timed first), then created_at ascending. */
 function byDueThenCreated(a: BoardItem, b: BoardItem): number {
   const x = a.task.due_date;
   const y = b.task.due_date;
@@ -52,6 +52,9 @@ function byDueThenCreated(a: BoardItem, b: BoardItem): number {
     if (!y) return -1;
     return x < y ? -1 : 1;
   }
+  const tx = timeSortKey(a.task.due_time);
+  const ty = timeSortKey(b.task.due_time);
+  if (tx !== ty) return tx < ty ? -1 : 1;
   return byCreated(a.task, b.task);
 }
 

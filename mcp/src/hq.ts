@@ -25,6 +25,7 @@ import {
   CURRENCIES,
   MONEY_KINDS,
   STAGES,
+  TASK_SOURCES,
   TASK_STATUSES,
   VISIBILITIES,
   type Currency,
@@ -159,6 +160,11 @@ function validDay(s: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 }
 
+/** 'HH:MM' (a seconds part is accepted and dropped by the database, which keeps whole minutes). */
+function validTime(s: string): boolean {
+  return /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(s);
+}
+
 const clean = (s: string | null | undefined) => (s === undefined ? undefined : s === null ? null : s.trim() || null);
 
 async function ownerId(ctx: HqContext): Promise<string> {
@@ -280,6 +286,9 @@ function brief(t: Task, names: Map<string, string>, projects: Map<string, string
     title: t.title,
     status: t.status,
     due_date: t.due_date,
+    due_time: t.due_time ?? null,
+    remind_minutes: t.remind_minutes ?? null,
+    source: t.source ?? 'owner',
     project: t.project_id ? (projects.get(t.project_id) ?? null) : null,
     project_id: t.project_id,
     assignee: t.assignee_id ? (names.get(t.assignee_id) ?? null) : null,
@@ -438,6 +447,8 @@ export interface TaskQueryInput {
   assignee_id?: string;
   status?: Task['status'];
   open?: boolean;
+  /** owner | agent: who made the task, so an agent can find only its own */
+  source?: Task['source'];
   limit?: number;
 }
 
@@ -448,6 +459,7 @@ export async function listTasks(ctx: HqContext, input: TaskQueryInput = {}) {
   if (input.assignee_id !== undefined) q = q.eq('assignee_id', input.assignee_id);
   if (input.status !== undefined) q = q.eq('status', input.status);
   if (input.open) q = q.neq('status', 'done');
+  if (input.source !== undefined) q = q.eq('source', input.source);
   const { data, error } = await q.order('position').limit(input.limit ?? 200);
   if (error) fail(error, 'list tasks');
   return withMyPlans(ctx, (data ?? []) as Task[]);
@@ -463,6 +475,10 @@ export interface TaskInput {
   assignee_id?: string | null;
   visibility?: Task['visibility'];
   due_date?: string | null;
+  /** HH:MM wall-clock time in Asia/Tashkent, or null for a date-only task. Needs a due date. */
+  due_time?: string | null;
+  /** Minutes before due_time to remind (0..10080), or null. Needs a due time. */
+  remind_minutes?: number | null;
   /** The owner's private plan day (YYYY-MM-DD), or null to clear his plan. Only for his own or personal tasks. */
   do_on?: string | null;
   /** daily | weekly:1,4 (ISO 1=Mon..7=Sun) | monthly:N (1..31) | every:N (1..999), or null to stop repeating. */
@@ -514,6 +530,26 @@ export async function upsertTask(ctx: HqContext, input: TaskInput) {
     if (rest.due_date && !validDay(rest.due_date)) fail(null, 'task: due_date must be a real YYYY-MM-DD date', 'bad_input');
     body.due_date = rest.due_date || null;
   }
+  // source is the database's (009): never copied from the input, like series_id.
+  delete body.source;
+  if (rest.due_time !== undefined) {
+    if (rest.due_time && !validTime(rest.due_time)) fail(null, 'task: due_time must be HH:MM (24 h, Asia/Tashkent), or null', 'bad_input');
+    body.due_time = rest.due_time || null;
+  }
+  if (rest.remind_minutes !== undefined) {
+    if (rest.remind_minutes !== null && !(Number.isInteger(rest.remind_minutes) && rest.remind_minutes >= 0 && rest.remind_minutes <= 10080)) {
+      fail(null, 'task: remind_minutes must be a whole number of minutes from 0 to 10080, or null', 'bad_input');
+    }
+  }
+  // The database drops a time that has no date and a lead that has no time; say so up front when the call itself shows it.
+  if (body.due_time && inId === undefined && !body.due_date && !rest.repeat_rule) {
+    fail(null, 'task: due_time needs a due_date', 'bad_input');
+  }
+  if (rest.due_time !== undefined && body.due_time && body.due_date === null) fail(null, 'task: due_time needs a due_date', 'bad_input');
+  if (typeof rest.remind_minutes === 'number' && inId === undefined && !body.due_time) {
+    fail(null, 'task: remind_minutes needs a due_time', 'bad_input');
+  }
+  if (typeof rest.remind_minutes === 'number' && rest.due_time === null) fail(null, 'task: remind_minutes needs a due_time', 'bad_input');
   // Personal tasks (no project) belong to the owner, as in the web app: an unassigned one never
   // reaches Today. An assignee given explicitly wins.
   if (rest.assignee_id === undefined && (inId === undefined ? !rest.project_id : rest.project_id === null)) {
@@ -762,13 +798,14 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'hq_list_tasks',
-    description: "List tasks in position order. Filters combine (AND). Default limit 200. do_on is Azizbek's own private plan for the task, or null (nobody else's plan is ever shown).",
+    description: "List tasks in position order. Filters combine (AND). Default limit 200. Each row has due_time, remind_minutes and source (owner | agent); filter source to find only the tasks an agent made. do_on is Azizbek's own private plan for the task, or null (nobody else's plan is ever shown).",
     schema: {
       project_id: uid('project').optional(),
       personal: z.boolean().optional().describe('only personal tasks (no project)'),
       assignee_id: uid('assignee').optional(),
       status: z.enum(TASK_STATUSES).optional(),
       open: z.boolean().optional().describe('status is not done'),
+      source: z.enum(TASK_SOURCES).optional().describe('owner = made by a person, agent = made by Aziz SI on its own'),
       limit: z.number().int().min(1).max(1000).optional(),
     },
     readOnly: true,
@@ -776,7 +813,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'hq_upsert_task',
-    description: 'Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. do_on is the private plan of Azizbek (table task_plans), not a task field: it is written after the task, because the database deletes the plans of a task when assignee_id or project_id changes; do_on null clears only his own plan. The returned row shows his saved do_on. Never deletes.',
+    description: 'Create a task (title required) or, when id is given, update only the fields passed. New tasks are authored by the owner. due_time (HH:MM, Asia/Tashkent) and remind_minutes (lead before it) are optional and need a due_date / due_time; a task with only a date is unchanged, and a repeating task keeps its time on every occurrence. source (owner | agent) is set by the database and cannot be written: a task made by Aziz SI on its own has source agent. do_on is the private plan of Azizbek (table task_plans), not a task field: it is written after the task, because the database deletes the plans of a task when assignee_id or project_id changes; do_on null clears only his own plan. The returned row shows his saved do_on. Never deletes.',
     schema: {
       id: uid('task').optional().describe('omit to create'),
       project_id: uid('project').nullable().optional().describe('null = personal task'),
@@ -787,6 +824,8 @@ export const TOOLS: ToolDef[] = [
       assignee_id: uid('assignee').nullable().optional(),
       visibility: z.enum(VISIBILITIES).optional(),
       due_date: day.nullable().optional().describe('YYYY-MM-DD'),
+      due_time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/).nullable().optional().describe('HH:MM, 24 h Asia/Tashkent wall clock; needs due_date; null makes it a date-only task'),
+      remind_minutes: z.number().int().min(0).max(10080).nullable().optional().describe('minutes before due_time to remind (0 = at that time); needs due_time; null clears'),
       do_on: day.nullable().optional().describe('YYYY-MM-DD day Azizbek plans to do it; null clears only his own plan. Only for tasks assigned to him or personal'),
       repeat_rule: z.string().nullable().optional().describe('daily | weekly:1,4 (ISO 1=Mon..7=Sun) | monthly:N (1..31) | every:N (1..999); null stops repeating. A repeating task with no due date gets one from the database'),
       money_flag: z.boolean().optional(),

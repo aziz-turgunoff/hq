@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import type { Task } from '../../../shared/types';
 import {
   FRIEND_FIELDS,
+  REMIND_CHOICES,
   canCreateTask,
   canSetDoOn,
   canRemoveMember,
   doOnField,
   dueState,
   endPosition,
+  formOf,
+  formatDueTime,
   groupByStatus,
   memberRoleChoices,
   notePreview,
@@ -49,6 +52,9 @@ const task = (over: Partial<Task> = {}): Task => ({
   do_on: null,
   repeat_rule: null,
   series_id: null,
+  due_time: null,
+  remind_minutes: null,
+  source: 'owner',
   ...over,
 });
 
@@ -195,6 +201,8 @@ describe('taskChanges sends only what changed, normalised', () => {
     assignee_id: null,
     visibility: 'task',
     due_date: '',
+    due_time: '',
+    remind_minutes: null,
     do_on: '',
     repeat_rule: '',
     area: 'other',
@@ -219,9 +227,42 @@ describe('taskChanges sends only what changed, normalised', () => {
     const init = { ...base, do_on: '2026-12-10' };
     expect(taskChanges(init, { ...init, do_on: '' })).toEqual({ do_on: null });
   });
+  it('time_and_lead_change_and_clear', () => {
+    expect(taskChanges(base, { ...base, due_time: '14:30' })).toEqual({ due_time: '14:30' });
+    const init = { ...base, due_date: '2026-12-10', due_time: '14:30', remind_minutes: 15 };
+    expect(taskChanges(init, { ...init, remind_minutes: 0 })).toEqual({ remind_minutes: 0 });
+    expect(taskChanges(init, { ...init, due_time: '', remind_minutes: null })).toEqual({ due_time: null, remind_minutes: null });
+    expect(taskChanges(init, { ...init, due_date: '', due_time: '', remind_minutes: null })).toEqual({ due_date: null, due_time: null, remind_minutes: null });
+    expect(taskChanges(init, { ...init })).toEqual({});
+  });
+  it('a_date_only_task_reports_no_time_fields', () => {
+    const init = { ...base, due_date: '2026-12-10' };
+    expect(taskChanges(init, { ...init, title: 'Renamed' })).toEqual({ title: 'Renamed' });
+    expect(Object.keys(taskChanges(init, { ...init, notes: 'x' }))).toEqual(['notes']);
+  });
   it('each_field_reported_once', () => {
     const d = { ...base, title: 'New ', status: 'doing' as const, money_flag: true, project_id: 'p2', assignee_id: 'friend', area: 'sales' as const };
     expect(taskChanges(base, d)).toEqual({ title: 'New', status: 'doing', money_flag: true, project_id: 'p2', assignee_id: 'friend', area: 'sales' });
+  });
+});
+
+describe('due time in the form and for friends', () => {
+  it('form_shows_whole_minutes_and_empty_for_date_only', () => {
+    expect(formOf(task({ due_date: '2026-12-10', due_time: '14:30:00', remind_minutes: 30 }))).toMatchObject({ due_time: '14:30', remind_minutes: 30 });
+    expect(formOf(task({ due_date: '2026-12-10' }))).toMatchObject({ due_time: '', remind_minutes: null });
+    expect(formatDueTime('09:05:00')).toBe('09:05');
+    expect(formatDueTime(null)).toBe('');
+    expect(formatDueTime(undefined)).toBe('');
+  });
+  it('lead_choices_are_none_then_ascending', () => {
+    expect(REMIND_CHOICES).toEqual([null, 0, 10, 30, 60, 1440]);
+  });
+  it('only_owner_and_cofounder_may_write_time_fields', () => {
+    const patch = { due_time: '10:00', remind_minutes: 5, notes: 'n' };
+    expect(restrictPatch(patch, taskAccess(task({ project_id: 'p1', assignee_id: 'someone-else' }), FRIEND, []))).toEqual({});
+    expect(restrictPatch(patch, taskAccess(task({ project_id: 'p1', assignee_id: 'friend' }), FRIEND, []))).toEqual({ notes: 'n' });
+    expect(restrictPatch(patch, taskAccess(task(), OWNER, []))).toEqual(patch);
+    expect([...FRIEND_FIELDS]).not.toContain('due_time');
   });
 });
 

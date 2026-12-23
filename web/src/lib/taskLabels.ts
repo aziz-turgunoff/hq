@@ -4,6 +4,8 @@ import { getLang, t, type TKey } from '../i18n';
 
 export const statusLabel = (s: TaskStatus) => t(`status.${s}` as TKey);
 export const areaLabel = (a: Area) => t(`area.${a}` as TKey);
+/** The reminder lead choices of the task sheet: null, 0, 10, 30, 60, 1440 minutes. */
+export const remindLabel = (m: number | null) => t(`remind.${m === null ? 'none' : m}` as TKey);
 
 const STATUS_COLORS: Record<TaskStatus, string> = {
   todo: 'var(--label-3)',

@@ -24,6 +24,9 @@ const task = (extra: Partial<Task> = {}): Task => ({
   do_on: null,
   repeat_rule: null,
   series_id: null,
+  due_time: null,
+  remind_minutes: null,
+  source: 'owner',
   ...extra,
 });
 
@@ -52,6 +55,15 @@ describe('effectiveDay', () => {
 });
 
 describe('planBoard', () => {
+  it('plan_day_orders_timed_tasks_by_time_then_date_only_ones_as_before', () => {
+    const late = task({ assignee_id: 'me', do_on: '2026-12-09', due_date: '2026-12-09', due_time: '15:00:00', created_at: '2026-11-01T00:00:00Z' });
+    const early = task({ assignee_id: 'me', do_on: '2026-12-09', due_date: '2026-12-09', due_time: '09:00:00', created_at: '2026-11-03T00:00:00Z' });
+    const dateOnlyOld = task({ assignee_id: 'me', do_on: '2026-12-09', due_date: '2026-12-09', created_at: '2026-11-02T00:00:00Z' });
+    const dateOnlyNew = task({ assignee_id: 'me', do_on: '2026-12-09', due_date: '2026-12-09', created_at: '2026-11-04T00:00:00Z' });
+    const day = plan([dateOnlyNew, late, dateOnlyOld, early]).days.find((d) => d.date === '2026-12-09')!;
+    expect(day.items.map((i) => i.task.id)).toEqual([early.id, late.id, dateOnlyOld.id, dateOnlyNew.id]);
+  });
+
   it('plan_days_are_six_calendar_days_after_today', () => {
     const b = plan([]);
     expect(b.days.map((d) => d.date)).toEqual([
