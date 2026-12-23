@@ -57,17 +57,23 @@ export const primaryKeySql = (table) =>
       `where i.indrelid = ${lit(`public.${ident(table)}`)}::regclass and i.indisprimary order by array_position(i.indkey::int2[], a.attnum)`,
   );
 
-/** One page of a table as verbatim jsonb text. Ordered by primary key (the row text when there is none). */
-export function pageSql(table, primaryKey, offset, limit = PAGE) {
+/**
+ * One page of a table as verbatim jsonb text. Ordered by primary key (the row text when there is none).
+ * `omit`: columns left out of the text. Only the restore check uses it: a backup made before a migration is
+ * restored into the newer schema, whose added columns the old backup cannot have, so they are left out when
+ * the restored rows are read back and compared (jsonb text does not depend on how a key came to be absent).
+ */
+export function pageSql(table, primaryKey, offset, limit = PAGE, omit = []) {
   const order = primaryKey.length ? primaryKey.map((c) => `t.${ident(c)}`).join(', ') : 'to_jsonb(t)::text';
-  return inUtc(`select to_jsonb(t)::text as r from public.${ident(table)} t order by ${order} limit ${Number(limit)} offset ${Number(offset)}`);
+  const row = omit.length ? `(to_jsonb(t) - array[${omit.map(lit).join(', ')}]::text[])` : 'to_jsonb(t)';
+  return inUtc(`select ${row}::text as r from public.${ident(table)} t order by ${order} limit ${Number(limit)} offset ${Number(offset)}`);
 }
 
 /** Reads one table through `run`, page by page. Returns the JSONL text and the row count. */
-export async function readTable(run, table, primaryKey) {
+export async function readTable(run, table, primaryKey, omit = []) {
   const lines = [];
   for (let offset = 0; ; offset += PAGE) {
-    const rows = await run(pageSql(table, primaryKey, offset));
+    const rows = await run(pageSql(table, primaryKey, offset, PAGE, omit));
     for (const row of rows) {
       if (typeof row.r !== 'string' || row.r.includes('\n')) throw new Error(`${table}: unexpected row shape from the database`);
       lines.push(row.r);

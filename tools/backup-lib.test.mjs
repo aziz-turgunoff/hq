@@ -84,6 +84,15 @@ describe('pageSql', () => {
   });
 });
 
+describe('pageSql omit', () => {
+  it('leaves out columns a later migration added, and stays read-only', () => {
+    const q = pageSql('tasks', ['id'], 0, 1000, ['due_time', 'source']);
+    expect(q).toContain(`(to_jsonb(t) - array['due_time', 'source']::text[])::text as r`);
+    expect(() => assertReadOnly(q)).not.toThrow();
+    expect(pageSql('tasks', ['id'], 0)).toContain('select to_jsonb(t)::text as r');
+  });
+});
+
 describe('readTable', () => {
   it('reads every page and keeps the text verbatim', async () => {
     const rows = Array.from({ length: PAGE + 3 }, (_, i) => `{"id": "${i}", "amount": 9007199254740993.01}`);

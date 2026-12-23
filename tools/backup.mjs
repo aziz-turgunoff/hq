@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CONTAINER, MIGRATIONS_DIR, ROOT, buildDatabase, dropDatabase, psql, up } from './local-db.mjs';
-import { TZ, assertReadOnly, dollarQuote, exportAll, ident, loadOrder, loadSql, readTable, sha256, verifyDir } from './backup-lib.mjs';
+import { TZ, assertReadOnly, columnsSql, dollarQuote, exportAll, ident, loadOrder, loadSql, readTable, sha256, verifyDir } from './backup-lib.mjs';
 
 const REF = 'svqldsxelocvsslgifpn';
 const API = `https://api.supabase.com/v1/projects/${REF}/database/query`;
@@ -131,9 +131,12 @@ export async function compareWithManifest(db, manifest) {
   const run = dockerRunner(db);
   const report = [];
   for (const [name, t] of Object.entries(manifest.tables)) {
-    const { text, rows } = await readTable(run, name, t.primary_key);
+    // Columns a later migration added are not in an older backup: leave them out of the read-back.
+    const now = (await run(columnsSql(name))).map((r) => r.c);
+    const added = now.filter((c) => !t.columns.includes(c));
+    const { text, rows } = await readTable(run, name, t.primary_key, added);
     const ok = rows === t.rows && sha256(text) === t.sha256;
-    report.push({ table: name, rows, expected: t.rows, ok });
+    report.push({ table: name, rows, expected: t.rows, ok, added });
   }
   return report;
 }
@@ -143,7 +146,7 @@ async function restoreLocal(dir) {
   up();
   const manifest = restoreInto(db, dir);
   const report = await compareWithManifest(db, manifest);
-  for (const r of report) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${r.table}: ${r.rows}/${r.expected} rows`);
+  for (const r of report) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${r.table}: ${r.rows}/${r.expected} rows${r.added?.length ? ` (newer columns not in the backup, left out: ${r.added.join(', ')})` : ''}`);
   if (report.some((r) => !r.ok)) fail('RESTORE_FAILED: a restored table differs from the backup');
   console.log('RESTORE_OK');
 }
@@ -182,7 +185,7 @@ async function selftest() {
 
     const manifest = restoreInto('hqrestore', dir);
     const report = await compareWithManifest('hqrestore', manifest);
-    for (const r of report) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${r.table}: ${r.rows}/${r.expected} rows`);
+    for (const r of report) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${r.table}: ${r.rows}/${r.expected} rows${r.added?.length ? ` (newer columns not in the backup, left out: ${r.added.join(', ')})` : ''}`);
     if (report.some((r) => !r.ok)) throw new Error('a restored table differs from the backup');
 
     // The restored database must be usable, not just equal: triggers are back on and the id sequence continues.
