@@ -15,7 +15,9 @@ import { listPeopleBasic, listProjects, type BoardProject, type PersonBasic } fr
 import { byMonth, byProject, filterEntries, formatMoney, isShared, monthsOf, summarize, type ProjectScope } from '../lib/money';
 import { isCofounderOf } from '../lib/tasks';
 import { useMoneyEntries } from '../lib/useMoney';
-import { Button, EmptyState, IconButton, ListGroup, ListRow, PageShell, Select, Skeleton } from '../ui';
+import { FinanceView } from '../components/FinanceView';
+import { useFinance } from '../lib/useFinance';
+import { Button, EmptyState, IconButton, ListGroup, ListRow, PageShell, SegmentedControl, Select, Skeleton } from '../ui';
 
 /** Loading placeholder for the Money screen. */
 export function MoneySkeleton() {
@@ -36,6 +38,14 @@ export function monthLabel(month: string): string {
   return new Intl.DateTimeFormat(getLang() === 'ru' ? 'ru-RU' : 'en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month}-15T12:00:00Z`));
 }
 
+function readView(): string | null {
+  try {
+    return localStorage.getItem('hq360.moneyView');
+  } catch {
+    return null;
+  }
+}
+
 export default function Money() {
   const { me, isOwner } = useAuth();
   const [currency, setCurrency] = useDisplayCurrency();
@@ -45,6 +55,18 @@ export default function Money() {
   const [scope, setScope] = useState<ProjectScope>('all');
   const [month, setMonth] = useState('all');
   const [sheet, setSheet] = useState<{ open: boolean; id: string | null }>({ open: false, id: null });
+  // The owner opens on "My money" (own cards); a co-founder only ever has the Projects view.
+  const [view, setViewState] = useState<'mine' | 'projects'>(() => (readView() === 'projects' ? 'projects' : 'mine'));
+  const setView = (v: 'mine' | 'projects') => {
+    setViewState(v);
+    try {
+      localStorage.setItem('hq360.moneyView', v);
+    } catch {
+      /* private mode */
+    }
+  };
+  const mine = isOwner && view === 'mine';
+  const finance = useFinance(isOwner);
 
   useEffect(() => {
     listProjects()
@@ -87,7 +109,24 @@ export default function Money() {
   ].join(' · ');
 
   let body: JSX.Element;
-  if (money.state === 'error') {
+  if (mine) {
+    body =
+      finance.state === 'error' ? (
+        <EmptyState
+          icon="alert"
+          title={t('fin.loadFailed')}
+          action={
+            <Button variant="secondary" onClick={() => void finance.reload()}>
+              {t('common.retry')}
+            </Button>
+          }
+        />
+      ) : finance.state === 'loading' || !finance.data ? (
+        <MoneySkeleton />
+      ) : (
+        <FinanceView data={finance.data} now={new Date()} />
+      );
+  } else if (money.state === 'error') {
     body = (
       <EmptyState
         icon="alert"
@@ -208,9 +247,22 @@ export default function Money() {
   return (
     <PageShell
       title={t('nav.money')}
-      actions={canAdd && money.state === 'ready' ? <IconButton icon="plus" label={t('money.add')} variant="tinted" onClick={add} /> : undefined}
+      actions={!mine && canAdd && money.state === 'ready' ? <IconButton icon="plus" label={t('money.add')} variant="tinted" onClick={add} /> : undefined}
       wide
     >
+      {isOwner && (
+        <div className="money-view-switch">
+          <SegmentedControl<'mine' | 'projects'>
+            label={t('fin.tabsLabel')}
+            value={view}
+            options={[
+              { value: 'mine', label: t('fin.tabMine') },
+              { value: 'projects', label: t('fin.tabProjects') },
+            ]}
+            onChange={setView}
+          />
+        </div>
+      )}
       {body}
       {me && (
         <MoneySheet

@@ -132,8 +132,54 @@ export interface MoneyEntry {
   note: string | null;
   /** Stable outside id (an agent's retry key), unique per creator; null for hand-made entries (migration 014) */
   external_id?: string | null;
+  /** Personal card money (migration 015): the account the entry belongs to; then project_id is null. */
+  account_id?: Uuid | null;
+  /** The shop or person on a card entry; a category is remembered per shop */
+  payee?: string | null;
+  /** The bank's time (or the moment it was typed); newer than created_at ordering for card entries */
+  occurred_at?: Timestamp | null;
+  /** Set on a transfer's fee entry */
+  transfer_id?: Uuid | null;
   created_by: Uuid | null;
   created_at: Timestamp;
+}
+
+export type AccountKind = 'card' | 'cash' | 'savings';
+
+/** A card, cash pot or savings pot (migration 015). One card with two currencies = two accounts. */
+export interface MoneyAccount {
+  id: Uuid;
+  name: string;
+  bank: string | null;
+  kind: AccountKind;
+  currency: Currency;
+  last4: string | null;
+  /** 'auto' = an agent reads the bank and sets balances; 'hand' = kept by hand */
+  tracking: 'auto' | 'hand';
+  archived_at: Timestamp | null;
+  created_at: Timestamp;
+}
+
+/** A balance snapshot: true at as_of. source 'bank' = the bank's own figure, 'hand' = typed. */
+export interface MoneyBalance {
+  id: Uuid;
+  account_id: Uuid;
+  amount: number;
+  as_of: Timestamp;
+  source: 'bank' | 'hand';
+}
+
+/** A move between two own accounts: neither spending nor income. */
+export interface MoneyTransfer {
+  id: Uuid;
+  from_account_id: Uuid;
+  to_account_id: Uuid;
+  from_amount: number;
+  to_amount: number;
+  occurred_at: Timestamp;
+  entry_date: DateString;
+  note: string | null;
+  external_id?: string | null;
 }
 
 export interface Goal {

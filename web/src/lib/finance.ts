@@ -1,0 +1,260 @@
+// Pure rules behind "My money" (finance v1, migration 015): balances with their age, totals in so'm and
+// dollars, spending by category against last month, the To sort list and the operations list.
+// No React, no network. A balance is never presented as the bank's figure when it is an estimate.
+import type { Currency, DateString, MoneyAccount, MoneyBalance, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
+
+export type BalanceKind = 'bank' | 'hand' | 'estimate';
+
+export interface BalanceView {
+  accountId: Uuid;
+  currency: Currency;
+  amount: number;
+  /** Time of the snapshot the figure starts from (the bank's own time, or when it was typed). */
+  asOf: string;
+  kind: BalanceKind;
+  /** Movements recorded after the snapshot (only > 0 for an estimate). */
+  movedSince: number;
+}
+
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const ts = (s: string) => Date.parse(s);
+
+/** When an entry happened: the bank's time if known, else when it was saved. */
+export function entryAt(e: Pick<MoneyEntry, 'occurred_at' | 'created_at' | 'entry_date'>): string {
+  return e.occurred_at ?? e.created_at ?? `${e.entry_date}T12:00:00Z`;
+}
+
+/** Newest snapshot first; at the same time the bank's figure wins over a typed one. */
+function newestSnapshot(rows: readonly MoneyBalance[]): MoneyBalance | null {
+  let best: MoneyBalance | null = null;
+  for (const b of rows) {
+    if (!best || ts(b.as_of) > ts(best.as_of) || (ts(b.as_of) === ts(best.as_of) && b.source === 'bank' && best.source !== 'bank')) best = b;
+  }
+  return best;
+}
+
+/**
+ * The balance to show for one account, or null when no snapshot exists yet.
+ * Snapshot with nothing recorded after it: its own source (bank / typed). Otherwise snapshot plus later
+ * entries and transfers, labelled 'estimate'.
+ */
+export function balanceOf(
+  account: Pick<MoneyAccount, 'id' | 'currency'>,
+  balances: readonly MoneyBalance[],
+  entries: readonly MoneyEntry[],
+  transfers: readonly MoneyTransfer[],
+): BalanceView | null {
+  const snap = newestSnapshot(balances.filter((b) => b.account_id === account.id));
+  if (!snap) return null;
+  const since = ts(snap.as_of);
+  let delta = 0;
+  let moved = 0;
+  for (const e of entries) {
+    if (e.account_id !== account.id || ts(entryAt(e)) <= since) continue;
+    delta += e.kind === 'income' ? Number(e.amount) : -Number(e.amount);
+    moved += 1;
+  }
+  for (const t of transfers) {
+    if (ts(t.occurred_at) <= since) continue;
+    if (t.from_account_id === account.id) {
+      delta -= Number(t.from_amount);
+      moved += 1;
+    } else if (t.to_account_id === account.id) {
+      delta += Number(t.to_amount);
+      moved += 1;
+    }
+  }
+  const base = Number(snap.amount);
+  return {
+    accountId: account.id,
+    currency: account.currency,
+    amount: round2(base + delta),
+    asOf: snap.as_of,
+    kind: moved > 0 ? 'estimate' : snap.source,
+    movedSince: moved,
+  };
+}
+
+/** "just now", "5 min", "3 h", "2 d": how old a figure is. Pure: `now` is passed in. */
+export function ageParts(asOf: string, now: Date): { unit: 'now' | 'min' | 'h' | 'd'; n: number } {
+  const mins = Math.max(0, Math.floor((now.getTime() - ts(asOf)) / 60000));
+  if (mins < 2) return { unit: 'now', n: 0 };
+  if (mins < 60) return { unit: 'min', n: mins };
+  if (mins < 48 * 60) return { unit: 'h', n: Math.floor(mins / 60) };
+  return { unit: 'd', n: Math.floor(mins / 1440) };
+}
+
+// ------------------------------------------------------------------ cards
+
+export interface CardGroup {
+  key: string;
+  name: string;
+  bank: string | null;
+  last4: string | null;
+  kind: MoneyAccount['kind'];
+  /** One account per currency, UZS first. */
+  accounts: MoneyAccount[];
+}
+
+const KIND_ORDER: Record<MoneyAccount['kind'], number> = { card: 0, savings: 1, cash: 2 };
+
+/** One card = one group, even with several currencies (matched by bank + last four digits). Archived are left out. */
+export function groupAccounts(accounts: readonly MoneyAccount[]): CardGroup[] {
+  const map = new Map<string, CardGroup>();
+  for (const a of accounts) {
+    if (a.archived_at) continue;
+    const key = a.last4 ? `${(a.bank ?? '').toLowerCase()}|${a.last4}` : a.id;
+    const g = map.get(key);
+    if (g) g.accounts.push(a);
+    else map.set(key, { key, name: a.name, bank: a.bank, last4: a.last4, kind: a.kind, accounts: [a] });
+  }
+  const groups = [...map.values()];
+  for (const g of groups) g.accounts.sort((x, y) => (x.currency === y.currency ? 0 : x.currency === 'UZS' ? -1 : 1));
+  return groups.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.name.localeCompare(b.name));
+}
+
+export interface Totals {
+  uzs: number | null;
+  usd: number | null;
+  /** True when at least one counted balance is an estimate. */
+  includesEstimate: boolean;
+  /** Accounts that have no balance yet and are therefore not counted. */
+  missing: number;
+  rate: number | null;
+}
+
+/**
+ * Everything the owner holds, in so'm and in dollars, at one rate (so'm per $1). Without a rate each total
+ * counts only its own currency (the other one stays null-free but incomplete is shown by `rate: null`).
+ */
+export function totalsOf(views: readonly (BalanceView | null)[], rate: number | null): Totals {
+  let uzs = 0;
+  let usd = 0;
+  let est = false;
+  let missing = 0;
+  for (const v of views) {
+    if (!v) {
+      missing += 1;
+      continue;
+    }
+    if (v.kind === 'estimate') est = true;
+    if (v.currency === 'UZS') uzs += v.amount;
+    else usd += v.amount;
+  }
+  const ok = rate !== null && rate > 0;
+  return {
+    uzs: ok ? round2(uzs + usd * rate!) : round2(uzs),
+    usd: ok ? round2(usd + uzs / rate!) : round2(usd),
+    includesEstimate: est,
+    missing,
+    rate: ok ? rate : null,
+  };
+}
+
+// ------------------------------------------------------------------ where it goes
+
+export const monthOf = (d: DateString) => d.slice(0, 7);
+
+export function previousMonth(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+
+/** Entry amount in so'm: own rate of the day, else the fallback rate; null when neither is known. */
+function inSom(e: MoneyEntry, fallbackRate: number | null): number | null {
+  const amount = Number(e.amount);
+  if (e.currency === 'UZS') return amount;
+  const r = e.usd_rate !== null && e.usd_rate !== undefined && Number(e.usd_rate) > 0 ? Number(e.usd_rate) : fallbackRate;
+  return r && r > 0 ? amount * r : null;
+}
+
+export interface CategoryRow {
+  category: string | null;
+  amount: number;
+  previous: number;
+}
+
+export interface Spending {
+  month: string;
+  previousMonth: string;
+  total: number;
+  previousTotal: number;
+  rows: CategoryRow[];
+  /** Entries left out because no dollar rate is known. */
+  skipped: number;
+}
+
+/**
+ * Spending of a month by category (so'm), biggest first, with last month beside it. Only card entries count
+ * (account_id set); transfers are not entries, so they never show up here. A transfer's fee is a normal spend.
+ */
+export function spendingByCategory(entries: readonly MoneyEntry[], month: string, fallbackRate: number | null): Spending {
+  const prev = previousMonth(month);
+  const cur = new Map<string | null, number>();
+  const old = new Map<string | null, number>();
+  let skipped = 0;
+  for (const e of entries) {
+    if (!e.account_id || e.kind !== 'spend') continue;
+    const m = monthOf(e.entry_date);
+    if (m !== month && m !== prev) continue;
+    const v = inSom(e, fallbackRate);
+    if (v === null) {
+      skipped += 1;
+      continue;
+    }
+    const cat = e.category?.trim() || null;
+    const bucket = m === month ? cur : old;
+    bucket.set(cat, (bucket.get(cat) ?? 0) + v);
+  }
+  const keys = new Set<string | null>([...cur.keys(), ...old.keys()]);
+  const rows = [...keys]
+    .map((category) => ({ category, amount: Math.round(cur.get(category) ?? 0), previous: Math.round(old.get(category) ?? 0) }))
+    .filter((r) => r.amount > 0 || r.previous > 0)
+    .sort((a, b) => b.amount - a.amount || b.previous - a.previous);
+  const sum = (m: Map<string | null, number>) => Math.round([...m.values()].reduce((s, v) => s + v, 0));
+  return { month, previousMonth: prev, total: sum(cur), previousTotal: sum(old), rows, skipped };
+}
+
+/** Change against last month in whole percent; null when there was nothing last month. */
+export function changePct(now: number, before: number): number | null {
+  return before > 0 ? Math.round(((now - before) / before) * 100) : null;
+}
+
+/** Entries with no category yet, newest first. Transfer fees are ordinary spending, so they are included. */
+export function toSort(entries: readonly MoneyEntry[]): MoneyEntry[] {
+  return entries
+    .filter((e) => e.account_id && !e.category?.trim())
+    .sort((a, b) => (entryAt(a) < entryAt(b) ? 1 : -1));
+}
+
+// ------------------------------------------------------------------ operations
+
+export type OpFilter = 'all' | 'spend' | 'income' | 'transfer';
+
+export type Operation =
+  | { type: 'spend' | 'income'; id: Uuid; at: string; entry: MoneyEntry }
+  | { type: 'transfer'; id: Uuid; at: string; transfer: MoneyTransfer };
+
+/** Entries and transfers of the chosen cards, newest first. `accountIds` null = every card. */
+export function operations(
+  entries: readonly MoneyEntry[],
+  transfers: readonly MoneyTransfer[],
+  filter: { accountIds: ReadonlySet<Uuid> | null; type: OpFilter },
+): Operation[] {
+  const has = (id: Uuid | null | undefined) => !!id && (filter.accountIds === null || filter.accountIds.has(id));
+  const out: Operation[] = [];
+  if (filter.type !== 'transfer') {
+    for (const e of entries) {
+      if (!e.account_id || !has(e.account_id)) continue;
+      if (filter.type !== 'all' && e.kind !== filter.type) continue;
+      out.push({ type: e.kind, id: e.id, at: entryAt(e), entry: e });
+    }
+  }
+  if (filter.type === 'all' || filter.type === 'transfer') {
+    for (const t of transfers) {
+      if (!has(t.from_account_id) && !has(t.to_account_id)) continue;
+      out.push({ type: 'transfer', id: t.id, at: t.occurred_at, transfer: t });
+    }
+  }
+  return out.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+}

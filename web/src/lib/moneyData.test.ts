@@ -125,12 +125,15 @@ describe('money entries', () => {
     expect(rows[0].amount).toBe(1_200_000);
     expect(rows[0].usd_rate).toBe(12084.47);
     expect(arg(calls[0], 'eq')).toEqual(['project_id', 'proj']);
-    expect(ops(calls[0])).toEqual(['select', 'eq', 'order', 'order', 'limit']);
+    // card entries (migration 015) are never part of project money: always filtered out
+    expect(ops(calls[0])).toEqual(['select', 'is', 'eq', 'order', 'order', 'limit']);
+    expect(arg(calls[0], 'is')).toEqual(['account_id', null]);
   });
 
   it('listMoney personal filters project_id is null', async () => {
     await listMoney({ personal: true });
-    expect(arg(calls[0], 'is')).toEqual(['project_id', null]);
+    const isCalls = calls[0].ops.filter(([o]) => o === 'is').map(([, a]) => a);
+    expect(isCalls).toEqual([['account_id', null], ['project_id', null]]);
   });
 
   it('createMoney fetches the rate for entry_date, inserts with a client uuid and no RETURNING, then reads back', async () => {

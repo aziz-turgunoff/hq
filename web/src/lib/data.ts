@@ -695,7 +695,8 @@ function cleanMoney<T extends MoneyPatch>(p: T): T {
 }
 
 export async function listMoney(q: MoneyQuery = {}): Promise<MoneyEntry[]> {
-  let query = supabase.from('money_entries').select('*');
+  // Card entries (account_id set, migration 015) are "My money", never part of project or personal-project money.
+  let query = supabase.from('money_entries').select('*').is('account_id', null);
   if (q.projectId !== undefined) query = query.eq('project_id', q.projectId);
   if (q.personal) query = query.is('project_id', null);
   const { data, error } = await query
