@@ -50,3 +50,9 @@ The retry at 09:30 sends only to people whose 09:00 send failed or never happene
 - `node tools/morning.mjs test <people.id>` sends a test summary now (marked as a test; the daily one still goes).
 - `node tools/morning.mjs run` runs the daily send now.
 - Turn it off for everyone: `select cron.unschedule('hq-morning-summary'); select cron.unschedule('hq-morning-summary-retry');`
+
+## Why the switch is in Settings, not a bot command
+
+@aziz_brain_bot is also long-polled by Aziz SI (its own `getUpdates` loop), so HQ only *sends* through it.
+Setting a webhook or answering commands from HQ would break Aziz SI's bot; messages people send to the
+bot belong to Aziz SI.
