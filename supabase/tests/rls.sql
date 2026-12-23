@@ -2606,6 +2606,147 @@ begin
     perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
   end;
 
+  -- ======================================================================== 012: morning summary
+  -- Each person's own board for the Telegram summary. hq_morning_board() runs under the caller's RLS:
+  -- Islom gets his tasks and the ones he handed out, never the owner's personal or unshared tasks,
+  -- never another person's plan. The switch is per person; the delivery log is service_role only.
+  declare
+    pr_m    constant uuid := 'c0000000-0000-4000-8000-000000000012';
+    tm_isl  constant uuid := 'd0000000-0000-4000-8000-000000000120';
+    tm_wait constant uuid := 'd0000000-0000-4000-8000-000000000121';
+    tm_done constant uuid := 'd0000000-0000-4000-8000-000000000122';
+    tm_p2   constant uuid := 'd0000000-0000-4000-8000-000000000123';
+    tm_own  constant uuid := 'd0000000-0000-4000-8000-000000000124';
+    v_board jsonb;
+    v_ids   text[];
+    v_claim uuid;
+    v_claim2 uuid;
+  begin
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+    insert into public.projects (id, name, stage) values (pr_m, 'RLS morning', 'building');
+    insert into public.project_members (project_id, person_id, role) values (pr_m, p_islom, 'cofounder');
+    insert into public.tasks (id, project_id, title, notes, assignee_id, visibility, created_by, due_date, status) values
+      (tm_isl,  pr_m, 'Morning: Islom''s own', 'secret note', p_islom, 'board', p_owner, v_today, 'todo'),
+      (tm_wait, pr_m, 'Morning: handed to F1', null,          p_f1,    'board', p_islom, v_today, 'todo'),
+      (tm_done, pr_m, 'Morning: done',         null,          p_islom, 'board', p_owner, v_today, 'done'),
+      (tm_p2,   pr2,  'Morning: owner P2',     null,          p_owner, 'board', p_owner, v_today, 'todo'),
+      (tm_own,  null, 'Morning: owner personal', null,        p_owner, 'task',  p_owner, v_today, 'todo');
+    insert into public.task_plans (task_id, person_id, do_on) values
+      (tm_wait, p_f1,    v_today + 2),   -- F1's private plan on the task Islom handed out
+      (tm_own,  p_owner, v_today + 1),   -- the owner's private plan
+      (tm_isl,  p_islom, v_today + 3);   -- Islom's own plan
+
+    v_check := 'morning_board_own_only';
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_islom, 'role', 'authenticated')::text, true);
+    v_board := public.hq_morning_board();
+    if v_board -> 'me' ->> 'id' <> p_islom::text then raise exception 'FAIL % me is %', v_check, v_board -> 'me'; end if;
+    select array_agg(x ->> 'id') into v_ids from jsonb_array_elements(v_board -> 'tasks') x;
+    if not (tm_isl::text = any(v_ids)) or not (tm_wait::text = any(v_ids)) then
+      raise exception 'FAIL % Islom misses his own or handed-out task: %', v_check, v_ids;
+    end if;
+    if tm_done::text = any(v_ids) or tm_p2::text = any(v_ids) or tm_own::text = any(v_ids) then
+      raise exception 'FAIL % Islom gets a done, unshared or personal task: %', v_check, v_ids;
+    end if;
+    select count(*) into n from jsonb_array_elements(v_board -> 'tasks') x where x ->> 'project_id' is null;
+    if n <> 0 then raise exception 'FAIL % Islom gets % personal tasks', v_check, n; end if;
+    -- Plans: his own shows, F1's plan on the handed-out task does not.
+    select count(*) into n from jsonb_array_elements(v_board -> 'tasks') x
+     where x ->> 'id' = tm_isl::text and x ->> 'do_on' = (v_today + 3)::text;
+    if n <> 1 then raise exception 'FAIL % Islom''s own plan is missing', v_check; end if;
+    select count(*) into n from jsonb_array_elements(v_board -> 'tasks') x
+     where x ->> 'id' = tm_wait::text and x -> 'do_on' <> 'null'::jsonb;
+    if n <> 0 then raise exception 'FAIL % Islom sees F1''s private plan', v_check; end if;
+    -- No notes leave the database, and only projects he can see are named.
+    select count(*) into n from jsonb_array_elements(v_board -> 'tasks') x where x ? 'notes';
+    if n <> 0 then raise exception 'FAIL % task notes are in the board', v_check; end if;
+    select count(*) into n from jsonb_array_elements(v_board -> 'projects') x where x ->> 'id' = pr2::text;
+    if n <> 0 then raise exception 'FAIL % Islom gets the unshared project''s name', v_check; end if;
+    select count(*) into n from jsonb_array_elements(v_board -> 'projects') x where x ->> 'id' = pr_m::text and x ->> 'name' = 'RLS morning';
+    if n <> 1 then raise exception 'FAIL % the project name is missing', v_check; end if;
+    select count(*) into n from jsonb_array_elements(v_board -> 'people') x where x ->> 'id' = p_f1::text and x ->> 'name' = 'Friend1';
+    if n <> 1 then raise exception 'FAIL % the waiting-on name is missing', v_check; end if;
+    select count(*) into n from jsonb_array_elements(v_board -> 'people') x
+     where not exists (select 1 from jsonb_array_elements(v_board -> 'tasks') y where y ->> 'assignee_id' = x ->> 'id');
+    if n <> 0 then raise exception 'FAIL % the board names % people who hold none of its tasks', v_check, n; end if;
+
+    v_check := 'morning_board_friend_and_nobody';
+    -- F1 sees the task he holds, with his own plan, and nothing of Islom's plan.
+    perform set_config('request.jwt.claims', json_build_object('sub', u_f1, 'role', 'authenticated')::text, true);
+    v_board := public.hq_morning_board();
+    select count(*) into n from jsonb_array_elements(v_board -> 'tasks') x where x ->> 'id' in (tm_isl::text, tm_p2::text, tm_own::text);
+    if n <> 0 then raise exception 'FAIL % F1 gets other people''s tasks', v_check; end if;
+    select count(*) into n from jsonb_array_elements(v_board -> 'tasks') x
+     where x ->> 'id' = tm_wait::text and x ->> 'do_on' = (v_today + 2)::text;
+    if n <> 1 then raise exception 'FAIL % F1 misses his task or his own plan', v_check; end if;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_none, 'role', 'authenticated')::text, true);
+    if public.hq_morning_board() is not null then raise exception 'FAIL % a user outside HQ gets a board', v_check; end if;
+    -- The owner's board keeps his plan to himself too.
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    v_board := public.hq_morning_board();
+    select count(*) into n from jsonb_array_elements(v_board -> 'tasks') x
+     where x ->> 'id' = tm_isl::text and x -> 'do_on' <> 'null'::jsonb;
+    if n <> 0 then raise exception 'FAIL % the owner sees Islom''s private plan', v_check; end if;
+    select count(*) into n from jsonb_array_elements(v_board -> 'tasks') x
+     where x ->> 'id' = tm_own::text and x ->> 'do_on' = (v_today + 1)::text;
+    if n <> 1 then raise exception 'FAIL % the owner misses his personal task or plan', v_check; end if;
+    if has_function_privilege('anon', 'public.hq_morning_board()', 'execute') then
+      raise exception 'FAIL % anon may call hq_morning_board', v_check;
+    end if;
+
+    v_check := 'morning_switch_own_row';
+    perform set_config('request.jwt.claims', json_build_object('sub', u_islom, 'role', 'authenticated')::text, true);
+    if public.hq_set_my_morning_summary(true) is distinct from true then raise exception 'FAIL % turn on', v_check; end if;
+    select count(*) into n from public.people where id = p_islom and morning_summary;
+    if n <> 1 then raise exception 'FAIL % Islom''s switch did not turn on', v_check; end if;
+    update public.people set morning_summary = true where id = p_f1;
+    get diagnostics n = row_count;
+    if n <> 0 then raise exception 'FAIL % Islom changed F1''s switch', v_check; end if;
+    perform public.hq_set_my_morning_summary(false);
+    select count(*) into n from public.people where id = p_islom and not morning_summary;
+    if n <> 1 then raise exception 'FAIL % Islom''s switch did not turn off', v_check; end if;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_none, 'role', 'authenticated')::text, true);
+    begin
+      perform public.hq_set_my_morning_summary(true); ok := true;
+    exception when sqlstate 'P0002' then ok := false;
+    end;
+    if ok then raise exception 'FAIL % a user outside HQ set a switch', v_check; end if;
+    if has_function_privilege('anon', 'public.hq_set_my_morning_summary(boolean)', 'execute') then
+      raise exception 'FAIL % anon may call hq_set_my_morning_summary', v_check;
+    end if;
+
+    v_check := 'morning_sends_service_only';
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    begin
+      perform 1 from public.morning_summary_sends; ok := true;
+    exception when insufficient_privilege then ok := false;
+    end;
+    if ok then raise exception 'FAIL % the owner''s session reads the delivery log', v_check; end if;
+    begin
+      perform public.hq_morning_claim(p_islom, v_today); ok := true;
+    exception when insufficient_privilege then ok := false;
+    end;
+    if ok then raise exception 'FAIL % authenticated may claim a send', v_check; end if;
+
+    v_check := 'morning_claim_once_a_day';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_claim := public.hq_morning_claim(p_islom, fx_date);
+    if v_claim is null then raise exception 'FAIL % the first claim got nothing', v_check; end if;
+    if public.hq_morning_claim(p_islom, fx_date) is not null then raise exception 'FAIL % a run in progress was claimed twice', v_check; end if;
+    update public.morning_summary_sends set status = 'sent' where id = v_claim;
+    if public.hq_morning_claim(p_islom, fx_date) is not null then raise exception 'FAIL % a sent summary was claimed again', v_check; end if;
+    -- A test send does not use up the day; a failed send is retried.
+    insert into public.morning_summary_sends (person_id, send_date, kind, status) values (p_islom, fx_date + 1, 'test', 'sent');
+    v_claim2 := public.hq_morning_claim(p_islom, fx_date + 1);
+    if v_claim2 is null then raise exception 'FAIL % a test send blocked the daily one', v_check; end if;
+    update public.morning_summary_sends set status = 'failed', error_note = 'telegram 500' where id = v_claim2;
+    if public.hq_morning_claim(p_islom, fx_date + 1) is distinct from v_claim2 then raise exception 'FAIL % a failed send is not retried', v_check; end if;
+    select count(*) into n from public.morning_summary_sends where id = v_claim2 and status = 'sending' and error_note is null;
+    if n <> 1 then raise exception 'FAIL % the retried send was not reset', v_check; end if;
+  end;
+
 
   raise exception 'TESTS_OK';
 exception when others then
