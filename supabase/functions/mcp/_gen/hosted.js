@@ -690,7 +690,7 @@ async function deleteMoney(ctx, input) {
 async function moneySummary(ctx, input = {}) {
   const currency = input.currency ?? "UZS";
   await checkMoney(ctx, "money summary", input.project_id, !!input.personal);
-  let q = ctx.db.from("money_entries").select("kind, amount, currency, usd_rate, paid_by, project_id, entry_date");
+  let q = ctx.db.from("money_entries").select("kind, amount, currency, usd_rate, paid_by, project_id, entry_date").is("account_id", null);
   if (input.project_id !== void 0) q = q.eq("project_id", input.project_id);
   if (input.personal) q = q.is("project_id", null);
   if (input.month) {

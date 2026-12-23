@@ -356,7 +356,9 @@ begin
     if not found then
       select * into v_row from public.money_accounts where created_by = v_owner and last4 = v_last4 and currency = v_cur and bank is null;
       if found then
-        update public.money_accounts set bank = v_bank, bank_name = coalesce(bank_name, v_name) where id = v_row.id returning * into v_row;
+        update public.money_accounts set bank = v_bank, bank_name = coalesce(bank_name, v_name),
+               name = case when name = 'Card' then coalesce(v_name, v_bank) else name end
+         where id = v_row.id returning * into v_row;
       end if;
     end if;
   elsif v_last4 is not null then
@@ -369,7 +371,7 @@ begin
 
   if v_row.id is not null then
     if v_name is not null and v_row.bank_name is null then
-      update public.money_accounts set bank_name = v_name where id = v_row.id;
+      update public.money_accounts set bank_name = v_name, name = case when name = 'Card' then v_name else name end where id = v_row.id;
     end if;
     if p_upgrade and v_row.tracking = 'none' then
       update public.money_accounts set tracking = 'auto' where id = v_row.id;
@@ -379,7 +381,8 @@ begin
   end if;
 
   insert into public.money_accounts (name, bank, bank_name, kind, currency, last4, tracking, created_by)
-  values (coalesce(v_name, v_bank) || case when v_last4 is not null then ' ·' || v_last4 else '' end,
+  -- the screen adds the last four digits itself, so the name stays plain; a card seen by digits only is "Card" until its bank is known
+  values (coalesce(v_name, v_bank, 'Card'),
           v_bank, v_name, 'card', v_cur, v_last4, p_tracking, v_owner)
   returning * into v_row;
   return query select v_row.id, true;
@@ -553,10 +556,10 @@ begin
                from_amount = v_fa - case when v_fee is not null and fe.id is null then v_fee else 0 end
          where id = t.id returning * into t;
         v_gross := v_fa;
-        v_filled := v_filled || 'from';
+        v_filled := v_filled || 'from'::text;
         if v_fee is not null and fe.id is null then
           v_now_fee := true;
-          v_filled := v_filled || 'fee';
+          v_filled := v_filled || 'fee'::text;
         end if;
       elsif t.from_account_id <> v_from or v_fa <> v_gross then
         raise exception 'conflict' using errcode = '23505', detail = 'the sending side differs';
@@ -573,7 +576,7 @@ begin
         if v_gross - v_fee <= 0 then raise exception 'bad_input' using detail = 'fee is not below the amount', errcode = '22023'; end if;
         update public.money_transfers set from_amount = v_gross - v_fee where id = t.id returning * into t;
         v_now_fee := true;
-        v_filled := v_filled || 'fee';
+        v_filled := v_filled || 'fee'::text;
       end if;
     end if;
     -- to side
@@ -581,7 +584,7 @@ begin
       if t.to_account_id is null then
         if t.from_account_id is not null and t.from_account_id = v_to then raise exception 'same_account' using errcode = '22023'; end if;
         update public.money_transfers set to_account_id = v_to, to_amount = v_ta where id = t.id returning * into t;
-        v_filled := v_filled || 'to';
+        v_filled := v_filled || 'to'::text;
       elsif t.to_account_id <> v_to or v_ta <> t.to_amount then
         raise exception 'conflict' using errcode = '23505', detail = 'the receiving side differs';
       end if;
