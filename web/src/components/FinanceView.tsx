@@ -429,7 +429,6 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
         line={editSort}
         accounts={data.accounts}
         candidates={editSort ? exchangeCandidates(editSort, data.sort, data.accounts) : []}
-        categories={categories}
         onClose={() => setEditSort(null)}
         onSaved={saved}
       />

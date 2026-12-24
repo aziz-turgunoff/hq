@@ -8,7 +8,11 @@
 // 3. apply 016 and check: no second account, both balances kept, the entry untouched, a waiting payment whose balance
 //    time equals a stored balance is recorded once
 // 4. the mail reader's calls: repeats, a balance older or newer than the payment, a payment in the other currency
-// 5. two calls at the same moment (a transaction that holds the lock while the second call arrives)
+// 5. two calls at the same moment (a transaction that holds the lock while the second call arrives): the same payment
+//    twice, two payments, and a balance together with a payment for the same account and the same bank minute
+// 6. the present live connector (015 era: its call shapes and its balance code, taken from git at BASE_REV) on a
+//    database that has 016
+// 7. the way back (016_down.sql, then 015 again) with foreign entries present, and 016 once more
 // Exit 0 only when every check passed. The database is dropped at the end unless KEEP_DB=1.
 import { readdirSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -17,7 +21,8 @@ import { CONTAINER, MIGRATIONS_DIR, ROOT, psql, up } from './local-db.mjs';
 
 const DB = 'hqlive016';
 const SHIM = join(ROOT, 'supabase', 'tests', 'local-shim.sql');
-const M016 = join(MIGRATIONS_DIR, '016_money_foreign_payments.sql');
+// M016_FILE lets a person run the same checks against another version of the migration (e.g. one without the lock)
+const M016 = process.env.M016_FILE || join(MIGRATIONS_DIR, '016_money_foreign_payments.sql');
 
 function fail(msg) { console.error(`FAIL: ${msg}`); process.exit(1); }
 function ok(msg) { console.log(`ok   ${msg}`); }
@@ -173,8 +178,10 @@ function session(sql) {
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const payJson = (o) => `'${pay(o)}'::jsonb`;
-const held = (o, sleep) => `begin;\n${AS_SERVICE}select public.hq_fin_record_payment(${payJson(o)})->>'already_existed'; select pg_sleep(${sleep}); commit;`;
-const quick = (o) => `begin;\n${AS_SERVICE}select public.hq_fin_record_payment(${payJson(o)})->>'already_existed'; commit;`;
+const payStmt = (o) => `select public.hq_fin_record_payment(${payJson(o)})->>'already_existed'`;
+const balStmt = (card, amount, asOf) => `select public.hq_fin_set_balance(${payJson(card)}, ${amount}, '${asOf}', 'bank')->>'applied'`;
+const held = (stmt, sleep) => `begin;\n${AS_SERVICE}${stmt}; select pg_sleep(${sleep}); commit;`;
+const quick = (stmt) => `begin;\n${AS_SERVICE}${stmt}; commit;`;
 
 async function race(a, b, label) {
   const first = session(held(a, 3));
@@ -190,13 +197,13 @@ async function race(a, b, label) {
   return [ra.out.split('\n').pop(), rb.out.split('\n').pop()];
 }
 
-// base balances for two fresh cards
-for (const last4 of ['4420', '4421', '4422']) {
+// base balances for fresh cards
+for (const last4 of ['4420', '4421', '4422', '4423', '4424']) {
   run(`${AS_SERVICE}select public.hq_fin_set_balance('{"bank":"demobank","last4":"${last4}","currency":"UZS"}'::jsonb, 4000000, '2026-12-25T10:00:00+05:00', 'bank');`, `base ${last4}`);
 }
 const c4420 = { bank: 'demobank', last4: '4420', currency: 'UZS' };
 const same = { external_id: 'demo-conc-1', kind: 'spend', amount: 10000, currency: 'UZS', occurred_at: '2026-12-25T10:30:00+05:00', shop: 'Corner Market', account: c4420, balance_after: { amount: 3990000 } };
-const [s1, s2] = await race(same, same, 'same payment twice at once');
+const [s1, s2] = await race(payStmt(same), payStmt(same), 'same payment twice at once');
 if (!(s1 === 'false' && s2 === 'true')) fail(`the same payment at once: expected first false then true (already_existed), got ${s1} / ${s2}`);
 const nSame = run(`select count(*) from public.money_entries where external_id = 'demo-conc-1'`, 'count same');
 if (nSame !== '1') fail(`the same payment at once was recorded ${nSame} times`);
@@ -206,7 +213,7 @@ async function twoPayments(last4, olderFirst, tag) {
   const card = { bank: 'demobank', last4, currency: 'UZS' };
   const p1 = { external_id: `demo-${tag}-1`, kind: 'spend', amount: 20000, currency: 'UZS', occurred_at: '2026-12-25T10:30:00+05:00', shop: 'Corner Market', account: card, balance_after: { amount: 3980000 } };
   const p2 = { external_id: `demo-${tag}-2`, kind: 'spend', amount: 30000, currency: 'UZS', occurred_at: '2026-12-25T10:31:00+05:00', shop: 'Corner Market', account: card, balance_after: { amount: 3950000 } };
-  await race(olderFirst ? p1 : p2, olderFirst ? p2 : p1, `${tag} two payments at once`);
+  await race(payStmt(olderFirst ? p1 : p2), payStmt(olderFirst ? p2 : p1), `${tag} two payments at once`);
   const out = run(`
     select (select count(*) from public.money_entries where external_id like 'demo-${tag}-%')
         || '|' || (select amount from public.money_balances where account_id = (select id from public.money_accounts where last4 = '${last4}') order by as_of desc limit 1)
@@ -219,10 +226,92 @@ async function twoPayments(last4, olderFirst, tag) {
 await twoPayments('4421', true, 'conc-a');
 await twoPayments('4422', false, 'conc-b');
 
-// ---- 6. the way back: 016_down.sql, then 015 again; nothing is lost but the new columns; and 016 can go on again
+// a balance (hq_set_balance) and a payment with balance_after for the SAME account and the SAME bank minute at once:
+// without the per-account lock in hq_fin_set_balance the payment's own balance insert can meet the unique key and be refused
+async function balanceAndPayment(last4, balanceFirst, tag) {
+  const card = { bank: 'demobank', last4, currency: 'UZS' };
+  const p = { external_id: `demo-${tag}-1`, kind: 'spend', amount: 10000, currency: 'UZS', occurred_at: '2026-12-25T10:30:00+05:00', shop: 'Corner Market', account: card, balance_after: { amount: 3990000 } };
+  const bal = balStmt(card, 3990000, '2026-12-25T10:30:00+05:00');
+  await race(balanceFirst ? bal : payStmt(p), balanceFirst ? payStmt(p) : bal, `${tag} balance and payment at once`);
+  const out = run(`select (select count(*) from public.money_entries where external_id = 'demo-${tag}-1')
+      || '|' || (select count(*) from public.money_balances where account_id = (select id from public.money_accounts where last4 = '${last4}') and as_of = '2026-12-25T10:30:00+05:00')
+      || '|' || (select amount from public.money_balances where account_id = (select id from public.money_accounts where last4 = '${last4}') order by as_of desc limit 1)`, `${tag} result`);
+  if (out !== '1|1|3990000.00') fail(`${tag}: expected 1 entry, 1 balance row at that minute, newest 3990000, got ${out}`);
+  ok(`a balance and a payment for one account and one bank minute at once, ${balanceFirst ? 'balance' : 'payment'} inside first: no refusal, 1 entry, 1 balance row (${out})`);
+}
+await balanceAndPayment('4423', true, 'conc-c');
+await balanceAndPayment('4424', false, 'conc-d');
+
+// ---- 6. the present live connector (015 era) on a database that has 016
+// Its call shapes: the zod schema of that version (git BASE_REV) strips fields it does not know, so it sends the 015 shape.
+// Its read path: select * on four tables, then balanceOf from that version's web/src/lib/finance.ts.
+const BASE_REV = process.env.BASE_REV || 'fec7f20';
+const esbuild = await import('esbuild');
+const { mkdtempSync, writeFileSync } = await import('node:fs');
+const { tmpdir } = await import('node:os');
+const { execFileSync } = await import('node:child_process');
+const { pathToFileURL } = await import('node:url');
+const scratch = mkdtempSync(join(tmpdir(), 'hq016-'));
+async function balanceOfFrom(label, tsSource) {
+  const js = esbuild.transformSync(tsSource, { loader: 'ts', format: 'esm' }).code;
+  const f = join(scratch, `${label}.mjs`);
+  writeFileSync(f, js);
+  return (await import(pathToFileURL(f).href)).balanceOf;
+}
+const oldBalanceOf = await balanceOfFrom('old-finance', execFileSync('git', ['show', `${BASE_REV}:web/src/lib/finance.ts`], { cwd: ROOT, encoding: 'utf8' }));
+const newBalanceOf = await balanceOfFrom('new-finance', readFileSync(join(ROOT, 'web', 'src', 'lib', 'finance.ts'), 'utf8'));
+const rowsOf = (t, order) => JSON.parse(run(`select coalesce(json_agg(t), '[]'::json) from (select * from public.${t} ${order}) t`, `rows of ${t}`));
+function balancesBothWays() {
+  const accounts = rowsOf('money_accounts', 'order by created_at');
+  const balances = rowsOf('money_balances', '');
+  const transfers = rowsOf('money_transfers', '');
+  const entries = rowsOf('money_entries', 'where account_id is not null');
+  const out = {};
+  for (const a of accounts) {
+    const o = oldBalanceOf(a, balances, entries, transfers);
+    const n = newBalanceOf(a, balances, entries, transfers);
+    out[`${a.last4}/${a.currency}`] = { old: o && o.amount, now: n && n.amount };
+  }
+  return out;
+}
+const answers = (sql, label) => run(sql, label).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const UZSC = JSON.parse(UZS);
+const old = answers(`${AS_SERVICE}
+select public.hq_fin_record_payment(${payJson({ external_id: 'old-pay-1', kind: 'spend', amount: 12000, currency: 'UZS', occurred_at: '2026-12-26T09:00:00+05:00', shop: 'Corner Market', account: UZSC })});
+select public.hq_fin_record_payment(${payJson({ external_id: 'old-pay-1', kind: 'spend', amount: 12000, currency: 'UZS', occurred_at: '2026-12-26T09:00:00+05:00', shop: 'Corner Market', account: UZSC })});
+select public.hq_fin_set_balance(${payJson(UZSC)}, 4800000, '2026-12-26T09:05:00+05:00', 'bank');
+select public.hq_fin_record_transfer(${payJson({ external_id: 'old-tr-1', from: UZSC, to: { bank: 'demobank', last4: '4420', currency: 'UZS' }, from_amount: 100000, to_amount: 100000, occurred_at: '2026-12-26T10:00:00+05:00' })}, 'none');
+select public.hq_fin_exchange(${payJson({ external_id: 'old-ex-1', account: { bank: 'demobank', last4: '4417' }, from: { amount: 1210000, currency: 'UZS' }, to: { amount: 100, currency: 'USD' }, occurred_at: '2026-12-26T11:00:00+05:00' })});
+select public.hq_fin_exchange(${payJson({ external_id: 'old-ex-1', account: { bank: 'demobank', last4: '4417' }, from: { amount: 1210000, currency: 'UZS' }, to: { amount: 100, currency: 'USD' }, occurred_at: '2026-12-26T11:00:00+05:00' })});
+select to_jsonb(public.hq_fin_set_category((select id from public.money_entries where external_id = 'old-pay-1'), null, 'Food'));
+`, 'old connector calls');
+if (old[0].already_existed !== false || Number(old[0].entry.amount) !== 12000 || old[0].entry.account_amount !== null) fail(`old payment shape: ${JSON.stringify(old[0])}`);
+for (const k of ['entry', 'category', 'created_account', 'already_existed']) if (!(k in old[0])) fail(`the 015 answer key "${k}" is missing after 016`);
+if (old[1].already_existed !== true) fail(`old repeat: ${JSON.stringify(old[1])}`);
+if (old[2].applied !== true || old[2].created_account !== false) fail(`old set_balance answer: ${JSON.stringify(old[2])}`);
+if (!old[3] || old[3].already_existed !== false) fail(`old transfer answer: ${JSON.stringify(old[3])}`);
+if (!old[4] || old[4].already_existed !== false || old[5].already_existed !== true) fail(`old exchange answers: ${JSON.stringify([old[4], old[5]])}`);
+// the answer is the number of entries changed (the entry itself, plus that shop's other entries without a category)
+if (typeof old[6] !== 'number' || old[6] < 1) fail(`old set_category answer: ${JSON.stringify(old[6])}`);
+let both = balancesBothWays();
+const uzsBoth = both['4417/UZS'];
+if (uzsBoth.old !== uzsBoth.now || uzsBoth.now !== 3490000) fail(`so'm account: old and new balance code differ or are wrong: ${JSON.stringify(uzsBoth)}`);
+ok("the 015-era connector's calls (payment, repeat, balance, transfer, exchange, category) work on a 016 database with the same answer keys; its balance code agrees with the new one for the so'm account (3490000)");
+// the one thing that differs: a payment in another currency than the account's. Only a mail reader that sends the other
+// currency can create it, and the old connector cannot send balance_after (it strips it) and does not know account_amount
+run(`${AS_SERVICE}select public.hq_fin_record_payment(${payJson({ external_id: 'old-fx-1', kind: 'spend', amount: 48000, currency: 'UZS', occurred_at: '2026-12-26T12:00:00+05:00', shop: 'Demo Cafe', account: JSON.parse(USD) })});`, 'foreign payment via old shape');
+both = balancesBothWays();
+const usdBoth = both['4417/USD'];
+if (usdBoth.now !== 1364.53) fail(`dollar account, new code: expected 1364.53 (1268.50 + 100 - 3.97), got ${usdBoth.now}`);
+if (usdBoth.old === usdBoth.now) fail('expected the 015-era balance code to be wrong for a so\'m payment on the dollar account (that is why the connector must be updated before such a payment is sent), but it agrees');
+ok(`the 015-era balance code is WRONG for a so'm payment on the dollar account (old ${usdBoth.old}, new ${usdBoth.now}): so the order is 016, then the new connector, and only then a mail reader that sends the other currency`);
+
+// ---- 7. the way back with foreign entries present
 const DOWN = join(ROOT, 'supabase', 'rollback', '016_down.sql');
 const M015 = join(MIGRATIONS_DIR, '015_money_accounts.sql');
 const counts = () => run(`select (select count(*) from public.money_accounts), (select count(*) from public.money_balances), (select count(*) from public.money_entries), (select count(*) from public.money_transfers)`, 'counts');
+const foreignBefore = run(`select count(*) from public.money_entries e join public.money_accounts a on a.id = e.account_id where e.currency <> a.currency`, 'foreign before');
+if (Number(foreignBefore) < 4) fail(`expected at least 4 foreign entries before the way back, found ${foreignBefore}`);
 const beforeDown = counts();
 applyFile(DOWN, '016_down.sql');
 applyFile(M015, '015_money_accounts.sql (after the way back)');
@@ -231,15 +320,27 @@ const gone = run(`select count(*) from information_schema.columns where table_sc
 if (gone !== '0') fail(`the way back left ${gone} new column(s)`);
 const left = run(`select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('hq_fin_rate', 'hq_fin_rate_band', 'hq_money_to_sort', 'hq_money_sort_as_entry', 'hq_money_sort_as_exchange', 'hq_money_downgrade_deltas', 'hq_money_after_movement')`, 'functions gone');
 if (left !== '0') fail(`the way back left ${left} 016 function(s)`);
-// the old rules are back: another currency on the card is refused as in 015, a repeat of an old payment still repeats, a same-currency payment works
-const old = psql(DB, `begin;\n${AS_SERVICE}select public.hq_fin_record_payment('{"external_id":"demo-mail-0427","kind":"spend","amount":50000,"currency":"UZS","occurred_at":"2026-12-24T04:27:00+05:00","account":${UZS}}'::jsonb)->>'already_existed'; commit;`, false, ['-At', '-q']);
-if (old.status !== 0 || old.stdout.trim().split('\n')[0] !== 'true') fail(`after the way back a repeat of an old payment failed: ${old.stderr || old.stdout}`);
-const mismatch = psql(DB, `begin;\n${AS_SERVICE}select public.hq_fin_record_payment('{"external_id":"demo-after-down","kind":"spend","amount":96000.25,"currency":"UZS","occurred_at":"2026-12-26T10:00:00+05:00","account":${USD}}'::jsonb); commit;`, false, ['-At', '-q']);
+// 015's rule holds for EVERY entry again
+const foreignAfter = run(`select count(*) from public.money_entries e join public.money_accounts a on a.id = e.account_id where e.currency <> a.currency`, 'foreign after');
+if (foreignAfter !== '0') fail(`after the way back ${foreignAfter} entries still have another currency than their account`);
+const conv = run(`select amount || '|' || currency || '|' || note from public.money_entries where external_id = 'old-fx-1'`, 'converted entry');
+if (conv !== '3.97|USD|paid 48000.00 UZS') fail(`the converted entry is not "3.97|USD|paid 48000.00 UZS": ${conv}`);
+// 015's own functions work on a converted entry (category change touches no currency), and the 015 balance code is right again
+const cat = run(`${AS_SERVICE}select public.hq_fin_set_category((select id from public.money_entries where external_id = 'old-fx-1'), null, 'Food');`, 'category after way back');
+if (!(Number(cat.split('\n').pop()) >= 1)) fail(`hq_fin_set_category on a converted entry: ${cat}`);
+both = balancesBothWays();
+if (both['4417/USD'].old !== 1364.53 || both['4417/USD'].now !== 1364.53) fail(`after the way back the dollar balance must be 1364.53 for the old and the new code: ${JSON.stringify(both['4417/USD'])}`);
+// the old rules are back: another currency on the card is refused as in 015, a repeat of an old payment still repeats
+const rep = psql(DB, `begin;\n${AS_SERVICE}select public.hq_fin_record_payment('{"external_id":"demo-mail-0427","kind":"spend","amount":50000,"currency":"UZS","occurred_at":"2026-12-24T04:27:00+05:00","account":${UZS}}'::jsonb)->>'already_existed'; commit;`, false, ['-At', '-q']);
+if (rep.status !== 0 || rep.stdout.trim().split('\n')[0] !== 'true') fail(`after the way back a repeat of an old payment failed: ${rep.stderr || rep.stdout}`);
+const mismatch = psql(DB, `begin;\n${AS_SERVICE}select public.hq_fin_record_payment('{"external_id":"demo-after-down","kind":"spend","amount":96000.25,"currency":"UZS","occurred_at":"2026-12-27T10:00:00+05:00","account":${USD}}'::jsonb); commit;`, false, ['-At', '-q']);
 if (mismatch.status === 0 || !/currency_mismatch/.test(mismatch.stderr)) fail(`after the way back a payment in the other currency must be refused (currency_mismatch): ${mismatch.stderr || mismatch.stdout}`);
-ok('the way back (016_down.sql, then 015 again): data unchanged, new columns and functions gone, 015 rules back');
+ok('the way back (016_down.sql, then 015): data kept, foreign entries converted to the account currency (bank figure in the note), 016 columns and functions gone, 015 rules and balance code right again');
 applyFile(M016, '016 again after the way back');
 if (counts() !== beforeDown) fail('016 applied again changed the data');
-ok('016 applied again after the way back: data unchanged');
+const conv2 = run(`select amount || '|' || currency from public.money_entries where external_id = 'old-fx-1'`, 'converted entry after 016 again');
+if (conv2 !== '3.97|USD') fail(`016 again changed the converted entry: ${conv2}`);
+ok('016 applied again after the way back: data unchanged, converted entries stay as they are');
 
 if (process.env.KEEP_DB !== '1') psql('postgres', `drop database if exists ${DB} with (force)`);
 console.log('LIVE_SHAPE_TESTS_OK');

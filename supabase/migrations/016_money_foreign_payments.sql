@@ -10,6 +10,8 @@
 -- original amount once. An unexplained change between two bank balances is shown as one "to sort" line
 -- (hq_money_to_sort), never as spending; the owner can turn it into income / spending or pair two of them as an
 -- exchange. Safe to run twice.
+-- Order of publishing: this migration, then the new local connector, then the page (a 015-era connector would show a
+-- wrong dollar balance for a so'm payment taken from the dollar account). Way back: supabase/rollback/016_down.sql.
 
 -- ---------------------------------------------------------------- balances
 -- settled = false: two or more movements of MIXED direction (or a transfer) share one bank minute and the bank
@@ -32,6 +34,9 @@ begin
   if p_source <> 'bank' then raise exception 'bad_source' using errcode = '22023'; end if;
   if p_amount is null or p_as_of is null then raise exception 'bad_input' using errcode = '22023'; end if;
   select a.account_id, a.created into v_acc, v_new from public.hq_fin_account(p_account, 'auto', true) a;
+  -- the same per-account lock as hq_fin_record_payment: a balance and a payment for one account and one bank minute at
+  -- the same moment must not meet at the unique key (that would refuse the whole payment)
+  perform pg_advisory_xact_lock(hashtextextended('money_account:' || v_acc::text, 0));
   select max(as_of) into v_newest from public.money_balances where account_id = v_acc and source = 'bank';
   if v_newest is not null and p_as_of < v_newest then
     return jsonb_build_object('applied', false, 'reason', 'older_than_current', 'created_account', v_new);

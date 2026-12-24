@@ -355,7 +355,6 @@ export function SortSheet(p: {
   line: MoneySortLine | null;
   accounts: readonly MoneyAccount[];
   candidates: readonly MoneySortLine[];
-  categories: readonly string[];
   onClose: () => void;
   onSaved: (message: string) => void;
 }) {
