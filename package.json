@@ -9,6 +9,7 @@
   "scripts": {
     "test": "vitest run",
     "test:rls:local": "node tools/local-db.mjs rls",
+    "test:016:local": "node tools/test-016-live-shape.mjs",
     "test:backup:local": "node tools/backup.mjs selftest",
     "backup": "node tools/backup.mjs export"
   },
