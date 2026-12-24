@@ -34,7 +34,7 @@ unknown the tool refuses; it never guesses.
    `balance_after` (the balance the SAME mail shows, in the account currency) is always saved as the bank's figure, also
    when the entry is only an estimate. Order rules: a mail older than the newest bank balance never replaces it
    (`balance_applied: false, balance_reason: "older_than_current"`) and never becomes a `bank_delta`; two payments in
-   the same minute are both estimates and the first balance is kept (`"same_minute_kept_first"`); a later movement
+   the same minute are both estimates; of two different balances for that minute only spends keep the LOWER (the later) one, only incomes the HIGHER one, whatever the arrival order (`"same_minute_replaced"` when the new one replaces the stored, `"same_minute_kept_current"` when the stored one stays); spend and income (or a transfer) in one minute cannot be told apart: the first balance is kept, flagged `settled=false` (`"same_minute_unsettled"`), shown as an estimate and left out of the "unexplained" list until an explicit `hq_set_balance` settles it; a later movement
    that lands inside an earlier `bank_delta`'s window turns that one into an estimate. Calls on one account are
    serialised, so two at once give the same result as one after the other.
    Another currency than UZS/USD is refused (`bad_currency`, with the reason); an unavailable CBU rate is

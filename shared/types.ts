@@ -192,6 +192,8 @@ export interface MoneyBalance {
   amount: number;
   as_of: Timestamp;
   source: 'bank' | 'hand';
+  /** false (migration 016): movements of mixed direction shared this bank minute, so the figure may miss one of them */
+  settled?: boolean;
 }
 
 /** A move between two own accounts: neither spending nor income. */

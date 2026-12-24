@@ -72,7 +72,7 @@ export function balanceOf(
     currency: account.currency,
     amount: round2(base + delta),
     asOf: snap.as_of,
-    kind: moved > 0 ? 'estimate' : snap.source,
+    kind: moved > 0 || snap.settled === false ? 'estimate' : snap.source,
     movedSince: moved,
   };
 }

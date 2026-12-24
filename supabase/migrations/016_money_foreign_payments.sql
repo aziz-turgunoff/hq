@@ -11,6 +11,41 @@
 -- (hq_money_to_sort), never as spending; the owner can turn it into income / spending or pair two of them as an
 -- exchange. Safe to run twice.
 
+-- ---------------------------------------------------------------- balances
+-- settled = false: two or more movements of MIXED direction (or a transfer) share one bank minute and the bank
+-- time has no seconds, so which balance is the later one cannot be known. The first is kept and flagged, and
+-- hq_money_to_sort() draws no line on either side of it (a guess would show a false line).
+alter table public.money_balances add column if not exists settled boolean not null default true;
+
+-- A balance reported by hq_set_balance is the agent's explicit figure: it settles the minute.
+create or replace function public.hq_fin_set_balance(p_account jsonb, p_amount numeric, p_as_of timestamptz, p_source text default 'bank')
+returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_owner  uuid;
+  v_acc    uuid;
+  v_new    boolean;
+  v_newest timestamptz;
+begin
+  perform public.hq_fin_caller_check();
+  v_owner := public.hq_fin_owner();
+  if p_source <> 'bank' then raise exception 'bad_source' using errcode = '22023'; end if;
+  if p_amount is null or p_as_of is null then raise exception 'bad_input' using errcode = '22023'; end if;
+  select a.account_id, a.created into v_acc, v_new from public.hq_fin_account(p_account, 'auto', true) a;
+  select max(as_of) into v_newest from public.money_balances where account_id = v_acc and source = 'bank';
+  if v_newest is not null and p_as_of < v_newest then
+    return jsonb_build_object('applied', false, 'reason', 'older_than_current', 'created_account', v_new);
+  end if;
+  -- at equal time the later call wins (the bank gives no seconds)
+  insert into public.money_balances (account_id, amount, as_of, source, created_by)
+  values (v_acc, round(p_amount, 2), p_as_of, 'bank', v_owner)
+  on conflict (account_id, as_of, source) do update set amount = excluded.amount, settled = true;
+  return jsonb_build_object('applied', true, 'created_account', v_new);
+end;
+$$;
+revoke all on function public.hq_fin_set_balance(jsonb, numeric, timestamptz, text) from public, anon, authenticated;
+grant execute on function public.hq_fin_set_balance(jsonb, numeric, timestamptz, text) to service_role;
+
 -- ---------------------------------------------------------------- entries
 alter table public.money_entries add column if not exists account_amount numeric(18,2) null;
 alter table public.money_entries add column if not exists account_basis  text          null;
@@ -169,8 +204,10 @@ $$;
 -- New optional input balance_after { amount, as_of?, currency? }: the balance in the same mail, in the ACCOUNT's
 -- currency; saved atomically with the entry as the bank's balance. Order rules (mails may come in any order, the
 -- bank time has minutes only): an older mail never replaces a newer balance and never gets a bank_delta; a payment
--- in the same minute as another bank balance gets the estimate (the first balance of that minute is kept);
--- payments or transfers between the previous balance and this one also force the estimate. A movement that lands
+-- in the same minute as another bank balance gets the estimate (balance: see the same-minute rule below);
+-- payments or transfers between the previous balance and this one also force the estimate. Two different balances
+-- for one minute: spends only keep the lower, incomes only the higher, mixed directions keep the first and flag it
+-- settled=false (balance_reason: same_minute_replaced | same_minute_kept_current | same_minute_unsettled). A movement that lands
 -- inside the window of an earlier bank_delta turns that entry into an estimate too (trigger below).
 create or replace function public.hq_fin_record_payment(p jsonb) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -203,6 +240,10 @@ declare
   v_n       integer;
   v_applied boolean;
   v_reason  text;
+  v_spends  integer;
+  v_incomes integer;
+  v_trs     integer;
+  v_target  numeric;
   e         public.money_entries;
 begin
   perform public.hq_fin_caller_check();
@@ -313,7 +354,38 @@ begin
     elsif v_newest is not null and v_bal_at = v_newest then
       select amount into v_newest_amt from public.money_balances where account_id = v_acc and source = 'bank' and as_of = v_bal_at;
       if v_newest_amt = round(v_bal_amt, 2) then v_applied := true;
-      else v_applied := false; v_reason := 'same_minute_kept_first';
+      else
+        -- two different balances for one bank minute. The mails may come in either order and the minute has no
+        -- seconds, so decide by what moved the account in that minute: only spends -> the LOWER balance is the later
+        -- one, only incomes -> the HIGHER one. Mixed directions (or a transfer) cannot be told: keep the first and
+        -- flag it unsettled, so no false line is drawn around it.
+        select count(*) filter (where x.kind = 'spend'), count(*) filter (where x.kind = 'income')
+          into v_spends, v_incomes
+          from public.money_entries x
+         where x.account_id = v_acc and x.id <> e.id
+           and date_trunc('minute', coalesce(x.occurred_at, x.created_at)) = date_trunc('minute', v_bal_at);
+        select count(*) into v_trs from public.money_transfers t
+         where (t.from_account_id = v_acc or t.to_account_id = v_acc) and date_trunc('minute', t.occurred_at) = date_trunc('minute', v_bal_at);
+        if v_spends + v_incomes + v_trs = 0 then
+          -- nothing else moved this minute: the stored figure was typed by the agent itself, keep it
+          v_applied := false; v_reason := 'same_minute_kept_first';
+        else
+          if v_kind = 'spend' then v_spends := v_spends + 1; else v_incomes := v_incomes + 1; end if;
+          if v_trs > 0 or (v_spends > 0 and v_incomes > 0) then
+            update public.money_balances set settled = false
+             where account_id = v_acc and source = 'bank' and as_of = v_bal_at;
+            v_applied := false; v_reason := 'same_minute_unsettled';
+          else
+            v_target := case when v_incomes = 0 then least(v_newest_amt, round(v_bal_amt, 2)) else greatest(v_newest_amt, round(v_bal_amt, 2)) end;
+            if v_target <> v_newest_amt then
+              update public.money_balances set amount = v_target
+               where account_id = v_acc and source = 'bank' and as_of = v_bal_at;
+              v_applied := true; v_reason := 'same_minute_replaced';
+            else
+              v_applied := false; v_reason := 'same_minute_kept_current';
+            end if;
+          end if;
+        end if;
       end if;
     else
       insert into public.money_balances (account_id, amount, as_of, source, created_by)
@@ -390,7 +462,7 @@ returns table (account_id uuid, currency text, from_as_of timestamptz, to_as_of 
 language sql stable set search_path = public, pg_temp as $$
   with pairs as (
     select b.account_id, a.currency,
-           lag(b.as_of) over w as p_at, lag(b.amount) over w as p_amt, b.as_of as n_at, b.amount as n_amt
+           lag(b.as_of) over w as p_at, lag(b.amount) over w as p_amt, lag(b.settled) over w as p_ok, b.as_of as n_at, b.amount as n_amt, b.settled as n_ok
       from public.money_balances b
       join public.money_accounts a on a.id = b.account_id
      where b.source = 'bank' and a.archived_at is null
@@ -410,7 +482,7 @@ language sql stable set search_path = public, pg_temp as $$
                  where e.account_id = p.account_id and e.account_basis = 'rate_estimate'
                    and coalesce(e.occurred_at, e.created_at) > p.p_at and coalesce(e.occurred_at, e.created_at) <= p.n_at), 0) as est
       from pairs p
-     where p.p_at is not null
+     where p.p_at is not null and p.p_ok and p.n_ok
   )
   select m.account_id, m.currency, m.p_at, m.n_at,
          round(m.p_amt + m.moved, 2), m.n_amt, round(m.n_amt - (m.p_amt + m.moved), 2)

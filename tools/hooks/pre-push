@@ -1,14 +1,19 @@
 #!/bin/sh
-# Pre-push: refuse a push that carries a card number or anything from the owner's private list (kept outside the repo).
-# Install once per clone:  git config core.hooksPath tools/hooks
+# Pre-push: refuse a push that carries a card number or anything from the owner's private list (kept outside the repo,
+# ~/.hq-privacy-list.txt or $HQ_PRIVACY_LIST). Every commit of the push is scanned: all messages and the lines each
+# commit adds, so a value added in one commit and removed in a later one is still caught. A missing, empty or broken
+# private list refuses the push too (the check cannot be trusted without it); the content of the list is never shown.
+# Install once per clone:  git config core.hooksPath tools/hooks      Way back:  git config --unset core.hooksPath
+remote="$1"
 zero=0000000000000000000000000000000000000000
+command -v node >/dev/null 2>&1 || { echo "PRIVACY: node is not available, refusing the push (fail closed)." >&2; exit 1; }
 while read local_ref local_sha remote_ref remote_sha; do
-  [ "$local_sha" = "$zero" ] && continue
-  if [ "$remote_sha" = "$zero" ]; then range="$local_sha"; else range="$remote_sha..$local_sha"; fi
+  [ "$local_sha" = "$zero" ] && continue   # a branch deletion carries no commits
   if [ "$remote_sha" = "$zero" ]; then
-    node tools/privacy-scan.mjs || exit 1
+    # a new branch: every commit that is not on the remote yet
+    node tools/privacy-scan.mjs --require-list --range "$local_sha --not --remotes=$remote" || exit 1
   else
-    node tools/privacy-scan.mjs --range "$range" || exit 1
+    node tools/privacy-scan.mjs --require-list --range "$remote_sha..$local_sha" || exit 1
   fi
 done
 exit 0

@@ -187,6 +187,10 @@ describe('a so\u2019m payment taken from a dollar account (migration 016)', () =
     const v = balanceOf(usd, [snap(990, '2030-01-10T12:00:00+05:00')], [pay({ account_basis: 'rate_estimate', account_amount: 9.5 })], []);
     expect(v).toMatchObject({ amount: 990, kind: 'bank', movedSince: 0 });
   });
+  it('a balance flagged unsettled (mixed directions in one bank minute) is shown as an estimate', () => {
+    const flagged = { ...snap(490, '2030-01-10T12:00:00+05:00'), settled: false } as MoneyBalance;
+    expect(balanceOf(usd, [flagged], [], [])).toMatchObject({ amount: 490, kind: 'estimate', movedSince: 0 });
+  });
   it('spending counts the payment once, by its original so\u2019m amount', () => {
     const s = spendingByCategory([pay({}), pay({ id: 'e2', account_amount: 5, account_basis: 'rate_estimate', amount: 60000 })], '2030-01', 12000);
     expect(s.total).toBe(180000);

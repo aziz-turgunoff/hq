@@ -1,7 +1,11 @@
 // Privacy check for a PUBLIC repository: no real card numbers and none of the owner's own figures or names.
 //
 //   node tools/privacy-scan.mjs                 scan every tracked text file (and the local list, if there is one)
-//   node tools/privacy-scan.mjs --range A..B    also scan the commit messages and added lines of a push range
+//   node tools/privacy-scan.mjs --range "<rev args>"   scan every commit of a push: all messages and the lines each one ADDS
+//                                               (a value added in one commit and removed in a later one is still caught).
+//                                               e.g. --range "A..B"  or, for a new branch, --range "B --not --remotes=origin"
+//   --require-list                              refuse when there is no private list, it is empty, or a "re:" line is broken
+//                                               (the pre-push hook always passes it; the tracked test does not need the list)
 //   node tools/privacy-scan.mjs --self-test     prove the scanner catches a planted value, then exit
 //
 // Two layers:
@@ -57,9 +61,12 @@ export function cardNumbers(text) {
 
 /** The private list: [{ test(line) }], or [] when there is no list. Never logs anything. */
 export function loadList(path = process.env.HQ_PRIVACY_LIST || join(homedir(), '.hq-privacy-list.txt')) {
-  if (!existsSync(path)) return { entries: [], path: null };
+  if (!existsSync(path)) return { entries: [], path: null, broken: [], wanted: path };
   const entries = [];
+  const broken = []; // line numbers only, never the content
+  let lineNo = 0;
   for (const raw of readFileSync(path, 'utf8').split(/\r?\n/)) {
+    lineNo += 1;
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
     if (line.startsWith('re:')) {
@@ -67,14 +74,25 @@ export function loadList(path = process.env.HQ_PRIVACY_LIST || join(homedir(), '
         const re = new RegExp(line.slice(3), 'i');
         entries.push((text) => re.test(text));
       } catch {
-        // a broken pattern is skipped, never echoed
+        broken.push(lineNo); // skipped, and reported by number only
       }
     } else {
       const needle = line.toLowerCase();
       entries.push((text) => text.toLowerCase().includes(needle));
     }
   }
-  return { entries, path };
+  return { entries, path, broken, wanted: path };
+}
+
+/** Reasons the list cannot be trusted (empty = fine). Never contains list content. */
+export function listProblems(list) {
+  const out = [];
+  if (!list.path) out.push(`no private list at ${list.wanted} (create it, one entry per line; see the header of tools/privacy-scan.mjs)`);
+  else {
+    if (list.entries.length === 0) out.push('the private list has no entries');
+    if (list.broken.length) out.push(`the private list has ${list.broken.length} invalid "re:" line(s), line number(s): ${list.broken.join(', ')}`);
+  }
+  return out;
 }
 
 /** Findings in one text: [{ line, why }]. `why` never contains the matched value or any list entry. */
@@ -90,15 +108,15 @@ export function scanText(text, list = []) {
   return out;
 }
 
-const git = (args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+const git = (args, cwd) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, cwd });
 
-export function scanTracked(list) {
+export function scanTracked(list, cwd) {
   const hits = [];
-  for (const file of git(['ls-files', '-z']).split('\0').filter(Boolean)) {
+  for (const file of git(['ls-files', '-z'], cwd).split('\0').filter(Boolean)) {
     if (SKIP_PATH.test(file)) continue;
     let text;
     try {
-      text = readFileSync(file, 'utf8');
+      text = readFileSync(cwd ? join(cwd, file) : file, 'utf8');
     } catch {
       continue;
     }
@@ -108,21 +126,56 @@ export function scanTracked(list) {
   return hits;
 }
 
-/** Commit messages and ADDED lines of a push range (a..b). */
-export function scanRange(range, list) {
+/**
+ * Every commit of a push: all messages, and the lines each commit ADDS (not the net diff of the two ends, so a
+ * value added in one commit and removed in a later one is still found). `revArgs` is what `git log` takes:
+ * "A..B", or for a new branch "B --not --remotes=origin". Throws when git cannot resolve it (the caller refuses).
+ */
+export function scanRange(revArgs, list, cwd) {
+  const revs = Array.isArray(revArgs) ? revArgs : String(revArgs).split(/\s+/).filter(Boolean);
   const hits = [];
-  for (const h of scanText(git(['log', '--format=%B', range]), list)) hits.push({ where: `commit message (line ${h.line})`, why: h.why });
+  const MARK = '\u0001COMMIT ';
+  const out = git(['log', '--diff-merges=first-parent', '-p', '-U0', '--no-color', '--no-ext-diff', `--format=${MARK}%h%n%B`, ...revs], cwd);
+  let commit = '';
+  let inMessage = false;
+  let message = [];
   let file = '';
   let ln = 0;
-  for (const l of git(['diff', '--unified=0', '--no-color', range]).split('\n')) {
-    if (l.startsWith('+++ ')) file = l.slice(6);
-    else if (l.startsWith('@@')) ln = Number(/\+(\d+)/.exec(l)?.[1] ?? 0) - 1;
-    else if (l.startsWith('+')) {
+  let header = false; // between "diff --git" and the first hunk: only there is "+++ " a file name, not added text
+  const flush = () => {
+    for (const h of scanText(message.join('\n'), list)) hits.push({ where: `commit ${commit} message (line ${h.line})`, why: h.why });
+    message = [];
+  };
+  for (const l of out.split('\n')) {
+    if (l.startsWith(MARK)) {
+      if (commit) flush();
+      commit = l.slice(MARK.length).trim();
+      inMessage = true;
+      file = '';
+      continue;
+    }
+    if (inMessage) {
+      if (l.startsWith('diff --git ')) inMessage = false;
+      else {
+        message.push(l);
+        continue;
+      }
+    }
+    if (l.startsWith('diff --git ')) {
+      header = true;
+      file = '';
+    } else if (header && l.startsWith('+++ ')) file = l.slice(4).replace(/^b\//, '');
+    else if (l.startsWith('@@')) {
+      header = false;
+      ln = Number(/\+(\d+)/.exec(l)?.[1] ?? 0) - 1;
+    }
+    else if (!header && l.startsWith('+')) {
       ln += 1;
       if (SKIP_PATH.test(file)) continue;
-      for (const h of scanText(l.slice(1), list)) hits.push({ where: `${file}:${ln} (pushed)`, why: h.why });
+      for (const h of scanText(l.slice(1), list)) hits.push({ where: `commit ${commit} ${file}:${ln} (added)`, why: h.why });
     }
   }
+  if (commit) flush();
   return hits;
 }
 
@@ -134,9 +187,25 @@ function main() {
     console.log(ok ? 'privacy scan self-test: ok' : 'privacy scan self-test: FAILED');
     process.exit(ok ? 0 : 1);
   }
-  const { entries, path } = loadList();
-  const range = args[args.indexOf('--range') + 1];
-  const hits = [...scanTracked(entries), ...(args.includes('--range') && range ? scanRange(range, entries) : [])];
+  const list = loadList();
+  const { entries, path } = list;
+  const rangeAt = args.indexOf('--range');
+  const range = rangeAt >= 0 ? args[rangeAt + 1] : undefined;
+  if (args.includes('--require-list')) {
+    const problems = listProblems(list);
+    if (problems.length) {
+      for (const p of problems) console.error(`PRIVACY: ${p}`);
+      console.error('Nothing was pushed: the check cannot be trusted without its list.');
+      process.exit(1);
+    }
+  }
+  let hits;
+  try {
+    hits = range ? scanRange(range, entries) : scanTracked(entries);
+  } catch {
+    console.error('PRIVACY: git could not list the commits of this push; refusing (fail closed).');
+    process.exit(1);
+  }
   console.log(path ? `private list: ${entries.length} entries (content not shown)` : 'private list: none found (only the generic check ran)');
   if (hits.length) {
     for (const h of hits) console.error(`PRIVACY: ${h.where} - ${h.why}`);

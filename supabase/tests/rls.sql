@@ -3510,12 +3510,91 @@ begin
     if v_j->'entry'->>'account_basis' <> 'bank_delta' then raise exception 'FAIL % the first payment of the minute should be a bank_delta: %', v_check, v_j; end if;
     v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-p2', 'kind', 'spend', 'amount', 60000, 'currency', 'UZS',
       'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 285, 'as_of', '2030-01-10T12:00:00+05:00')));
-    if v_j->'entry'->>'account_basis' <> 'rate_estimate' or (v_j->>'balance_applied')::boolean is not false or v_j->>'balance_reason' <> 'same_minute_kept_first' then
-      raise exception 'FAIL % the second payment of the minute must be an estimate, first balance kept: %', v_check, v_j;
+    if v_j->'entry'->>'account_basis' <> 'rate_estimate' or (v_j->>'balance_applied')::boolean is not true or v_j->>'balance_reason' <> 'same_minute_replaced' then
+      raise exception 'FAIL % the second payment of the minute must be an estimate and its lower balance must replace the first: %', v_check, v_j;
     end if;
     reset role;
     select count(*) into v_cnt from public.money_entries where external_id in ('fx-p1', 'fx-p2') and account_basis = 'rate_estimate';
     if v_cnt <> 2 then raise exception 'FAIL % both same-minute payments must be estimates (%)', v_check, v_cnt; end if;
+    select b.amount into v_bal from public.money_balances b join public.money_accounts a on a.id = b.account_id
+     where a.last4 = '7009' and a.bank = 'fxbank' and a.currency = 'USD' and b.source = 'bank' order by b.as_of desc limit 1;
+    if v_bal <> 285 then raise exception 'FAIL % the current balance after two spends in one minute is % instead of 285', v_check, v_bal; end if;
+
+    -- ---- same minute, spends and incomes: every arrival order gives the right current balance and no false line
+    v_check := 'foreign_same_minute_orders';
+    for v_cnt in 1..4 loop
+      set local role service_role;
+      perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+      v_c := jsonb_build_object('bank', 'fxbank', 'last4', '70' || (20 + v_cnt)::text, 'currency', 'USD');
+      perform public.hq_fin_set_balance(v_c, 500, '2030-01-10T10:00:00+05:00', 'bank');
+      -- cnt 1: spend 10 (490) then spend 5 (485); cnt 2: the later mail (485) first, then the earlier (490)
+      -- cnt 3: income 10 (510) then income 5 (515); cnt 4: the later mail (515) first, then the earlier (510)
+      if v_cnt = 1 then
+        perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fo-1a', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 490)));
+        v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fo-1b', 'kind', 'spend', 'amount', 60000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 485)));
+        v_amt := 485;
+      elsif v_cnt = 2 then
+        perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fo-2b', 'kind', 'spend', 'amount', 60000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 485)));
+        v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fo-2a', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 490)));
+        v_amt := 485;
+      elsif v_cnt = 3 then
+        perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fo-3a', 'kind', 'income', 'amount', 120000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 510)));
+        v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fo-3b', 'kind', 'income', 'amount', 60000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 515)));
+        v_amt := 515;
+      else
+        perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fo-4b', 'kind', 'income', 'amount', 60000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 515)));
+        v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fo-4a', 'kind', 'income', 'amount', 120000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 510)));
+        v_amt := 515;
+      end if;
+      -- a third payment in a later minute: its balance is the next one
+      v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fo-' || v_cnt || 'c', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS', 'occurred_at', '2030-01-10T13:00:00+05:00', 'account', v_c,
+        'balance_after', jsonb_build_object('amount', v_amt - 10)));
+      if v_j->'entry'->>'account_basis' <> 'bank_delta' then raise exception 'FAIL % order % the third payment should be a bank_delta: %', v_check, v_cnt, v_j; end if;
+      reset role;
+      select b.amount into v_bal from public.money_balances b join public.money_accounts a on a.id = b.account_id
+       where a.last4 = '70' || (20 + v_cnt)::text and a.bank = 'fxbank' and a.currency = 'USD' and b.source = 'bank' and b.as_of = '2030-01-10T12:00:00+05:00';
+      if v_bal <> v_amt then raise exception 'FAIL % order %: the balance of the shared minute is % instead of %', v_check, v_cnt, v_bal, v_amt; end if;
+      set local role authenticated;
+      perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+      select count(*) into n from public.hq_money_to_sort() t join public.money_accounts a on a.id = t.account_id where a.last4 = '70' || (20 + v_cnt)::text and a.bank = 'fxbank';
+      if n <> 0 then raise exception 'FAIL % order %: % false lines to sort', v_check, v_cnt, n; end if;
+      reset role;
+    end loop;
+
+    -- mixed directions in one minute: the first balance is kept, flagged, and no line is drawn around it
+    v_check := 'foreign_same_minute_mixed';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_c := jsonb_build_object('bank', 'fxbank', 'last4', '7030', 'currency', 'USD');
+    perform public.hq_fin_set_balance(v_c, 500, '2030-01-10T10:00:00+05:00', 'bank');
+    perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fm-1', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 490)));
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fm-2', 'kind', 'income', 'amount', 60000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 495)));
+    if (v_j->>'balance_applied')::boolean is not false or v_j->>'balance_reason' <> 'same_minute_unsettled' then
+      raise exception 'FAIL % mixed directions must keep the first balance and flag it: %', v_check, v_j;
+    end if;
+    perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fm-3', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS', 'occurred_at', '2030-01-10T13:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 485)));
+    reset role;
+    select b.amount, b.settled::text into v_amt, v_text from public.money_balances b join public.money_accounts a on a.id = b.account_id
+     where a.last4 = '7030' and a.bank = 'fxbank' and a.currency = 'USD' and b.as_of = '2030-01-10T12:00:00+05:00';
+    if v_amt <> 490 or v_text <> 'false' then raise exception 'FAIL % the kept balance is % settled=%', v_check, v_amt, v_text; end if;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into n from public.hq_money_to_sort() t join public.money_accounts a on a.id = t.account_id where a.last4 = '7030' and a.bank = 'fxbank';
+    if n <> 0 then raise exception 'FAIL % % lines to sort around an unsettled balance', v_check, n; end if;
+    reset role;
+    -- the agent's own explicit balance settles the minute again
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_c := jsonb_build_object('bank', 'fxbank', 'last4', '7031', 'currency', 'USD');
+    perform public.hq_fin_set_balance(v_c, 500, '2030-01-10T10:00:00+05:00', 'bank');
+    perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fm-4', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 490)));
+    perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fm-5', 'kind', 'income', 'amount', 60000, 'currency', 'UZS', 'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 495)));
+    perform public.hq_fin_set_balance(v_c, 495, '2030-01-10T12:00:00+05:00', 'bank');
+    reset role;
+    if (select b.settled from public.money_balances b join public.money_accounts a on a.id = b.account_id
+         where a.last4 = '7031' and a.bank = 'fxbank' and a.currency = 'USD' and b.as_of = '2030-01-10T12:00:00+05:00') is not true then
+      raise exception 'FAIL % an explicit hq_fin_set_balance did not settle the minute', v_check;
+    end if;
 
     -- ---- a movement between the two balances forces the estimate (a transfer here)
     v_check := 'foreign_movement_between';
