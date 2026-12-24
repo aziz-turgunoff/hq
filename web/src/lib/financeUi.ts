@@ -1,6 +1,6 @@
 // Small pure helpers for the "My money" screen: the fixed starter categories, the second currency of a card, a new
 // account's fields, and what is really held in each currency. No I/O here.
-import type { AccountKind, Currency, MoneyAccount } from '../../../shared/types';
+import { CURRENCIES, type AccountKind, type Currency, type MoneyAccount } from '../../../shared/types';
 import type { TKey } from '../i18n';
 import type { BalanceView } from './finance';
 
@@ -57,7 +57,13 @@ export function holdingsOf(views: readonly (BalanceView | null)[]): { uzs: numbe
   return { uzs: Math.round(uzs * 100) / 100, usd: Math.round(usd * 100) / 100 };
 }
 
-export const otherCurrency = (c: Currency): Currency => (c === 'UZS' ? 'USD' : 'UZS');
+/** The tracked currencies a card has no account in yet (the list of currencies is CURRENCIES, nothing here counts to two). */
+export const missingCurrencies = (accounts: readonly Pick<MoneyAccount, 'currency'>[]): Currency[] => CURRENCIES.filter((c) => !accounts.some((a) => a.currency === c));
+
+/** "15 Dec, 18:59" in Tashkent time (the bank's own clock), whatever zone the browser is in. */
+export function whenText(iso: string, lang: string): string {
+  return new Intl.DateTimeFormat(lang === 'ru' ? 'ru-RU' : 'en-GB', { timeZone: 'Asia/Tashkent', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+}
 
 export interface NewAccountFields {
   name: string;
@@ -69,9 +75,9 @@ export interface NewAccountFields {
   tracking: MoneyAccount['tracking'];
 }
 
-/** The second-currency account of a card: same bank, bank name, name, last four, kind and tracking. */
-export function siblingFields(a: Pick<MoneyAccount, 'name' | 'bank' | 'bank_name' | 'kind' | 'currency' | 'last4' | 'tracking'>) {
-  return { name: a.name, bank: a.bank, bank_name: a.bank_name ?? null, kind: a.kind, currency: otherCurrency(a.currency), last4: a.last4, tracking: a.tracking };
+/** Another currency's account of the same card: same bank, bank name, name, last four, kind and tracking. */
+export function siblingFields(a: Pick<MoneyAccount, 'name' | 'bank' | 'bank_name' | 'kind' | 'last4' | 'tracking'>, currency: Currency) {
+  return { name: a.name, bank: a.bank, bank_name: a.bank_name ?? null, kind: a.kind, currency, last4: a.last4, tracking: a.tracking };
 }
 
 /** Form values to account fields: trimmed name, last four only when exactly four digits, tracked by hand. */

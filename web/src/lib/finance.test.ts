@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { MoneyAccount, MoneyBalance, MoneyEntry, MoneyTransfer } from '../../../shared/types';
-import { ageParts, balanceOf, changePct, changeTone, groupAccounts, kindTotals, operations, previousMonth, spendingByCategory, toSort, totalsOf } from './finance';
+import type { MoneyAccount, MoneyBalance, MoneyEntry, MoneySortLine, MoneyTransfer } from '../../../shared/types';
+import { accountEffect, ageParts, balanceOf, changePct, changeTone, groupAccounts, exchangeCandidates, kindTotals, lastBankConfirmed, operations, previousMonth, spendingByCategory, toSort, totalsOf } from './finance';
 
 const acc = (id: string, o: Partial<MoneyAccount> = {}): MoneyAccount => ({
   id, name: id, bank: 'Demo Bank', kind: 'card', currency: 'UZS', last4: null, tracking: 'hand', archived_at: null, created_at: '2026-12-01T00:00:00Z', ...o,
@@ -166,5 +166,59 @@ describe('toSort and operations', () => {
     expect(operations([e1, e2], [t1], { accountIds: null, type: 'transfer' }).map((o) => o.id)).toEqual(['t1']);
     expect(operations([e1, e2], [t1], { accountIds: null, type: 'income' }).map((o) => o.id)).toEqual(['e2']);
     expect(operations([e1, e2], [t1], { accountIds: new Set(['a2']), type: 'spend' })).toEqual([]);
+  });
+});
+
+describe('a so\u2019m payment taken from a dollar account (migration 016)', () => {
+  const usd = { id: 'usd', currency: 'USD' as const };
+  const snap = (amount: number, as_of: string, source: 'bank' | 'hand' = 'bank'): MoneyBalance =>
+    ({ id: `b-${as_of}`, account_id: 'usd', amount, as_of, source, created_by: null, created_at: as_of }) as MoneyBalance;
+  const pay = (over: Partial<MoneyEntry>): MoneyEntry =>
+    ({ id: 'e1', project_id: null, kind: 'spend', amount: 120000, currency: 'UZS', category: null, entry_date: '2030-01-10', usd_rate: 12000, paid_by: null, note: null,
+       account_id: 'usd', payee: 'Demo Shop', occurred_at: '2030-01-10T12:00:00+05:00', transfer_id: null, created_by: null, created_at: '2030-01-10T07:00:00Z',
+       account_amount: 10, account_basis: 'bank_delta', ...over }) as MoneyEntry;
+
+  it('moves the account by account_amount, not by the so\u2019m figure', () => {
+    const v = balanceOf(usd, [snap(1000, '2030-01-10T10:00:00+05:00')], [pay({})], []);
+    expect(v?.amount).toBe(990);
+    expect(v?.kind).toBe('estimate');
+  });
+  it('the balance of the same mail is the bank\u2019s figure, even when the entry is an estimate', () => {
+    const v = balanceOf(usd, [snap(990, '2030-01-10T12:00:00+05:00')], [pay({ account_basis: 'rate_estimate', account_amount: 9.5 })], []);
+    expect(v).toMatchObject({ amount: 990, kind: 'bank', movedSince: 0 });
+  });
+  it('spending counts the payment once, by its original so\u2019m amount', () => {
+    const s = spendingByCategory([pay({}), pay({ id: 'e2', account_amount: 5, account_basis: 'rate_estimate', amount: 60000 })], '2030-01', 12000);
+    expect(s.total).toBe(180000);
+  });
+  it('accountEffect tells a bank figure from an estimate and is null for an own-currency entry', () => {
+    expect(accountEffect(pay({}), 'USD')).toEqual({ amount: 10, currency: 'USD', basis: 'bank' });
+    expect(accountEffect(pay({ account_basis: 'rate_estimate' }), 'USD')?.basis).toBe('estimate');
+    expect(accountEffect(pay({ account_amount: null, account_basis: null }), 'UZS')).toBeNull();
+  });
+  it('lastBankConfirmed is the newest bank snapshot; a typed balance does not count', () => {
+    const rows = [snap(1, '2030-01-10T10:00:00+05:00'), snap(2, '2030-01-10T12:00:00+05:00'), snap(3, '2030-01-11T09:00:00+05:00', 'hand')];
+    expect(lastBankConfirmed('usd', rows)).toBe('2030-01-10T12:00:00+05:00');
+    expect(lastBankConfirmed('usd', [snap(3, '2030-01-11T09:00:00+05:00', 'hand')])).toBeNull();
+    expect(lastBankConfirmed('other', rows)).toBeNull();
+  });
+});
+
+describe('exchangeCandidates (to sort)', () => {
+  const acc = (id: string, currency: 'UZS' | 'USD', last4: string): MoneyAccount =>
+    ({ id, name: 'Demo Card', bank: 'demobank', bank_name: 'Demo Bank', kind: 'card', currency, last4, tracking: 'auto', archived_at: null, created_at: '2030-01-01T00:00:00Z', created_by: 'x' }) as MoneyAccount;
+  const accounts = [acc('uzs', 'UZS', '4417'), acc('usd', 'USD', '4417'), acc('o', 'USD', '9999')];
+  const line = (account_id: string, currency: 'UZS' | 'USD', diff: number, from = '2030-01-11T10:00:00+05:00', to = '2030-01-12T10:00:00+05:00') =>
+    ({ account_id, currency, from_as_of: from, to_as_of: to, expected: 0, actual: 0, diff }) as MoneySortLine;
+  it('pairs a fall in one currency with a rise in the other currency of the same card', () => {
+    const a = line('uzs', 'UZS', -1200000);
+    const b = line('usd', 'USD', 100);
+    expect(exchangeCandidates(a, [a, b], accounts)).toEqual([b]);
+  });
+  it('does not pair the same direction, another card, or windows that do not overlap', () => {
+    const a = line('uzs', 'UZS', -1200000);
+    expect(exchangeCandidates(a, [a, line('usd', 'USD', -5)], accounts)).toEqual([]);
+    expect(exchangeCandidates(a, [a, line('o', 'USD', 100)], accounts)).toEqual([]);
+    expect(exchangeCandidates(a, [a, line('usd', 'USD', 100, '2030-01-12T10:00:00+05:00', '2030-01-13T10:00:00+05:00')], accounts)).toEqual([]);
   });
 });

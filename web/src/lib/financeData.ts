@@ -1,6 +1,6 @@
 // Reads for "My money" (finance v1, migration 015). Owner only under RLS: anyone else gets empty lists.
 // Writes go through the owner functions of migration 015 (RLS still decides; anyone else is refused).
-import type { Currency, MoneyAccount, MoneyBalance, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
+import type { Currency, MoneyAccount, MoneyBalance, MoneyEntry, MoneySortLine, MoneyTransfer, Uuid } from '../../../shared/types';
 import type { NewAccountFields } from './financeUi';
 import { moneyFromRow } from './money';
 import { supabase } from './supabase';
@@ -14,6 +14,8 @@ export interface FinanceData {
   entries: MoneyEntry[];
   /** so'm per $1, the newest CBU rate we hold; null when none */
   rate: number | null;
+  /** Balance changes the recorded movements do not explain (migration 016); [] before that migration exists */
+  sort: MoneySortLine[];
 }
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -27,6 +29,16 @@ export async function loadFinance(): Promise<FinanceData> {
     supabase.from('usd_rates').select('rate').order('rate_date', { ascending: false }).limit(1),
   ]);
   for (const r of [acc, bal, tr, ent, rate]) if (r.error) throw new Error(`finance: ${r.error.message}`);
+  // the "to sort" function comes with migration 016: until then (or if it fails) the page simply has no such lines
+  let sort: MoneySortLine[] = [];
+  try {
+    const s = await supabase.rpc('hq_money_to_sort');
+    if (!s.error && Array.isArray(s.data)) {
+      sort = (s.data as Record<string, unknown>[]).map((r) => ({ ...(r as unknown as MoneySortLine), expected: Number(r.expected), actual: Number(r.actual), diff: Number(r.diff) }));
+    }
+  } catch {
+    sort = [];
+  }
   const rows = (x: { data: unknown }) => (x.data ?? []) as Record<string, unknown>[];
   return {
     accounts: rows(acc) as unknown as MoneyAccount[],
@@ -34,6 +46,7 @@ export async function loadFinance(): Promise<FinanceData> {
     transfers: rows(tr).map((t) => ({ ...(t as unknown as MoneyTransfer), from_amount: num(t.from_amount), to_amount: num(t.to_amount) })),
     entries: rows(ent).map(moneyFromRow),
     rate: num(rows(rate)[0]?.rate),
+    sort,
   };
 }
 
@@ -64,6 +77,16 @@ export async function entryToTransfer(entryId: Uuid, otherAccountId: Uuid, other
 /** Turns one side of a transfer back into a plain entry (the other side is dropped). */
 export async function transferToEntry(transferId: Uuid, side: 'from' | 'to', category: string | null, payee: string | null): Promise<void> {
   await call('hq_transfer_to_entry', { p_transfer: transferId, p_side: side, p_category: category, p_payee: payee });
+}
+
+/** Turns one "to sort" line into income or spending (a rise can only be income, a fall only spending). */
+export async function sortAsEntry(line: Pick<MoneySortLine, 'account_id' | 'to_as_of'>, kind: 'spend' | 'income', category: string | null): Promise<void> {
+  await call('hq_money_sort_as_entry', { p_account: line.account_id, p_to_as_of: line.to_as_of, p_kind: kind, p_category: category });
+}
+
+/** Marks two "to sort" lines of one card (one falls, one rises, two currencies) as ONE exchange between its currencies. */
+export async function sortAsExchange(a: Pick<MoneySortLine, 'account_id' | 'to_as_of'>, b: Pick<MoneySortLine, 'account_id' | 'to_as_of'>): Promise<void> {
+  await call('hq_money_sort_as_exchange', { p_a: a.account_id, p_a_as_of: a.to_as_of, p_b: b.account_id, p_b_as_of: b.to_as_of });
 }
 
 /** The owner's own typed balance (source 'hand'); the bank's figure only ever comes from the agent. */

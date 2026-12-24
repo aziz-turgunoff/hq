@@ -17,7 +17,7 @@ function num(v: unknown): number | null {
 
 /** PostgREST row → MoneyEntry. numeric columns may arrive as strings; a missing rate stays null. */
 export function moneyFromRow(row: Record<string, unknown>): MoneyEntry {
-  return { ...(row as unknown as MoneyEntry), amount: num(row.amount) ?? 0, usd_rate: num(row.usd_rate) };
+  return { ...(row as unknown as MoneyEntry), amount: num(row.amount) ?? 0, usd_rate: num(row.usd_rate), account_amount: num(row.account_amount), account_gap: num(row.account_gap) };
 }
 
 /**

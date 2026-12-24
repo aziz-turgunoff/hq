@@ -1,7 +1,7 @@
 // Pure rules behind "My money" (finance v1, migration 015): balances with their age, totals in so'm and
 // dollars, spending by category against last month, the To sort list and the operations list.
 // No React, no network. A balance is never presented as the bank's figure when it is an estimate.
-import type { Currency, DateString, MoneyAccount, MoneyBalance, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
+import type { Currency, DateString, MoneyAccount, MoneyBalance, MoneyEntry, MoneySortLine, MoneyTransfer, Uuid } from '../../../shared/types';
 
 export type BalanceKind = 'bank' | 'hand' | 'estimate';
 
@@ -51,7 +51,9 @@ export function balanceOf(
   let moved = 0;
   for (const e of entries) {
     if (e.account_id !== account.id || ts(entryAt(e)) <= since) continue;
-    delta += e.kind === 'income' ? Number(e.amount) : -Number(e.amount);
+    // a so'm payment taken from a dollar account moves the account by account_amount, not by the so'm figure
+    const own = Number(e.account_amount ?? e.amount);
+    delta += e.kind === 'income' ? own : -own;
     moved += 1;
   }
   for (const t of transfers) {
@@ -306,4 +308,45 @@ export function operations(
     }
   }
   return out.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+}
+
+// ------------------------------------------------------------------ foreign-currency payments, to sort, confirmation (016)
+
+/** When the bank last confirmed this account's balance (newest bank snapshot), or null when it never did. */
+export function lastBankConfirmed(accountId: Uuid, balances: readonly MoneyBalance[]): string | null {
+  let best: string | null = null;
+  for (const b of balances) {
+    if (b.account_id !== accountId || b.source !== 'bank') continue;
+    if (best === null || ts(b.as_of) > ts(best)) best = b.as_of;
+  }
+  return best;
+}
+
+/**
+ * What an entry did to ITS ACCOUNT when that is another figure than the one on the entry: a so'm payment taken from
+ * a dollar account. `bank` = known from the bank's own balance change, `estimate` = converted at the rate (never
+ * to be shown as a bank figure). null for an entry in the account's own currency.
+ */
+export function accountEffect(e: Pick<MoneyEntry, 'account_amount' | 'account_basis'>, accountCurrency: Currency): { amount: number; currency: Currency; basis: 'bank' | 'estimate' } | null {
+  if (e.account_amount === null || e.account_amount === undefined || !e.account_basis) return null;
+  return { amount: Number(e.account_amount), currency: accountCurrency, basis: e.account_basis === 'bank_delta' ? 'bank' : 'estimate' };
+}
+
+/**
+ * Lines of the "to sort" list that can be paired as ONE exchange with `line`: same card (bank + last four), another
+ * currency, the opposite direction, and the two windows overlap. An exchange looks like a minus on one currency and
+ * a plus on the other; it is neither spending nor income.
+ */
+export function exchangeCandidates(line: MoneySortLine, lines: readonly MoneySortLine[], accounts: readonly MoneyAccount[]): MoneySortLine[] {
+  const acc = new Map(accounts.map((a) => [a.id, a]));
+  const mine = acc.get(line.account_id);
+  if (!mine || !mine.last4) return [];
+  const card = `${(mine.bank ?? '').toLowerCase()}|${mine.last4}`;
+  return lines.filter((o) => {
+    if (o === line || o.account_id === line.account_id || o.currency === line.currency) return false;
+    const a = acc.get(o.account_id);
+    if (!a || !a.last4 || `${(a.bank ?? '').toLowerCase()}|${a.last4}` !== card) return false;
+    if (Math.sign(o.diff) === Math.sign(line.diff)) return false;
+    return Math.min(ts(o.to_as_of), ts(line.to_as_of)) > Math.max(ts(o.from_as_of), ts(line.from_as_of));
+  });
 }

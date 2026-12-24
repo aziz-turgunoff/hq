@@ -140,11 +140,34 @@ export interface MoneyEntry {
   occurred_at?: Timestamp | null;
   /** Set on a transfer's fee entry */
   transfer_id?: Uuid | null;
+  /**
+   * Migration 016: only when the entry's currency differs from its account's (a so'm payment taken from a dollar
+   * account): the amount in the ACCOUNT's currency and how it is known. `amount`/`currency` stay the bank's own figure.
+   */
+  account_amount?: number | null;
+  /** bank_delta = from the change of the bank balance; rate_estimate = converted at the CBU rate (an estimate) */
+  account_basis?: AccountBasis | null;
+  /** relative difference between the two ways of knowing it (recorded to tune the tolerance) */
+  account_gap?: number | null;
   created_by: Uuid | null;
   created_at: Timestamp;
 }
 
 export type AccountKind = 'card' | 'cash' | 'savings';
+
+export type AccountBasis = 'bank_delta' | 'rate_estimate';
+
+/** One line of hq_money_to_sort(): the bank balance of an account changed by more than its recorded movements explain. */
+export interface MoneySortLine {
+  account_id: Uuid;
+  currency: Currency;
+  from_as_of: Timestamp;
+  to_as_of: Timestamp;
+  expected: number;
+  actual: number;
+  /** actual - expected: > 0 money came in unexplained, < 0 money went out unexplained */
+  diff: number;
+}
 
 /** A card, cash pot or savings pot (migration 015). One card with two currencies = two accounts. */
 export interface MoneyAccount {

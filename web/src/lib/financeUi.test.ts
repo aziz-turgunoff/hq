@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MoneyAccount } from '../../../shared/types';
 import { formatMoney, formatMoneyExact } from './money';
-import { STARTER_CATEGORIES, categoryChoices, holdingsOf, siblingFields, otherCurrency, newAccountFields } from './financeUi';
+import { STARTER_CATEGORIES, categoryChoices, holdingsOf, siblingFields, missingCurrencies, newAccountFields, whenText } from './financeUi';
 import type { BalanceView } from './finance';
 import { parseAmount } from './today';
 
@@ -69,12 +69,18 @@ describe('holdingsOf: what he really holds in each currency', () => {
 const card: MoneyAccount = { id: 'a1', name: 'Demo Card', bank: 'demobank', bank_name: 'Demo Bank', kind: 'card', currency: 'UZS', last4: '4417', tracking: 'auto', archived_at: null, created_at: '2026-12-24T00:00:00Z' } as MoneyAccount;
 
 describe('the second currency of a card', () => {
-  it('is the other currency', () => {
-    expect(otherCurrency('UZS')).toBe('USD');
-    expect(otherCurrency('USD')).toBe('UZS');
+  it('is offered for every tracked currency the card has no account in', () => {
+    expect(missingCurrencies([{ currency: 'UZS' }])).toEqual(['USD']);
+    expect(missingCurrencies([{ currency: 'USD' }])).toEqual(['UZS']);
+    expect(missingCurrencies([{ currency: 'UZS' }, { currency: 'USD' }])).toEqual([]);
+    expect(missingCurrencies([])).toEqual(['UZS', 'USD']);
+  });
+  it('shows the bank time in Tashkent, whatever the browser zone', () => {
+    expect(whenText('2030-01-10T12:00:00+05:00', 'en')).toMatch(/10 Jan.*12:00/);
+    expect(whenText('2030-01-10T07:00:00Z', 'en')).toMatch(/10 Jan.*12:00/);
   });
   it('copies bank, bank name, name, last four, kind and tracking, changes only the currency', () => {
-    expect(siblingFields(card)).toEqual({ name: 'Demo Card', bank: 'demobank', bank_name: 'Demo Bank', kind: 'card', currency: 'USD', last4: '4417', tracking: 'auto' });
+    expect(siblingFields(card, 'USD')).toEqual({ name: 'Demo Card', bank: 'demobank', bank_name: 'Demo Bank', kind: 'card', currency: 'USD', last4: '4417', tracking: 'auto' });
   });
 });
 

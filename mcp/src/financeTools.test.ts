@@ -111,6 +111,25 @@ describe('input shapes', () => {
     expect(s.safeParse({ ...ok, kind: 'transfer' }).success).toBe(false);
     expect(s.safeParse({ ...ok, external_id: '' }).success).toBe(false);
   });
+  it('a so\u2019m payment on a dollar account carries balance_after and goes to the database as given (migration 016)', async () => {
+    const s = shape('hq_record_payment');
+    const usdCard = { bank: 'demobank', last4: '4417', currency: 'USD' };
+    const pay = { external_id: 'm9', account: usdCard, kind: 'spend', amount: 120000, currency: 'UZS', occurred_at: AT, shop: 'Demo Shop', balance_after: { amount: 990, as_of: AT } };
+    expect(s.safeParse(pay).success).toBe(true);
+    expect(s.safeParse({ ...pay, balance_after: { as_of: AT } }).success).toBe(false); // the amount is needed
+    expect(s.safeParse({ ...pay, balance_after: { amount: Number.NaN } }).success).toBe(false);
+    const { db, calls } = recorder({ rpc: { hq_fin_record_payment: { data: { ok: 1 } } } });
+    await tool('hq_record_payment').run(ctxOf(db), s.parse(pay));
+    expect(rpcArgs(calls, 'hq_fin_record_payment')).toEqual({ p: pay });
+  });
+  it('another currency is not cut off by the schema: the database refuses it with a reason', async () => {
+    const s = shape('hq_record_payment');
+    const eur = { external_id: 'm10', account: CARD, kind: 'spend', amount: 10, currency: 'EUR', occurred_at: AT };
+    expect(s.safeParse(eur).success).toBe(true);
+    expect(s.safeParse({ ...eur, currency: 'euro' }).success).toBe(false);
+    const { db } = recorder({ rpc: { hq_fin_record_payment: { error: { message: 'bad_currency', code: 'P0001', details: 'currency EUR is not tracked; only UZS and USD accounts exist' } } } });
+    await expect(tool('hq_record_payment').run(ctxOf(db), s.parse(eur))).rejects.toThrow(/bad_currency/);
+  });
   it('a transfer may carry one side only, a fee with an optional currency', () => {
     const s = shape('hq_record_transfer');
     expect(s.safeParse({ external_id: 't', from: CARD, from_amount: 100500, occurred_at: AT }).success).toBe(true);

@@ -12,8 +12,11 @@ import {
   balanceOf,
   changePct,
   changeTone,
+  accountEffect,
+  exchangeCandidates,
   groupAccounts,
   kindTotals,
+  lastBankConfirmed,
   monthOf,
   operations,
   spendingByCategory,
@@ -25,13 +28,14 @@ import {
   type OpFilter,
 } from '../lib/finance';
 import type { FinanceData } from '../lib/financeData';
-import { holdingsOf } from '../lib/financeUi';
+import { holdingsOf, whenText } from '../lib/financeUi';
 // My money shows tiyin; the Projects screen keeps whole so'm
 import { formatMoneyExact as formatMoney, somUnit } from '../lib/money';
 import { shortDay } from '../lib/taskLabels';
 import { monthLabel } from '../screens/Money';
 import { Button, Card, Icon, ListGroup, ListRow, SegmentedControl, Select, Tag, useToast } from '../ui';
-import { AddAccountSheet, BalanceSheet, EntrySheet, TransferSheet } from './FinanceSheets';
+import type { MoneySortLine } from '../../../shared/types';
+import { AddAccountSheet, BalanceSheet, EntrySheet, SortSheet, TransferSheet } from './FinanceSheets';
 
 const OPS_SHOWN = 5;
 const SORT_SHOWN = 5;
@@ -47,7 +51,7 @@ function cardLabel(a: MoneyAccount, multi: boolean): string {
   return [a.name, a.last4 ? `·${a.last4}` : null, multi ? a.currency : null].filter(Boolean).join(' ');
 }
 
-function BalanceLine({ account, view, now }: { account: MoneyAccount; view: BalanceView | null; now: Date }) {
+function BalanceLine({ account, view, now, confirmed }: { account: MoneyAccount; view: BalanceView | null; now: Date; confirmed: string | null }) {
   const lang = getLang();
   if (!view) {
     return (
@@ -67,6 +71,9 @@ function BalanceLine({ account, view, now }: { account: MoneyAccount; view: Bala
       <span className="money-amount-sub">
         {tag} · {ageText(view.asOf, now)}
       </span>
+      {view.kind !== 'bank' && account.tracking === 'auto' && (
+        <span className="money-amount-sub">{confirmed ? t('fin.confirmedBank', { when: ageText(confirmed, now) }) : t('fin.neverConfirmed')}</span>
+      )}
     </span>
   );
 }
@@ -78,6 +85,7 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
   const [editTransfer, setEditTransfer] = useState<MoneyTransfer | null>(null);
   const [editBalance, setEditBalance] = useState<readonly MoneyAccount[] | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [editSort, setEditSort] = useState<MoneySortLine | null>(null);
   const saved = (message: string) => {
     setEditEntry(null);
     setEditTransfer(null);
@@ -182,6 +190,8 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
     const a = e.account_id ? accountById.get(e.account_id) : undefined;
     const spend = e.kind === 'spend';
     const fee = !!e.transfer_id;
+    // a so'm payment taken from a dollar account: what it did to that account, and whether the bank said so
+    const effect = a ? accountEffect(e, a.currency) : null;
     return (
       <ListRow
         key={o.id}
@@ -196,6 +206,13 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
         trailing={
           <span className="money-amount">
             <span className={spend ? 'money-amount-main tnum' : 'money-amount-main is-income tnum'}>{money(e)}</span>
+            {effect && (
+              <span className="money-amount-sub tnum">
+                {effect.basis === 'estimate'
+                  ? t('fin.effectEstimate', { amount: formatMoney(effect.amount, effect.currency, lang) })
+                  : t('fin.effectBank', { amount: formatMoney(effect.amount, effect.currency, lang) })}
+              </span>
+            )}
           </span>
         }
       />
@@ -218,7 +235,7 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
         trailing={
           <span className="fin-bals">
             {g.accounts.map((a) => (
-              <BalanceLine key={a.id} account={a} view={views.get(a.id) ?? null} now={now} />
+              <BalanceLine key={a.id} account={a} view={views.get(a.id) ?? null} now={now} confirmed={lastBankConfirmed(a.id, data.balances)} />
             ))}
           </span>
         }
@@ -269,6 +286,25 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
       </div>
 
       <div className="money-main">
+        {data.sort.length > 0 && (
+          <ListGroup header={`${t('fin.unexplained')} · ${data.sort.length}`} footer={t('fin.unexplainedHint')} className="money-entries fin-sort">
+            {data.sort.map((l) => {
+              const a = accountById.get(l.account_id);
+              return (
+                <ListRow
+                  key={`${l.account_id}|${l.to_as_of}`}
+                  onClick={() => setEditSort(l)}
+                  icon="info"
+                  iconColor="var(--warning, var(--tint))"
+                  title={a ? cardLabel(a, multi(a)) : t('fin.unknownSide')}
+                  subtitle={t('fin.unexplainedWhen', { from: whenText(l.from_as_of, lang), to: whenText(l.to_as_of, lang) })}
+                  trailing={<span className="money-amount-main tnum">{formatMoney(l.diff, l.currency, lang, { sign: l.diff < 0 ? '-' : '+' })}</span>}
+                />
+              );
+            })}
+          </ListGroup>
+        )}
+
         {sortList.length > 0 && (
           <ListGroup header={`${t('fin.toSort')} · ${sortList.length}`} footer={t('fin.toSortHint')} className="money-entries fin-sort">
             {sortShown.map((e) => {
@@ -387,8 +423,16 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
       </div>
       <EntrySheet entry={editEntry} accounts={data.accounts} categories={categories} onClose={() => setEditEntry(null)} onSaved={saved} />
       <TransferSheet transfer={editTransfer} accounts={data.accounts} onClose={() => setEditTransfer(null)} onSaved={saved} />
-      <BalanceSheet accounts={editBalance} onClose={() => setEditBalance(null)} onSaved={saved} />
+      <BalanceSheet accounts={editBalance} balances={data.balances} now={now} onClose={() => setEditBalance(null)} onSaved={saved} />
       <AddAccountSheet open={addOpen} onClose={() => setAddOpen(false)} onSaved={saved} />
+      <SortSheet
+        line={editSort}
+        accounts={data.accounts}
+        candidates={editSort ? exchangeCandidates(editSort, data.sort, data.accounts) : []}
+        categories={categories}
+        onClose={() => setEditSort(null)}
+        onSaved={saved}
+      />
     </div>
   );
 }

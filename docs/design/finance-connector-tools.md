@@ -21,12 +21,28 @@ unknown the tool refuses; it never guesses.
   transfer end, never has a balance, and is left out of the totals.
 
 ## Tools
-1. `hq_record_payment { external_id, account, kind: "spend"|"income", amount, currency?, occurred_at, shop, balance_after? }`
-   -> `{ entry, category | null, created_account, already_existed, balance: {applied, reason?} }`.
-   `account.currency` is the currency of the balance; `currency` (default: the same) is the currency of the amount.
-   In this test version they must be equal; a different pair is refused (`currency_mismatch`) until a real mail shows
-   how the bank reports it. Category comes from the shop memory; null -> "To sort". A repeat (`already_existed`) never
-   touches the balance.
+1. `hq_record_payment { external_id, account, kind: "spend"|"income", amount, currency?, occurred_at, shop, balance_after?: {amount, as_of?} }`
+   -> `{ entry, category | null, created_account, already_existed, balance_applied, balance_reason? }`.
+   `account.currency` is the currency of the account (the one the "Dostupno" balance is in). `amount`/`currency` are the
+   payment exactly as the mail shows it and may be the OTHER tracked currency (UZS <-> USD; migration 016). Then
+   `entry.amount/currency` stay the bank's own figure and the entry also carries
+   * `account_amount`: what the account lost or gained, in the account's currency;
+   * `account_basis`: `bank_delta` (learned from the change of the bank balance: `balance_after` sent, a previous bank
+     balance exists, nothing else moved the account in between, and the result is within the 5 % band of the rate
+     estimate) or `rate_estimate` (converted at the CBU rate; shown as an estimate, never as a bank figure);
+   * `account_gap`: relative difference between the two ways of knowing it, recorded to tune the band.
+   `balance_after` (the balance the SAME mail shows, in the account currency) is always saved as the bank's figure, also
+   when the entry is only an estimate. Order rules: a mail older than the newest bank balance never replaces it
+   (`balance_applied: false, balance_reason: "older_than_current"`) and never becomes a `bank_delta`; two payments in
+   the same minute are both estimates and the first balance is kept (`"same_minute_kept_first"`); a later movement
+   that lands inside an earlier `bank_delta`'s window turns that one into an estimate. Calls on one account are
+   serialised, so two at once give the same result as one after the other.
+   Another currency than UZS/USD is refused (`bad_currency`, with the reason); an unavailable CBU rate is
+   `rate_unavailable`. Category comes from the shop memory; null -> "To sort". A repeat (`already_existed`) never
+   touches the balance or the entry.
+   Balance changes the recorded movements do not explain are never guessed: they appear in Azizbek's list "Unexplained
+   balance changes" (`hq_money_to_sort()`), and he marks them as income, spending, or one exchange. They are never
+   counted as spending by themselves.
 2. `hq_set_balance { account, amount, as_of, source: "bank" }` -> `{ applied, reason? }`. Newest time wins: older than the
    newest stored bank balance -> `applied: false, reason: "older_than_current"`. At EQUAL time the later call wins
    (the bank gives no seconds; Aziz SI sends same-minute mails in the order in which the balances add up).

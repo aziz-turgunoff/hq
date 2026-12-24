@@ -3113,13 +3113,19 @@ begin
     exception when others then ok := false; v_text := sqlerrm;
     end;
     if ok or v_text <> 'conflict' then raise exception 'FAIL % a repeat with another amount was not refused (%)', v_check, v_text; end if;
+    -- 016: a payment in the other tracked currency is accepted with an estimate; an untracked currency is refused
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-pay-2', 'kind', 'spend', 'amount', 5, 'currency', 'USD',
+      'occurred_at', '2026-12-20T10:16:00+05:00', 'shop', 'Netflix', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS')));
+    if v_j->'entry'->>'account_basis' <> 'rate_estimate' or (v_j->'entry'->>'account_amount')::numeric <= 0 then
+      raise exception 'FAIL % a dollar payment on a so''m account was not saved as an estimate: %', v_check, v_j;
+    end if;
     begin
-      perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-pay-2', 'kind', 'spend', 'amount', 5, 'currency', 'USD',
+      perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-pay-2b', 'kind', 'spend', 'amount', 5, 'currency', 'EUR',
         'occurred_at', '2026-12-20T10:16:00+05:00', 'shop', 'Netflix', 'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417', 'currency', 'UZS')));
       ok := true;
     exception when others then ok := false; v_text := sqlerrm;
     end;
-    if ok or v_text <> 'currency_mismatch' then raise exception 'FAIL % another payment currency was not refused (%)', v_check, v_text; end if;
+    if ok or v_text <> 'bad_currency' then raise exception 'FAIL % an untracked payment currency was not refused (%)', v_check, v_text; end if;
     -- the category set for a shop is used for the next payment of that shop
     perform public.hq_fin_set_category(null, 'korzinka', 'Groceries');
     v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fin-pay-3', 'kind', 'spend', 'amount', 10000,
@@ -3366,6 +3372,259 @@ begin
       'account', jsonb_build_object('bank', 'agentbank', 'last4', '4417'), 'from', jsonb_build_object('amount', 1215000, 'currency', 'UZS'),
       'to', jsonb_build_object('amount', 100, 'currency', 'USD')));
     if (v_j->>'already_existed')::boolean is not true then raise exception 'FAIL % exchange repeat: %', v_check, v_j; end if;
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+  end;
+
+  -- ======================================================================== 016: a payment from another currency's account
+  -- Invented data only. The entry keeps the bank's figure (so'm) and gets account_amount in the account's currency:
+  -- bank_delta (balance difference, inside the band) or rate_estimate. The balance of the same mail is the bank's.
+  declare
+    v_c    jsonb;
+    v_j    jsonb;
+    v_acc  uuid;
+    v_acc2 uuid;
+    v_id   uuid;
+    v_basis text;
+    v_amt  numeric;
+    v_gap  numeric;
+    v_bal  numeric;
+    v_cnt  integer;
+  begin
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+    update public.people set created_at = '1970-01-01' where id = p_owner;
+    insert into public.usd_rates (rate_date, rate) values ('2030-01-01', 12000) on conflict (rate_date) do update set rate = 12000;
+
+    -- ---- the rules on the entry itself
+    v_check := 'foreign_entry_rules';
+    insert into public.money_accounts (id, name, bank, kind, currency, last4, tracking, created_by)
+    values ('e0000000-0000-4000-8000-000000000160', 'FXTEST usd', 'fxbank', 'card', 'USD', '7000', 'auto', p_owner);
+    begin
+      insert into public.money_entries (project_id, kind, amount, currency, entry_date, created_by, account_id)
+      values (null, 'spend', 120000, 'UZS', '2030-01-02', p_owner, 'e0000000-0000-4000-8000-000000000160');
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % so''m on a dollar account without account_amount was accepted', v_check; end if;
+    begin
+      insert into public.money_entries (project_id, kind, amount, currency, entry_date, created_by, account_id, account_amount, account_basis)
+      values (null, 'spend', 5, 'USD', '2030-01-02', p_owner, 'e0000000-0000-4000-8000-000000000160', 5, 'rate_estimate');
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % account_amount on an entry in the account currency was accepted', v_check; end if;
+    begin
+      insert into public.money_entries (project_id, kind, amount, currency, entry_date, created_by, account_id, account_amount)
+      values (null, 'spend', 120000, 'UZS', '2030-01-02', p_owner, 'e0000000-0000-4000-8000-000000000160', 10);
+      ok := true;
+    exception when check_violation then ok := false;
+    end;
+    if ok then raise exception 'FAIL % account_amount without a basis was accepted', v_check; end if;
+    insert into public.money_entries (project_id, kind, amount, currency, entry_date, created_by, account_id, account_amount, account_basis)
+    values (null, 'spend', 120000, 'UZS', '2030-01-02', p_owner, 'e0000000-0000-4000-8000-000000000160', 10, 'rate_estimate');
+    delete from public.money_entries where account_id = 'e0000000-0000-4000-8000-000000000160';
+    delete from public.money_accounts where id = 'e0000000-0000-4000-8000-000000000160';
+
+    -- ---- bank_delta, estimate, band, retry
+    v_check := 'foreign_payment_basis';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_c := jsonb_build_object('bank', 'fxbank', 'bank_name', 'Demo Bank', 'last4', '7007', 'currency', 'USD');
+    perform public.hq_fin_set_balance(v_c, 1000, '2030-01-10T10:00:00+05:00', 'bank');
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-1', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'shop', 'DEMO SHOP', 'account', v_c, 'balance_after', jsonb_build_object('amount', 990, 'as_of', '2030-01-10T12:00:00+05:00')));
+    if v_j->'entry'->>'account_basis' <> 'bank_delta' or (v_j->'entry'->>'account_amount')::numeric <> 10 or (v_j->>'balance_applied')::boolean is not true
+       or (v_j->'entry'->>'amount')::numeric <> 120000 or v_j->'entry'->>'currency' <> 'UZS' then
+      raise exception 'FAIL % first payment should be a bank_delta of 10: %', v_check, v_j;
+    end if;
+    -- out of the band: the entry is an estimate, the balance is still the bank's
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-2', 'kind', 'spend', 'amount', 60000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T13:00:00+05:00', 'shop', 'DEMO SHOP', 'account', v_c, 'balance_after', jsonb_build_object('amount', 984, 'as_of', '2030-01-10T13:00:00+05:00')));
+    if v_j->'entry'->>'account_basis' <> 'rate_estimate' or (v_j->'entry'->>'account_amount')::numeric <> 5
+       or (v_j->'entry'->>'account_gap')::numeric <> 0.2 or (v_j->>'balance_applied')::boolean is not true then
+      raise exception 'FAIL % out-of-band payment should be an estimate of 5 with gap 0.2: %', v_check, v_j;
+    end if;
+    -- inside the band: bank_delta again, the gap is recorded
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-3', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T14:00:00+05:00', 'shop', 'DEMO SHOP', 'account', v_c, 'balance_after', jsonb_build_object('amount', 974.2, 'as_of', '2030-01-10T14:00:00+05:00')));
+    if v_j->'entry'->>'account_basis' <> 'bank_delta' or (v_j->'entry'->>'account_amount')::numeric <> 9.8 or (v_j->'entry'->>'account_gap')::numeric <> -0.02 then
+      raise exception 'FAIL % in-band payment should be a bank_delta of 9.80 with gap -0.02: %', v_check, v_j;
+    end if;
+    -- a retry changes nothing
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-1', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'shop', 'DEMO SHOP', 'account', v_c, 'balance_after', jsonb_build_object('amount', 990, 'as_of', '2030-01-10T12:00:00+05:00')));
+    if (v_j->>'already_existed')::boolean is not true or v_j->'entry'->>'account_basis' <> 'bank_delta' then
+      raise exception 'FAIL % a retry changed or lost the payment: %', v_check, v_j;
+    end if;
+    reset role;
+    select count(*) into v_cnt from public.money_balances b join public.money_accounts a on a.id = b.account_id where a.last4 = '7007' and a.bank = 'fxbank';
+    if v_cnt <> 4 then raise exception 'FAIL % expected 4 balances (1 typed by the bank + 3 mails), found %', v_check, v_cnt; end if;
+    select count(*) into v_cnt from public.money_entries where external_id in ('fx-1', 'fx-2', 'fx-3');
+    if v_cnt <> 3 then raise exception 'FAIL % a retry saved a second entry (%)', v_check, v_cnt; end if;
+
+    -- ---- a so'm payment from the so'm side is as before (no account_amount, no basis)
+    v_check := 'foreign_same_currency_unchanged';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-u1', 'kind', 'spend', 'amount', 50000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T15:00:00+05:00', 'shop', 'DEMO SHOP', 'account', jsonb_build_object('bank', 'fxbank', 'last4', '7007', 'currency', 'UZS'),
+      'balance_after', jsonb_build_object('amount', 4000000, 'as_of', '2030-01-10T15:00:00+05:00')));
+    if v_j->'entry'->'account_amount' <> 'null'::jsonb or v_j->'entry'->'account_basis' <> 'null'::jsonb then
+      raise exception 'FAIL % a same-currency payment got an account_amount: %', v_check, v_j;
+    end if;
+    -- one card, two accounts, no double: the dollar account found above is the same one
+    reset role;
+    select count(*) into v_cnt from public.money_accounts where bank = 'fxbank' and last4 = '7007';
+    if v_cnt <> 2 then raise exception 'FAIL % the card should have exactly 2 accounts, found %', v_check, v_cnt; end if;
+
+    -- ---- reversed order: the newer mail first, then the older one
+    v_check := 'foreign_reversed_order';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_c := jsonb_build_object('bank', 'fxbank', 'last4', '7008', 'currency', 'USD');
+    perform public.hq_fin_set_balance(v_c, 500, '2030-01-10T10:00:00+05:00', 'bank');
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-c', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 490, 'as_of', '2030-01-10T12:00:00+05:00')));
+    if v_j->'entry'->>'account_basis' <> 'bank_delta' then raise exception 'FAIL % the newer mail alone should be a bank_delta: %', v_check, v_j; end if;
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-b', 'kind', 'spend', 'amount', 12000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T11:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 499, 'as_of', '2030-01-10T11:00:00+05:00')));
+    if v_j->'entry'->>'account_basis' <> 'rate_estimate' or (v_j->>'balance_applied')::boolean is not false or v_j->>'balance_reason' <> 'older_than_current' then
+      raise exception 'FAIL % the older mail must be an estimate and must not replace the newer balance: %', v_check, v_j;
+    end if;
+    reset role;
+    select account_basis into v_basis from public.money_entries where external_id = 'fx-c';
+    if v_basis <> 'rate_estimate' then raise exception 'FAIL % the newer bank_delta was not downgraded by the older movement inside its window (%)', v_check, v_basis; end if;
+    select b.amount into v_bal from public.money_balances b join public.money_accounts a on a.id = b.account_id
+     where a.last4 = '7008' and a.bank = 'fxbank' and a.currency = 'USD' order by b.as_of desc limit 1;
+    if v_bal <> 490 then raise exception 'FAIL % the newest bank balance was replaced (%)', v_check, v_bal; end if;
+
+    -- ---- two payments in the same minute fall back to the estimate
+    v_check := 'foreign_same_minute';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_c := jsonb_build_object('bank', 'fxbank', 'last4', '7009', 'currency', 'USD');
+    perform public.hq_fin_set_balance(v_c, 300, '2030-01-10T10:00:00+05:00', 'bank');
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-p1', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 290, 'as_of', '2030-01-10T12:00:00+05:00')));
+    if v_j->'entry'->>'account_basis' <> 'bank_delta' then raise exception 'FAIL % the first payment of the minute should be a bank_delta: %', v_check, v_j; end if;
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-p2', 'kind', 'spend', 'amount', 60000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 285, 'as_of', '2030-01-10T12:00:00+05:00')));
+    if v_j->'entry'->>'account_basis' <> 'rate_estimate' or (v_j->>'balance_applied')::boolean is not false or v_j->>'balance_reason' <> 'same_minute_kept_first' then
+      raise exception 'FAIL % the second payment of the minute must be an estimate, first balance kept: %', v_check, v_j;
+    end if;
+    reset role;
+    select count(*) into v_cnt from public.money_entries where external_id in ('fx-p1', 'fx-p2') and account_basis = 'rate_estimate';
+    if v_cnt <> 2 then raise exception 'FAIL % both same-minute payments must be estimates (%)', v_check, v_cnt; end if;
+
+    -- ---- a movement between the two balances forces the estimate (a transfer here)
+    v_check := 'foreign_movement_between';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_c := jsonb_build_object('bank', 'fxbank', 'last4', '7012', 'currency', 'USD');
+    perform public.hq_fin_set_balance(v_c, 200, '2030-01-10T10:00:00+05:00', 'bank');
+    perform public.hq_fin_record_transfer(jsonb_build_object('external_id', 'fx-tr1', 'occurred_at', '2030-01-10T11:00:00+05:00',
+      'from', jsonb_build_object('bank', 'fxbank', 'last4', '7012', 'currency', 'USD'), 'from_amount', 1,
+      'to', jsonb_build_object('last4', '7013', 'currency', 'USD'), 'to_amount', 1), 'none');
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-m1', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 190, 'as_of', '2030-01-10T12:00:00+05:00')));
+    if v_j->'entry'->>'account_basis' <> 'rate_estimate' then raise exception 'FAIL % a transfer in the window must force the estimate: %', v_check, v_j; end if;
+
+    -- ---- other currencies are refused with a reason
+    v_check := 'foreign_other_currency_refused';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    begin
+      perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-eur', 'kind', 'spend', 'amount', 10, 'currency', 'EUR',
+        'occurred_at', '2030-01-10T16:00:00+05:00', 'account', jsonb_build_object('bank', 'fxbank', 'last4', '7007', 'currency', 'USD')));
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'bad_currency' then raise exception 'FAIL % a EUR payment was not refused (%)', v_check, v_text; end if;
+    begin
+      perform public.hq_fin_set_balance(jsonb_build_object('bank', 'fxbank', 'last4', '7014', 'currency', 'EUR'), 5, '2030-01-10T16:00:00+05:00', 'bank');
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'bad_currency' then raise exception 'FAIL % a EUR account was not refused (%)', v_check, v_text; end if;
+
+    -- ---- to sort: what the balances do not explain; the owner decides; others see nothing
+    v_check := 'foreign_to_sort';
+    reset role;
+    -- card 7007 dollars: only fx-2 (estimate 5, balance fell by 6) leaves a difference of -1.00
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*), min(diff) into v_cnt, v_amt from public.hq_money_to_sort() t join public.money_accounts a on a.id = t.account_id where a.last4 = '7007' and a.currency = 'USD';
+    if v_cnt <> 1 or v_amt <> -1.00 then raise exception 'FAIL % card 7007 should have one line of -1.00 (% lines, %)', v_check, v_cnt, v_amt; end if;
+    -- an income without a mail: a rise on card 7010
+    reset role;
+    insert into public.money_accounts (id, name, bank, kind, currency, last4, tracking, created_by)
+    values ('e0000000-0000-4000-8000-000000000161', 'FXTEST top-up', 'fxbank', 'card', 'USD', '7010', 'auto', p_owner),
+           ('e0000000-0000-4000-8000-000000000162', 'FXTEST exch so''m', 'fxbank', 'card', 'UZS', '7011', 'auto', p_owner),
+           ('e0000000-0000-4000-8000-000000000163', 'FXTEST exch usd', 'fxbank', 'card', 'USD', '7011', 'auto', p_owner);
+    insert into public.money_balances (account_id, amount, as_of, source, created_by) values
+      ('e0000000-0000-4000-8000-000000000161', 100, '2030-01-11T10:00:00+05:00', 'bank', p_owner),
+      ('e0000000-0000-4000-8000-000000000161', 130, '2030-01-12T10:00:00+05:00', 'bank', p_owner),
+      ('e0000000-0000-4000-8000-000000000162', 2000000, '2030-01-11T10:00:00+05:00', 'bank', p_owner),
+      ('e0000000-0000-4000-8000-000000000162', 800000, '2030-01-12T10:00:00+05:00', 'bank', p_owner),
+      ('e0000000-0000-4000-8000-000000000163', 50, '2030-01-11T10:00:00+05:00', 'bank', p_owner),
+      ('e0000000-0000-4000-8000-000000000163', 150, '2030-01-12T10:00:00+05:00', 'bank', p_owner);
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select diff into v_amt from public.hq_money_to_sort() where account_id = 'e0000000-0000-4000-8000-000000000161';
+    if v_amt <> 30 then raise exception 'FAIL % the unexplained rise should be 30 (%)', v_check, v_amt; end if;
+    begin
+      perform public.hq_money_sort_as_entry('e0000000-0000-4000-8000-000000000161', '2030-01-12T10:00:00+05:00', 'spend');
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'kind_mismatch' then raise exception 'FAIL % a rise was accepted as spending (%)', v_check, v_text; end if;
+    v_id := public.hq_money_sort_as_entry('e0000000-0000-4000-8000-000000000161', '2030-01-12T10:00:00+05:00', 'income');
+    select count(*) into v_cnt from public.hq_money_to_sort() where account_id = 'e0000000-0000-4000-8000-000000000161';
+    if v_cnt <> 0 then raise exception 'FAIL % the line stayed after it was sorted as income', v_check; end if;
+    -- an exchange: so'm fall, dollars rise, marked as one transfer; same direction and same currency are refused
+    begin
+      perform public.hq_money_sort_as_exchange('e0000000-0000-4000-8000-000000000162', '2030-01-12T10:00:00+05:00', 'e0000000-0000-4000-8000-000000000162', '2030-01-12T10:00:00+05:00');
+      ok := true;
+    exception when others then ok := false; v_text := sqlerrm;
+    end;
+    if ok or v_text <> 'same_account' then raise exception 'FAIL % exchange with itself (%)', v_check, v_text; end if;
+    v_id := public.hq_money_sort_as_exchange('e0000000-0000-4000-8000-000000000163', '2030-01-12T10:00:00+05:00', 'e0000000-0000-4000-8000-000000000162', '2030-01-12T10:00:00+05:00');
+    select count(*) into v_cnt from public.hq_money_to_sort() where account_id in ('e0000000-0000-4000-8000-000000000162', 'e0000000-0000-4000-8000-000000000163');
+    if v_cnt <> 0 then raise exception 'FAIL % lines stayed after the exchange was marked (%)', v_check, v_cnt; end if;
+    reset role;
+    select from_amount, to_amount into v_amt, v_gap from public.money_transfers where id = v_id;
+    if v_amt <> 1200000 or v_gap <> 100 then raise exception 'FAIL % the exchange moved % / % instead of 1200000 / 100', v_check, v_amt, v_gap; end if;
+    -- neither is spending nor income
+    select count(*) into v_cnt from public.money_entries where account_id in ('e0000000-0000-4000-8000-000000000162', 'e0000000-0000-4000-8000-000000000163');
+    if v_cnt <> 0 then raise exception 'FAIL % the exchange left entries (%)', v_check, v_cnt; end if;
+    -- nobody else sees any line
+    foreach v_uuid in array array[u_islom, u_f1, u_f2, u_none] loop
+      set local role authenticated;
+      perform set_config('request.jwt.claims', json_build_object('sub', v_uuid, 'role', 'authenticated')::text, true);
+      select count(*) into v_cnt from public.hq_money_to_sort();
+      if v_cnt <> 0 then raise exception 'FAIL % % sees % lines to sort', v_check, v_uuid, v_cnt; end if;
+      begin
+        perform public.hq_money_sort_as_entry('e0000000-0000-4000-8000-000000000161', '2030-01-12T10:00:00+05:00', 'income');
+        ok := true;
+      exception when others then ok := false;
+      end;
+      if ok then raise exception 'FAIL % % sorted somebody''s line', v_check, v_uuid; end if;
+      reset role;
+    end loop;
+
+    -- ---- the agent tools are service_role only, the rate band is one constant
+    v_check := 'foreign_grants';
+    if public.hq_fin_rate_band() <> 0.05 then raise exception 'FAIL % the band changed', v_check; end if;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    begin
+      perform public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-no', 'kind', 'spend', 'amount', 1, 'occurred_at', '2030-01-10T10:00:00+05:00',
+        'account', jsonb_build_object('bank', 'fxbank', 'last4', '7007', 'currency', 'USD')));
+      ok := true;
+    exception when others then ok := false;
+    end;
+    if ok then raise exception 'FAIL % the signed-in owner called the agent payment function', v_check; end if;
     reset role;
     perform set_config('request.jwt.claims', '', true);
   end;

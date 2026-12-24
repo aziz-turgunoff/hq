@@ -2,10 +2,11 @@
 // that is really a transfer between own accounts (and a transfer that is really spending or income),
 // and a balance typed by hand. Each one rejects on failure and keeps what was typed.
 import { useEffect, useMemo, useState } from 'react';
-import type { AccountKind, Currency, MoneyAccount, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
+import type { AccountKind, Currency, MoneyAccount, MoneyBalance, MoneyEntry, MoneySortLine, MoneyTransfer, Uuid } from '../../../shared/types';
 import { getLang, t } from '../i18n';
-import { FinanceWriteError, createAccount, entryToTransfer, setEntryCategory, setHandBalance, transferToEntry } from '../lib/financeData';
-import { categoryChoices, newAccountFields, otherCurrency, siblingFields, starterLabelKey } from '../lib/financeUi';
+import { FinanceWriteError, createAccount, entryToTransfer, setEntryCategory, setHandBalance, sortAsEntry, sortAsExchange, transferToEntry } from '../lib/financeData';
+import { lastBankConfirmed } from '../lib/finance';
+import { categoryChoices, missingCurrencies, newAccountFields, siblingFields, starterLabelKey, whenText } from '../lib/financeUi';
 // My money shows tiyin; the Projects screen keeps whole so'm (formatMoney)
 import { formatMoneyExact as formatMoney } from '../lib/money';
 import { parseAmount } from '../lib/today';
@@ -244,10 +245,12 @@ export function TransferSheet(p: {
 /** `accounts` = the rows of one card (one per currency); null = closed. */
 export function BalanceSheet(p: {
   accounts: readonly MoneyAccount[] | null;
+  balances: readonly MoneyBalance[];
+  now: Date;
   onClose: () => void;
   onSaved: (message: string) => void;
 }) {
-  const { accounts, onClose, onSaved } = p;
+  const { accounts, balances, onClose, onSaved } = p;
   const { busy, error, run, clear } = useBusy();
   const [value, setValue] = useState('');
   const [pick, setPick] = useState<Uuid | null>(null);
@@ -261,15 +264,15 @@ export function BalanceSheet(p: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [first]);
   const account = accounts?.find((a) => a.id === pick) ?? accounts?.[0] ?? null;
-  // a card with one currency can get its second one (the bank mailed only about one of them)
-  const addable: Currency | null = accounts && accounts.length === 1 && account ? otherCurrency(account.currency) : null;
+  // a card can get an account in every tracked currency it has none in (the bank may mail only about one of them)
+  const addable: Currency | null = accounts && account && account.kind === 'card' ? (missingCurrencies(accounts)[0] ?? null) : null;
   const n = value.trim() === '' ? null : parseAmount(value);
   const bad = value.trim() !== '' && (n === null || Number.isNaN(n));
   const save = () => {
     if (!account || n === null || Number.isNaN(n)) return;
     if (adding && addable) {
       void run(
-        () => createAccount(siblingFields(account), n, new Date()),
+        () => createAccount(siblingFields(account, addable), n, new Date()),
         () => onSaved(t('fin.savedAccount')),
       );
       return;
@@ -306,6 +309,14 @@ export function BalanceSheet(p: {
               }}
             />
           )}
+          {account.tracking === 'auto' && (
+            <p className="fin-confirmed">
+              {(() => {
+                const c = lastBankConfirmed(account.id, balances);
+                return c ? t('fin.confirmedAt', { when: whenText(c, getLang()) }) : t('fin.neverConfirmed');
+              })()}
+            </p>
+          )}
           <TextField
             label={t('fin.balanceNow', { currency: adding && addable ? addable : account.currency })}
             inputMode="decimal"
@@ -328,6 +339,65 @@ export function BalanceSheet(p: {
               {adding ? t('fin.backToBalance') : addable === 'USD' ? t('fin.addDollars') : t('fin.addSom')}
             </button>
           )}
+          {error && (
+            <p className="fin-error" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
+/** One "to sort" line: the bank balance changed and no payment explains it. Never spending until he says so. */
+export function SortSheet(p: {
+  line: MoneySortLine | null;
+  accounts: readonly MoneyAccount[];
+  candidates: readonly MoneySortLine[];
+  categories: readonly string[];
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const { line, accounts, candidates, onClose, onSaved } = p;
+  const { busy, error, run, clear } = useBusy();
+  const lang = getLang();
+  useEffect(() => {
+    clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [line?.account_id, line?.to_as_of]);
+  const account = line ? accounts.find((a) => a.id === line.account_id) : undefined;
+  const kind: 'income' | 'spend' = line && line.diff > 0 ? 'income' : 'spend';
+  const cardOf = (id: Uuid) => accounts.find((a) => a.id === id);
+  return (
+    <Sheet open={line !== null} onClose={onClose} title={t('fin.unexplained')} closeLabel={t('common.close')}>
+      {line && (
+        <div className="fin-sheet">
+          <p className="fin-explain">
+            {t('fin.sortExplain', {
+              amount: formatMoney(line.diff, line.currency, lang, { sign: line.diff < 0 ? '-' : '+' }),
+              card: account?.name ?? '',
+              from: whenText(line.from_as_of, lang),
+              to: whenText(line.to_as_of, lang),
+            })}
+          </p>
+          <ListGroup>
+            <ListRow
+              title={kind === 'income' ? t('fin.sortIncome') : t('fin.sortSpend')}
+              onClick={busy ? undefined : () => void run(() => sortAsEntry(line, kind, null), () => onSaved(t('fin.savedSort')))}
+            />
+            {candidates.map((c) => {
+              const other = cardOf(c.account_id);
+              return (
+                <ListRow
+                  key={`${c.account_id}|${c.to_as_of}`}
+                  title={t('fin.sortExchange', { currency: c.currency })}
+                  subtitle={`${other?.name ?? ''} · ${formatMoney(c.diff, c.currency, lang, { sign: c.diff < 0 ? '-' : '+' })}`}
+                  onClick={busy ? undefined : () => void run(() => sortAsExchange(line, c), () => onSaved(t('fin.savedSort')))}
+                />
+              );
+            })}
+          </ListGroup>
           {error && (
             <p className="fin-error" role="alert">
               {error}

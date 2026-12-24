@@ -16,13 +16,15 @@ function requireAgent(ctx: HqContext): void {
 
 const when = z.string().datetime({ offset: true }).describe('ISO 8601 with an offset, for example 2026-12-23T13:42:00+05:00');
 const money = z.number().positive().finite();
+/** Any three-letter code is accepted here on purpose: the database refuses an untracked one with a reason (bad_currency) instead of a vague schema error. */
+const ccy = z.string().regex(/^[A-Z]{3}$/, 'three capital letters such as UZS or USD');
 
 /** A card: bank is a fixed lower-case id ("kapitalbank"), bank_name the display name. Either bank or last4 is needed. */
 const card = z.object({
   bank: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/, 'lower-case id such as kapitalbank').optional(),
   bank_name: z.string().min(1).max(80).optional(),
   last4: z.string().regex(/^[0-9]{4}$/, 'four digits').optional(),
-  currency: z.enum(['UZS', 'USD']).describe('the currency of this account (a card with two currencies has two accounts)'),
+  currency: ccy.describe('the currency of this account, as the bank calls it ("Dostupno" balance); only UZS and USD are tracked, another one is refused (bad_currency). A card with two currencies has two accounts.'),
 });
 const cardNoCurrency = card.omit({ currency: true });
 const externalId = z.string().min(1).max(200).describe('opaque id of the bank mail; unique per mail, the same on a retry');
@@ -111,13 +113,14 @@ export const FINANCE_TOOLS: ToolDef[] = [
   {
     name: 'hq_record_payment',
     description:
-      "Save one card payment (kind spend) or incoming money (kind income) from a bank mail. Idempotent by external_id: an exact repeat returns already_existed:true and changes nothing; the same external_id with other values is refused (conflict). If Azizbek turned this payment into a transfer, the repeat answers already_existed:true, changed_by_owner:true (entry null, transfer_id set): his decision, change nothing and stop sending it. The card is found by bank + last4 + currency, or created on first sight (created_account:true). The category comes from what Azizbek set for that shop before (null = it waits in his \"To sort\" list). `currency` is the currency of the amount; until a real mail shows how the bank reports a payment in another currency than the account's, a different one is refused (currency_mismatch). Send the card's balance separately with hq_set_balance.",
+      "Save one card payment (kind spend) or incoming money (kind income) from a bank mail. Idempotent by external_id: an exact repeat returns already_existed:true and changes nothing; the same external_id with other values is refused (conflict). If Azizbek turned this payment into a transfer, the repeat answers already_existed:true, changed_by_owner:true (entry null, transfer_id set): his decision, change nothing and stop sending it. The card is found by bank + last4 + currency, or created on first sight (created_account:true). The category comes from what Azizbek set for that shop before (null = it waits in his \"To sort\" list). `account.currency` is the currency of the account (the one the \"Dostupno\" balance is in); `amount`/`currency` are the payment exactly as the mail shows it, and may be the other tracked currency (a so'm payment taken from a dollar account). Then the answer's entry carries account_amount (what the account lost), account_basis (bank_delta = learned from the change of the balance, only when `balance_after` is sent and it is clearly consistent; rate_estimate = converted at the CBU rate, an estimate) and account_gap. Send `balance_after` (the balance the same mail shows) in the same call: it is always saved as the bank's figure, even when the entry is an estimate; the answer says balance_applied and, when false, balance_reason (older_than_current: a newer balance exists; same_minute_kept_first). An older mail never replaces a newer balance and never produces a bank_delta. A currency other than UZS/USD is refused (bad_currency) with the reason; so is a missing CBU rate (rate_unavailable). Without balance_after, send the balance separately with hq_set_balance.",
     schema: {
       external_id: externalId,
       account: card,
       kind: z.enum(['spend', 'income']),
       amount: money.describe('positive; HQ decides the sign from kind'),
-      currency: z.enum(['UZS', 'USD']).optional().describe('currency of the amount; default: the account currency'),
+      currency: ccy.optional().describe('currency of the amount exactly as the mail shows it; default: the account currency. May differ from the account currency (UZS <-> USD only)'),
+      balance_after: z.object({ amount: z.number().finite(), as_of: when.optional(), currency: ccy.optional() }).optional().describe('the balance the SAME mail shows after the payment, in the ACCOUNT currency (as_of default: occurred_at). Always saved as the bank\'s figure. Send it in the same call whenever the mail has it: it lets HQ learn the exact amount taken from the account'),
       occurred_at: when,
       shop: z.string().min(1).max(200).optional().describe('the shop or sender text from the mail'),
     },
@@ -148,7 +151,7 @@ export const FINANCE_TOOLS: ToolDef[] = [
       from_amount: money.optional(),
       to_amount: money.optional(),
       occurred_at: when,
-      fee: z.object({ amount: money, currency: z.enum(['UZS', 'USD']).optional() }).optional(),
+      fee: z.object({ amount: money, currency: ccy.optional() }).optional(),
       note: z.string().max(200).optional(),
     },
     readOnly: false,
@@ -161,10 +164,10 @@ export const FINANCE_TOOLS: ToolDef[] = [
     schema: {
       external_id: externalId,
       account: cardNoCurrency,
-      from: z.object({ amount: money, currency: z.enum(['UZS', 'USD']) }),
-      to: z.object({ amount: money, currency: z.enum(['UZS', 'USD']) }),
+      from: z.object({ amount: money, currency: ccy }),
+      to: z.object({ amount: money, currency: ccy }),
       occurred_at: when,
-      fee: z.object({ amount: money, currency: z.enum(['UZS', 'USD']).optional() }).optional(),
+      fee: z.object({ amount: money, currency: ccy.optional() }).optional(),
       note: z.string().max(200).optional(),
     },
     readOnly: false,
