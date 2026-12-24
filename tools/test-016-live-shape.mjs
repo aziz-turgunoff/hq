@@ -219,5 +219,27 @@ async function twoPayments(last4, olderFirst, tag) {
 await twoPayments('4421', true, 'conc-a');
 await twoPayments('4422', false, 'conc-b');
 
+// ---- 6. the way back: 016_down.sql, then 015 again; nothing is lost but the new columns; and 016 can go on again
+const DOWN = join(ROOT, 'supabase', 'rollback', '016_down.sql');
+const M015 = join(MIGRATIONS_DIR, '015_money_accounts.sql');
+const counts = () => run(`select (select count(*) from public.money_accounts), (select count(*) from public.money_balances), (select count(*) from public.money_entries), (select count(*) from public.money_transfers)`, 'counts');
+const beforeDown = counts();
+applyFile(DOWN, '016_down.sql');
+applyFile(M015, '015_money_accounts.sql (after the way back)');
+if (counts() !== beforeDown) fail(`the way back changed the data: ${beforeDown} -> ${counts()}`);
+const gone = run(`select count(*) from information_schema.columns where table_schema = 'public' and ((table_name = 'money_entries' and column_name in ('account_amount', 'account_basis', 'account_gap')) or (table_name = 'money_balances' and column_name = 'settled'))`, 'columns gone');
+if (gone !== '0') fail(`the way back left ${gone} new column(s)`);
+const left = run(`select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('hq_fin_rate', 'hq_fin_rate_band', 'hq_money_to_sort', 'hq_money_sort_as_entry', 'hq_money_sort_as_exchange', 'hq_money_downgrade_deltas', 'hq_money_after_movement')`, 'functions gone');
+if (left !== '0') fail(`the way back left ${left} 016 function(s)`);
+// the old rules are back: another currency on the card is refused as in 015, a repeat of an old payment still repeats, a same-currency payment works
+const old = psql(DB, `begin;\n${AS_SERVICE}select public.hq_fin_record_payment('{"external_id":"demo-mail-0427","kind":"spend","amount":50000,"currency":"UZS","occurred_at":"2026-12-24T04:27:00+05:00","account":${UZS}}'::jsonb)->>'already_existed'; commit;`, false, ['-At', '-q']);
+if (old.status !== 0 || old.stdout.trim().split('\n')[0] !== 'true') fail(`after the way back a repeat of an old payment failed: ${old.stderr || old.stdout}`);
+const mismatch = psql(DB, `begin;\n${AS_SERVICE}select public.hq_fin_record_payment('{"external_id":"demo-after-down","kind":"spend","amount":96000.25,"currency":"UZS","occurred_at":"2026-12-26T10:00:00+05:00","account":${USD}}'::jsonb); commit;`, false, ['-At', '-q']);
+if (mismatch.status === 0 || !/currency_mismatch/.test(mismatch.stderr)) fail(`after the way back a payment in the other currency must be refused (currency_mismatch): ${mismatch.stderr || mismatch.stdout}`);
+ok('the way back (016_down.sql, then 015 again): data unchanged, new columns and functions gone, 015 rules back');
+applyFile(M016, '016 again after the way back');
+if (counts() !== beforeDown) fail('016 applied again changed the data');
+ok('016 applied again after the way back: data unchanged');
+
 if (process.env.KEEP_DB !== '1') psql('postgres', `drop database if exists ${DB} with (force)`);
 console.log('LIVE_SHAPE_TESTS_OK');
