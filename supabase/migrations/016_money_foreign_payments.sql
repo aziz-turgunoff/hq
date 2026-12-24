@@ -274,14 +274,22 @@ begin
        or e.occurred_at is distinct from v_at then
       raise exception 'conflict' using errcode = '23505', detail = 'an entry with this external_id exists with other values';
     end if;
-    return jsonb_build_object('entry', to_jsonb(e), 'category', e.category, 'created_account', false, 'already_existed', true);
+    -- a repeat never touches the balance, but the answer still says where it stands (the agent relies on the field)
+    if v_bal is not null then
+      v_applied := exists (select 1 from public.money_balances b
+                            where b.account_id = e.account_id and b.source = 'bank' and b.as_of = v_bal_at and b.amount = round(v_bal_amt, 2));
+      v_reason := case when v_applied then null else 'repeat_balance_unchanged' end;
+    end if;
+    return jsonb_build_object('entry', to_jsonb(e), 'category', e.category, 'created_account', false, 'already_existed', true)
+           || case when v_bal is not null then jsonb_build_object('balance_applied', v_applied, 'balance_reason', v_reason) else '{}'::jsonb end;
   end if;
   -- the owner may have turned this payment into a transfer: that is his decision, so nothing is saved again, no
   -- account is created, and the answer is a success (an error would make the agent retry for ever)
   select id into v_tr from public.money_transfers where created_by = v_owner and external_id = v_ext;
   if found then
     return jsonb_build_object('entry', null, 'transfer_id', v_tr, 'category', null, 'created_account', false,
-                              'already_existed', true, 'changed_by_owner', true);
+                              'already_existed', true, 'changed_by_owner', true)
+           || case when v_bal is not null then jsonb_build_object('balance_applied', false, 'balance_reason', 'changed_by_owner') else '{}'::jsonb end;
   end if;
 
   select a.account_id, a.created into v_acc, v_new from public.hq_fin_account(p->'account', 'auto', true) a;
@@ -292,7 +300,14 @@ begin
     if e.account_id is null or e.kind <> v_kind or e.amount <> round(v_amount, 2) or e.occurred_at is distinct from v_at then
       raise exception 'conflict' using errcode = '23505', detail = 'an entry with this external_id exists with other values';
     end if;
-    return jsonb_build_object('entry', to_jsonb(e), 'category', e.category, 'created_account', false, 'already_existed', true);
+    -- a repeat never touches the balance, but the answer still says where it stands (the agent relies on the field)
+    if v_bal is not null then
+      v_applied := exists (select 1 from public.money_balances b
+                            where b.account_id = e.account_id and b.source = 'bank' and b.as_of = v_bal_at and b.amount = round(v_bal_amt, 2));
+      v_reason := case when v_applied then null else 'repeat_balance_unchanged' end;
+    end if;
+    return jsonb_build_object('entry', to_jsonb(e), 'category', e.category, 'created_account', false, 'already_existed', true)
+           || case when v_bal is not null then jsonb_build_object('balance_applied', v_applied, 'balance_reason', v_reason) else '{}'::jsonb end;
   end if;
 
   select currency into v_acc_cur from public.money_accounts where id = v_acc;

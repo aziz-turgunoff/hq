@@ -3609,6 +3609,51 @@ begin
       'occurred_at', '2030-01-10T12:00:00+05:00', 'account', v_c, 'balance_after', jsonb_build_object('amount', 190, 'as_of', '2030-01-10T12:00:00+05:00')));
     if v_j->'entry'->>'account_basis' <> 'rate_estimate' then raise exception 'FAIL % a transfer in the window must force the estimate: %', v_check, v_j; end if;
 
+    -- ---- the balance arrives first (hq_set_balance), the payment later with the same time and the same balance
+    v_check := 'foreign_balance_before_payment';
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_c := jsonb_build_object('bank', 'fxbank', 'last4', '7040', 'currency', 'USD');
+    perform public.hq_fin_set_balance(v_c, 500, '2030-01-10T10:00:00+05:00', 'bank');
+    perform public.hq_fin_set_balance(v_c, 490, '2030-01-10T12:00:00+05:00', 'bank');
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-bf1', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'shop', 'DEMO SHOP', 'account', v_c, 'balance_after', jsonb_build_object('amount', 490)));
+    -- the stored balance already includes this payment: a change of 0 is NOT a bank_delta
+    if v_j->'entry'->>'account_basis' <> 'rate_estimate' or (v_j->>'balance_applied')::boolean is not true then
+      raise exception 'FAIL % a payment whose balance was stored before must be an estimate, balance unchanged: %', v_check, v_j;
+    end if;
+    reset role;
+    select count(*) into v_cnt from public.money_balances b join public.money_accounts a on a.id = b.account_id where a.last4 = '7040' and a.bank = 'fxbank' and a.currency = 'USD';
+    if v_cnt <> 2 then raise exception 'FAIL % the balance was stored twice or lost (% rows)', v_check, v_cnt; end if;
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+    select count(*) into v_cnt from public.hq_money_to_sort() t join public.money_accounts a on a.id = t.account_id where a.last4 = '7040' and a.bank = 'fxbank';
+    if v_cnt <> 0 then raise exception 'FAIL % a line to sort remained after the payment arrived (%)', v_check, v_cnt; end if;
+    reset role;
+    -- every answer to a call with balance_after carries balance_applied, a repeat too
+    set local role service_role;
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-bf1', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'shop', 'DEMO SHOP', 'account', v_c, 'balance_after', jsonb_build_object('amount', 490)));
+    if (v_j->>'already_existed')::boolean is not true or v_j->'balance_applied' is null or (v_j->>'balance_applied')::boolean is not true then
+      raise exception 'FAIL % a repeat must still answer balance_applied: %', v_check, v_j;
+    end if;
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-bf1', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'shop', 'DEMO SHOP', 'account', v_c, 'balance_after', jsonb_build_object('amount', 480)));
+    if (v_j->>'already_existed')::boolean is not true or (v_j->>'balance_applied')::boolean is not false or v_j->>'balance_reason' <> 'repeat_balance_unchanged' then
+      raise exception 'FAIL % a repeat with another balance must say it changed nothing: %', v_check, v_j;
+    end if;
+    -- a call without balance_after has no such field
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-bf1', 'kind', 'spend', 'amount', 120000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T12:00:00+05:00', 'shop', 'DEMO SHOP', 'account', v_c));
+    if v_j ? 'balance_applied' then raise exception 'FAIL % balance_applied appeared without balance_after: %', v_check, v_j; end if;
+    -- a first call in the same-currency case also answers balance_applied (so'm payment on the so'm account)
+    v_j := public.hq_fin_record_payment(jsonb_build_object('external_id', 'fx-bf2', 'kind', 'spend', 'amount', 50000, 'currency', 'UZS',
+      'occurred_at', '2030-01-10T15:00:00+05:00', 'shop', 'DEMO SHOP', 'account', jsonb_build_object('bank', 'fxbank', 'last4', '7040', 'currency', 'UZS'),
+      'balance_after', jsonb_build_object('amount', 1000000)));
+    if (v_j->>'balance_applied')::boolean is not true then raise exception 'FAIL % same-currency call lacks balance_applied: %', v_check, v_j; end if;
+    reset role;
+
     -- ---- other currencies are refused with a reason
     v_check := 'foreign_other_currency_refused';
     set local role service_role;

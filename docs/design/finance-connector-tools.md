@@ -37,6 +37,12 @@ unknown the tool refuses; it never guesses.
    the same minute are both estimates; of two different balances for that minute only spends keep the LOWER (the later) one, only incomes the HIGHER one, whatever the arrival order (`"same_minute_replaced"` when the new one replaces the stored, `"same_minute_kept_current"` when the stored one stays); spend and income (or a transfer) in one minute cannot be told apart: the first balance is kept, flagged `settled=false` (`"same_minute_unsettled"`), shown as an estimate and left out of the "unexplained" list until an explicit `hq_set_balance` settles it; a later movement
    that lands inside an earlier `bank_delta`'s window turns that one into an estimate. Calls on one account are
    serialised, so two at once give the same result as one after the other.
+   Every answer to a call WITH `balance_after` carries `balance_applied`, a repeat (`already_existed`) too: there it says
+   whether the stored bank balance for that time equals the one sent (`true`) or not (`false`,
+   `repeat_balance_unchanged`; `changed_by_owner` when he turned the payment into a transfer). A repeat never writes.
+   If the balance of the mail was already stored before the payment arrived (a separate `hq_set_balance`, same time),
+   the payment is a `rate_estimate` (a change of 0 is never read as a `bank_delta`), the balance stays, and the
+   "unexplained" list shows a line only if the estimate misses the real fall by more than the 5 % band.
    Another currency than UZS/USD is refused (`bad_currency`, with the reason); an unavailable CBU rate is
    `rate_unavailable`. Category comes from the shop memory; null -> "To sort". A repeat (`already_existed`) never
    touches the balance or the entry.
