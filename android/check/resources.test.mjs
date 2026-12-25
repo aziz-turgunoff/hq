@@ -151,7 +151,7 @@ test('the workflow runs only for feat/android and android/, has a read-only toke
   const wf = readFileSync(new URL('../../.github/workflows/android.yml', import.meta.url), 'utf8');
   assert.match(wf, /branches: \[feat\/android\]/);
   assert.match(wf, /- 'android\/\*\*'/);
-  assert.match(wf, /permissions:\n  contents: read/);
+  assert.match(wf, /permissions:\r?\n  contents: read/);
   assert.match(wf, /if: github\.ref == 'refs\/heads\/feat\/android'/);
   for (const m of wf.matchAll(/uses: (\S+)@(\S+)/g)) assert.match(m[2], /^[0-9a-f]{40}$/, `${m[1]} is not pinned to a full hash`);
   assert.match(wf, /aapt2/);

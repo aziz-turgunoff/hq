@@ -66,6 +66,34 @@ jobs:
           if [ -n "$BAD" ]; then echo "::error::Unexpected permissions in the merged manifest:"; echo "$BAD"; exit 1; fi
           echo "Permission gate passed: only the AndroidX signature permission is present."
 
+      # Facts for the review, printed in the log and in the job summary: the APK's name, size and SHA-256 (of THIS run's file),
+      # the real Kotlin test counts, and the merged manifest's own list of components. Reporting only: it changes nothing.
+      - name: Report (file, hash, test counts, merged manifest)
+        run: |
+          set -eu
+          AAPT2="$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
+          APK="$(ls app/build/outputs/apk/debug/*.apk | head -1)"
+          {
+            echo "### HQ360 debug build"
+            echo "- file: $(basename "$APK")"
+            echo "- size: $(stat -c %s "$APK") bytes"
+            echo "- sha256: $(sha256sum "$APK" | cut -d' ' -f1)"
+            python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          t = f = e = s = 0
+          for p in glob.glob('app/build/test-results/testDebugUnitTest/*.xml'):
+              r = ET.parse(p).getroot()
+              t += int(r.get('tests', 0)); f += int(r.get('failures', 0)); e += int(r.get('errors', 0)); s += int(r.get('skipped', 0))
+          print(f"- Kotlin unit tests: {t} run, {f} failed, {e} errors, {s} skipped")
+          PY
+            echo "- permissions (aapt2 dump permissions):"
+            "$AAPT2" dump permissions "$APK" | sed 's/^/    /'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "--- launchable activities and sdk (aapt2 dump badging)"
+          "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|application-label:|launchable-activity|uses-permission)" || true
+          echo "--- merged manifest components (aapt2 dump xmltree)"
+          "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" | grep -E "E: (activity|service|receiver|provider|uses-permission|queries|package)|A: android:(name|exported|permission)=" | head -120
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hq360-test-debug
