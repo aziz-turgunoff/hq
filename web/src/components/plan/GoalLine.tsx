@@ -5,6 +5,7 @@ import { useState } from 'react';
 import type { Currency, Goal } from '../../../../shared/types';
 import { getLang, t } from '../../i18n';
 import { saveGoal, type GoalFields } from '../../lib/data';
+import { formatGoalAmount } from '../../lib/money';
 import { haptic } from '../../lib/telegram';
 import { parseAmount } from '../../lib/today';
 import { Button, Card, Icon, SegmentedControl, TextField } from '../../ui';
@@ -17,11 +18,6 @@ const CURRENCIES: { value: Currency; label: string }[] = [
 /** "December" for a YYYY-MM-01 key, in the UI language. */
 function monthName(month: string): string {
   return new Intl.DateTimeFormat(getLang() === 'ru' ? 'ru-RU' : 'en-GB', { month: 'long', timeZone: 'UTC' }).format(new Date(`${month}T12:00:00Z`));
-}
-
-function money(amount: number, currency: Currency | null): string {
-  const n = new Intl.NumberFormat(getLang() === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 2 }).format(amount);
-  return currency ? `${n} ${currency}` : n;
 }
 
 export function GoalLine({
@@ -135,7 +131,7 @@ export function GoalLine({
           <>
             <span className="plan-goal-month">{t('today.goal', { month: label })}</span>
             <span className="plan-goal-text">{goal.text}</span>
-            {goal.amount != null && <span className="plan-goal-amount tnum">{money(goal.amount, goal.currency)}</span>}
+            {goal.amount != null && <span className="plan-goal-amount tnum">{formatGoalAmount(goal.amount, goal.currency, getLang())}</span>}
           </>
         ) : (
           <span className="plan-goal-empty">{t('today.goalEmpty', { month: label })}</span>

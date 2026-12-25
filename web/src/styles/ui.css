@@ -121,6 +121,11 @@
   background: var(--tint-soft);
   color: var(--tint-text);
 }
+/* a toggle that is on (the eye button while amounts are hidden) */
+.icon-btn[aria-pressed='true'] {
+  background: var(--tint-soft);
+  color: var(--tint-text);
+}
 @media (hover: hover) {
   .icon-btn-plain:hover {
     background: var(--fill-2);

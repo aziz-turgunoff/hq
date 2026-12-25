@@ -17,6 +17,7 @@ import People from './screens/People';
 import Inbox from './screens/Inbox';
 import More from './screens/More';
 import { useInboxCounts } from './lib/focusHooks';
+import { useMoneyHidden } from './lib/useMoneyHidden';
 import './components/focus/focus.css';
 import Settings from './screens/Settings';
 import Consent, { ConsentNotAvailable } from './screens/Consent';
@@ -64,6 +65,8 @@ function Shell() {
   const { me, isOwner, isCofounder, meStatus, refreshMe } = useAuth();
   const route = useRoute();
   const toast = useToast();
+  // The eye button (Money page) hides amounts everywhere: this redraws every screen when it is tapped.
+  useMoneyHidden();
   const [searchOpen, setSearchOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
   // Owner only: waiting questions + open proposals, for the badge on the Inbox tab.

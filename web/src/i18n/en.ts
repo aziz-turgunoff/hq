@@ -235,6 +235,8 @@ export const en = {
   'money.rateValue': '{rate} so‘m per $1 on {date}',
   'money.ratePending': 'Not known yet, filled in later',
   'money.show': 'Show totals in',
+  'money.hideAmounts': 'Hide amounts',
+  'money.hiddenNote': 'Amounts are hidden on this screen. Tap the eye to show them.',
   'money.som': 'so‘m',
   'money.spent': 'Spent',
   'money.earned': 'Earned',

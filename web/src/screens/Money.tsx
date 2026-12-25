@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { tashkentDay } from '../../../shared/rank';
 import type { MoneyEntry } from '../../../shared/types';
 import { EntryRow, SummaryCard, personLine } from '../components/MoneyParts';
+import { MoneyEyeButton } from '../components/MoneyEyeButton';
 import { MoneySheet } from '../components/MoneySheet';
 import { getLang, t } from '../i18n';
 import { useAuth } from '../lib/auth';
@@ -15,6 +16,7 @@ import { listPeopleBasic, listProjects, type BoardProject, type PersonBasic } fr
 import { byMonth, byProject, filterEntries, formatMoney, isShared, monthsOf, summarize, type ProjectScope } from '../lib/money';
 import { isCofounderOf } from '../lib/tasks';
 import { useMoneyEntries } from '../lib/useMoney';
+import { useMoneyHidden } from '../lib/useMoneyHidden';
 import { FinanceView } from '../components/FinanceView';
 import { useFinance } from '../lib/useFinance';
 import { Button, EmptyState, IconButton, ListGroup, ListRow, PageShell, SegmentedControl, Select, Skeleton } from '../ui';
@@ -47,6 +49,7 @@ function readView(): string | null {
 }
 
 export default function Money() {
+  const [hidden] = useMoneyHidden();
   const { me, isOwner } = useAuth();
   const [currency, setCurrency] = useDisplayCurrency();
   const money = useMoneyEntries({ backfill: true });
@@ -247,7 +250,12 @@ export default function Money() {
   return (
     <PageShell
       title={t('nav.money')}
-      actions={!mine && canAdd && money.state === 'ready' ? <IconButton icon="plus" label={t('money.add')} variant="tinted" onClick={add} /> : undefined}
+      actions={
+        <>
+          <MoneyEyeButton />
+          {!mine && canAdd && money.state === 'ready' ? <IconButton icon="plus" label={t('money.add')} variant="tinted" onClick={add} /> : undefined}
+        </>
+      }
       wide
     >
       {isOwner && (
@@ -262,6 +270,11 @@ export default function Money() {
             onChange={setView}
           />
         </div>
+      )}
+      {hidden && (
+        <p className="project-note money-note money-hidden-note" role="status">
+          {t('money.hiddenNote')}
+        </p>
       )}
       {body}
       {me && (

@@ -30,7 +30,7 @@ import { stageColor, stageLabel } from '../lib/stages';
 const ICONS: IconName[] = [
   'today', 'board', 'money', 'people', 'settings', 'plus', 'close', 'check', 'chevronRight', 'chevronLeft',
   'chevronDown', 'globe', 'install', 'signOut', 'info', 'alert', 'refresh', 'telegram', 'person', 'trash',
-  'undo', 'offline', 'search', 'calendar', 'flag', 'clock',
+  'undo', 'offline', 'search', 'calendar', 'flag', 'clock', 'eye', 'eyeOff',
 ];
 
 export default function Gallery() {

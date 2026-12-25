@@ -4,6 +4,7 @@
 import { byPerson, totals } from '../../../shared/money';
 import type { Currency, DateString, Language, MemberRole, MoneyEntry, MoneyKind, Uuid } from '../../../shared/types';
 import { translate } from '../i18n';
+import { MONEY_MASK, isMoneyHidden } from './moneyMask';
 import { parseAmount } from './today';
 
 /** Rows the money UI can work with (amount/usd_rate already numbers, see moneyFromRow). */
@@ -239,6 +240,7 @@ export function somUnit(lang: Language): string {
  * (they delegate to formatMoney). The Projects screen keeps formatMoney.
  */
 export function formatMoneyExact(n: number, currency: Currency, lang: Language, opts: { compact?: boolean; sign?: '-' | '+' } = {}): string {
+  if (isMoneyHidden()) return MONEY_MASK; // the eye button (lib/moneyMask.ts)
   if (currency === 'USD' || opts.compact) return formatMoney(n, currency, lang, opts);
   const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
   const digits = new Intl.NumberFormat(locale, { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(Math.abs(n));
@@ -248,6 +250,7 @@ export function formatMoneyExact(n: number, currency: Currency, lang: Language, 
 }
 
 export function formatMoney(n: number, currency: Currency, lang: Language, opts: { compact?: boolean; sign?: '-' | '+' } = {}): string {
+  if (isMoneyHidden()) return MONEY_MASK; // the eye button (lib/moneyMask.ts)
   const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
   const abs = Math.abs(n);
   let s: string;
@@ -264,4 +267,11 @@ export function formatMoney(n: number, currency: Currency, lang: Language, opts:
   }
   const sign = opts.sign ?? (n < 0 ? '-' : undefined);
   return sign === '-' ? `−${s}` : sign === '+' ? `+${s}` : s;
+}
+
+/** The month goal on Today: "1,284.37 UZS" or just the number; the mask while amounts are hidden. */
+export function formatGoalAmount(amount: number, currency: Currency | null, lang: Language): string {
+  if (isMoneyHidden()) return MONEY_MASK;
+  const n = new Intl.NumberFormat(lang === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 2 }).format(amount);
+  return currency ? `${n} ${currency}` : n;
 }

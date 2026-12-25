@@ -18,6 +18,8 @@ export type IconName =
   | 'install'
   | 'signOut'
   | 'info'
+  | 'eye'
+  | 'eyeOff'
   | 'alert'
   | 'refresh'
   | 'telegram'
@@ -91,6 +93,19 @@ const paths: Record<IconName, JSX.Element> = {
     <>
       <path d="M14 4.75H7.75a3 3 0 0 0-3 3v8.5a3 3 0 0 0 3 3H14" />
       <path d="M10.5 12h9.75M16.75 8.25L20.5 12l-3.75 3.75" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="2.9" />
+    </>
+  ),
+  eyeOff: (
+    <>
+      <path d="M9.9 5.8A9.4 9.4 0 0 1 12 5.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-2.6 3.4M6.2 7.3A16.6 16.6 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4-.9" />
+      <path d="M9.9 9.9a2.9 2.9 0 0 0 4.2 4.2" />
+      <path d="M3.5 3.5l17 17" />
     </>
   ),
   info: (
