@@ -16,7 +16,7 @@ data class Dropped(val at: Long, val verdict: String, val rule: String)
  * (see res/xml/data_extraction_rules.xml). [deleteAll] erases all of it, the agreement included.
  */
 class Store(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("card_watcher", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences("hq360_reader", Context.MODE_PRIVATE)
 
     // --- agreement ---
     fun consented(): Boolean = prefs.getInt("consent_version", 0) == CONSENT_VERSION
