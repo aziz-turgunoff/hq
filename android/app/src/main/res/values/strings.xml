@@ -2,6 +2,10 @@
 <!-- English (default). Keys are the same in all three files (a Node check enforces it). -->
 <resources>
     <string name="app_name">HQ360</string>
+    <string name="shortcut_short">Payments</string>
+    <string name="shortcut_long">Read payments from bank apps</string>
+    <string name="btn_open_hq">Open HQ</string>
+    <string name="open_hq_failed">HQ could not be opened from here. Tap the HQ360 icon again.</string>
     <string name="reader_title">Read payments from bank apps</string>
     <string name="consent_title">Before you start: what HQ360 reads</string>
     <string name="consent_body">HQ360 can read the notifications of your bank apps on this phone, so that card payments can show up in your money without typing.\n\nWHAT IT READS\nOnly the notifications of the bank apps that you switch on in this app. A notification can contain amounts, the last digits of a card, shop names, balances and names of people in transfers. Notifications of all other apps are never opened.\n\nWHAT IT DROPS\nMessages with codes, passwords or sign-in alerts, and adverts, are dropped at once. Only the time and the name of the rule that dropped them are kept, never the text.\n\nWHAT IT STORES\nThe payment notices it caught, on this phone only, in the app\'s private storage, outside any backup. In this version the app has no internet permission, so the bank-reading part cannot send anything anywhere (the HQ website itself opens in Chrome, as before). Data leaves the phone only if you choose an example and share it yourself (you see it first). A later version may offer to send payments to your own HQ; it would ask you again first.\n\nYOUR CONTROL\nSwitch each bank on or off in this app. Stop the reading at any time in Android\'s notification access settings. The button \"Delete everything\" on the main screen erases all that this app has stored.\n\nTap \"I agree\" to continue. Android will then ask you to switch on notification access yourself.</string>

@@ -108,7 +108,7 @@ test('the send gate: every case kept (CATCH) may be sent, every hard-code drop m
     const enabled = c.enabled ?? f.data.enabled ?? [f.data.bank];
     const bank = withDemo.banks.find((b) => b.packages.has(c.pkg));
     if (!bank || !enabled.includes(bank.id)) continue;
-    const hard = c.verdict === 'SENSITIVE' && c.rule !== 'login-word';
+    const hard = c.verdict === 'SENSITIVE' && !withDemo.common.sensitiveSoft.some((r) => r.id === c.rule);
     assert.equal(neverSend(withDemo, bank.id, c.text), hard, `${f.file}: ${c.name}`);
   }
 });

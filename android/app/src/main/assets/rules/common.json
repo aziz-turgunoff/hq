@@ -1,5 +1,5 @@
 {
-  "_note": "GUESSES. No real Uzum notification text has been seen yet. Every pattern below is invented and will be tuned from the examples he chooses to share. A word alone never drops a text (a payment can say 'confirmed', 'QR code', 'cashback'): a code counts only next to a real code number (4-8 digits, not an amount, not a card tail, not a date), or with a phrase that only a code message has. A text with a real code stays dropped even if it also has an amount (3-D Secure). An advert word drops a text only when it has no amount with a currency. When unsure the rule drops, and the screen says which rule dropped it. These rules are shared by every bank; a bank file may add its own. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-8 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-8 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-10 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins.",
+  "_note": "GUESSES. No real Uzum notification text has been seen yet. Every pattern below is invented and will be tuned from the examples he chooses to share. A word alone never drops a text (a payment can say 'confirmed', 'QR code', 'cashback'): a code counts only next to a real code number (4-8 digits, not an amount, not a card tail, not a date), or with a phrase that only a code message has. A text with a real code stays dropped even if it also has an amount (3-D Secure). An advert word drops a text only when it has no amount with a currency. When unsure the rule drops, and the screen says which rule dropped it. These rules are shared by every bank; a bank file may add its own. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-8 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-8 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-10 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-10 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a text with NO amount in a currency but a separate number of 4-10 digits is no payment and drops (soft rule number-without-currency, shown in the Dropped list); a bare code word counts with 4-10 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins.",
   "amount": {
     "id": "amount-with-currency",
     "pattern": "(?:[0-9][0-9 \\u00a0.,]*\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€)|(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€)\\s?[0-9])",
@@ -28,7 +28,7 @@
     },
     {
       "id": "code-phrase-en",
-      "pattern": "(?<![a-zа-яёқғҳў])(?:your\\s+(?:(?:verification|security|login|one-time|confirmation|authentication|sign-in|access)\\s+)?code|(?:verification|security|confirmation|authentication|login|access)\\s+code|enter\\s+(?:the\\s+|this\\s+)?code)",
+      "pattern": "(?<![a-zа-яёқғҳў])(?:your\\s+(?:(?:verification|security|login|one-time|confirmation|authentication|sign-in|access)\\s+)?code|(?:verification|security|confirmation|authentication|login|access)\\s+(?:code|number|pin)|enter\\s+(?:the\\s+|this\\s+)?code)",
       "flags": "i"
     },
     {
@@ -43,7 +43,7 @@
     },
     {
       "id": "confirm-near-number",
-      "pattern": "\\buse\\s+(?<![0-9.,*•·])(?<!(?:карта|карты|karta|card)\\s)(?:[0-9]{5,8}|(?!19|20)[0-9]{4})(?![0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))\\s+to\\s+(?:confirm|verify|log|sign|authori|complete)|(?:подтвержд|\\btasdiq|тасдиқ|введите|введи|\\benter\\b|\\bkiriting|киритинг)\\D{0,25}(?<![0-9.,*•·])(?<!(?:карта|карты|karta|card)\\s)(?:[0-9]{5,8}|(?!19|20)[0-9]{4})(?![0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))|(?<![0-9.,*•·])(?<!(?:карта|карты|karta|card)\\s)(?:[0-9]{5,8}|(?!19|20)[0-9]{4})(?![0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))\\D{0,25}(?:подтвержд|\\btasdiq|тасдиқ)",
+      "pattern": "\\buse\\s+(?<![0-9.,*•·])(?<!(?:карта|карты|karta|card)\\s)(?:[0-9]{5,8}|(?!19|20)[0-9]{4})(?![0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))\\s+to\\s+(?:confirm|verify|log|sign|authori|complete)|(?:подтвержд|\\btasdiq|тасдиқ|\\bverif|верификац|введите|введи|\\benter\\b|\\bkiriting|киритинг)\\D{0,25}(?<![0-9.,*•·])(?<!(?:карта|карты|karta|card)\\s)(?:[0-9]{5,8}|(?!19|20)[0-9]{4})(?![0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))|(?<![0-9.,*•·])(?<!(?:карта|карты|karta|card)\\s)(?:[0-9]{5,8}|(?!19|20)[0-9]{4})(?![0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))\\D{0,25}(?:подтвержд|\\btasdiq|тасдиқ|\\bverif|верификац)",
       "flags": "i"
     },
     {
@@ -53,6 +53,11 @@
     }
   ],
   "sensitiveSoft": [
+    {
+      "id": "number-without-currency",
+      "pattern": "(?<![0-9.,*•·])(?<![0-9][ \\u00a0-])(?<!(?:карта|карты|karta|card)\\s)[0-9](?:[ \\u00a0-]?[0-9]){3,9}(?![ \\u00a0-]?[0-9])(?![.,][0-9])",
+      "flags": "i"
+    },
     {
       "id": "login-word",
       "pattern": "(\\blogin\\b|\\blog in\\b|\\bsign in\\b|вход в|логин|\\bkirish\\b|кириш)",

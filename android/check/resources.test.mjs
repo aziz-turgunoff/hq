@@ -79,7 +79,29 @@ test('settings screens are never opened blindly: every startActivity of a system
   const body = main.replace(/private fun open[\s\S]*?\n    }\n/, '');
   const direct = [...body.matchAll(/startActivity\(([^)]*)/g)].map((m) => m[1]);
   assert.deepEqual(direct.filter((d) => /Settings\./.test(d)), [], 'a Settings screen is started without the check');
-  assert.match(main, /resolveActivity\(packageManager\) != null/);
+  // resolveActivity() can answer "none" on Android 11+ although the screen exists (package visibility): do not decide by it
+  assert.ok(!/resolveActivity|queryIntentActivities/.test(main), 'do not decide by resolveActivity');
+  const open = main.match(/private fun open\(intent: Intent[\s\S]*?\n    }\n/)[0];
+  assert.match(open, /startActivity\(intent\)/);
+  assert.match(open, /catch \(_: ActivityNotFoundException\)/);
+  assert.match(open, /catch \(_: SecurityException\)/);
+  assert.match(open, /R\.string\.not_available/, 'the manual path is shown when the screen cannot be opened');
+});
+test('a native way in exists that needs no website: one launcher, first start opens the reader, long-press shortcut, Open HQ button', () => {
+  const m = read('app/src/main/AndroidManifest.xml').replace(/<!--[\s\S]*?-->/g, '');
+  assert.equal([...m.matchAll(/android\.intent\.category\.LAUNCHER/g)].length, 1, 'exactly one launcher icon');
+  assert.match(m, /<activity\s+android:name="\.StartActivity"[\s\S]*?android\.intent\.category\.LAUNCHER/);
+  assert.match(m, /LauncherActivity"\s+android:exported="false"/, 'the web part is internal, started by StartActivity');
+  const start = read('app/src/main/kotlin/app/hq360/StartActivity.kt');
+  assert.match(start, /if \(first\) reader else Intent\(\)\.setClassName\(this, TWA_LAUNCHER\)/, 'first start = reader, later = website');
+  assert.match(start, /setFirstStartDone/);
+  assert.match(start, /Intent\(this, ReaderActivity::class\.java\)\.setAction\(Intent\.ACTION_VIEW\)/, 'the shortcut targets the reader by class, so it fits any applicationId');
+  assert.match(start, /dynamicShortcuts = listOf\(info\)/);
+  assert.ok(!/com\.example|testonly/.test(start), 'no application id written in the code');
+  assert.match(read('app/src/main/kotlin/app/hq360/ReaderActivity.kt'), /openHq\(\)/);
+  for (const lang of Object.keys(L)) for (const k of ['shortcut_short', 'shortcut_long', 'btn_open_hq', 'open_hq_failed']) assert.ok(L[lang][k]?.length > 2, `${lang} ${k}`);
+  // the reader works with no website: it has no dependency on the web page
+  assert.ok(!/hqStartUrl|WebView/.test(read('app/src/main/kotlin/app/hq360/ReaderActivity.kt')));
 });
 test('accessibility and display: sp text, headings, 48dp buttons, scrolling, no hard-coded colours, day and night themes', () => {
   const main = read('app/src/main/kotlin/app/hq360/ReaderActivity.kt');

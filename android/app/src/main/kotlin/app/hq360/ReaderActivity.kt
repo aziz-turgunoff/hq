@@ -2,6 +2,7 @@ package app.hq360
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -79,12 +80,27 @@ class ReaderActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun isInstalled(pkg: String): Boolean = try { packageManager.getPackageInfo(pkg, 0); true } catch (_: PackageManager.NameNotFoundException) { false }
 
-    /** Opens a system screen only if the phone can resolve it; otherwise says where to go by hand. Never crashes. */
+    /**
+     * Opens a system screen. Just starts it: asking the package manager first can answer "none" on Android 11+ (package visibility) although the
+     * screen exists. If the phone has no such screen, or refuses, say where to go by hand. Never crashes.
+     */
     private fun open(intent: Intent, manualPathRes: Int) {
         try {
-            if (intent.resolveActivity(packageManager) != null) { startActivity(intent); return }
-        } catch (_: Exception) { /* fall through to the manual path */ }
+            startActivity(intent)
+            return
+        } catch (_: ActivityNotFoundException) { /* fall through to the manual path */
+        } catch (_: SecurityException) { /* fall through to the manual path */ }
         AlertDialog.Builder(this).setMessage(getString(R.string.not_available, getString(manualPathRes))).setPositiveButton(R.string.btn_ok, null).show()
+    }
+
+    /** Back to the HQ website (the Trusted Web Activity). */
+    private fun openHq() {
+        try {
+            startActivity(Intent().setClassName(this, TWA_LAUNCHER))
+            finish()
+        } catch (_: Exception) {
+            Toast.makeText(this, R.string.open_hq_failed, Toast.LENGTH_LONG).show()
+        }
     }
 
     // ---------- screen 1: disclosure and agreement ----------
@@ -93,6 +109,7 @@ class ReaderActivity : Activity() {
         text(getString(R.string.consent_body), 16f, topDp = 12)
         button(getString(R.string.consent_agree)) { store.setConsented(); showHome() }
         button(getString(R.string.consent_decline)) { Toast.makeText(this@ReaderActivity, R.string.consent_declined, Toast.LENGTH_LONG).show(); finish() }
+        button(getString(R.string.btn_open_hq)) { openHq() }
     }
 
     // ---------- screen 2: main ----------
@@ -111,6 +128,8 @@ class ReaderActivity : Activity() {
                     getString(R.string.status_no_internet),
                 ).joinToString("\n"),
             )
+
+            button(getString(R.string.btn_open_hq)) { openHq() }
 
             // banks
             text(getString(R.string.banks_title), 18f, heading = true, topDp = 20)

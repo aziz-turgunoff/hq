@@ -11,6 +11,10 @@ invented.** No bank's real format has been seen.
      Activity (TWA)**. Chrome loads and shows the site, so the site, its sign-in and its data stay exactly as they are.
   2. **The reader** (native): `ReaderActivity` (consent page, which banks, access, battery steps per phone maker, what was
      caught, what was dropped, delete everything) and `CatchService` (a `NotificationListenerService`).
+- **The way in needs no website.** One launcher icon (`StartActivity`): the very FIRST start opens the reader (with an "Open HQ" button
+  on it), every later start opens the HQ website, and on every start it publishes the long-press shortcut **Payments** ("Read payments
+  from bank apps") to the reader. The shortcut is built from the app's own class in code, so it fits any applicationId. There is no
+  second icon. The row in Money (section 2) is a convenience for a LATER web release, not the way in.
 - The website cannot read the reader's data and the reader cannot read the website's. The only bridge today is one link
   (below) that opens the reader screen and carries nothing.
 - Any Android phone with Android 8 or newer (`minSdk 26`). All common makers get their own plain-text battery steps.
@@ -20,13 +24,14 @@ invented.** No bank's real format has been seen.
 ## 2. How the pieces meet
 - **Start page** the icon opens: `https://aziz-turgunoff.github.io/hq/?app=android&pkg=<applicationId>` (built in
   `app/build.gradle.kts` from `gradle.properties`).
-- **The row**: `web/src/lib/androidApp.ts` reads `app=android&pkg=...` once, validates the id (reverse-domain form only), keeps it
+- **The row** (needs a new web release: the live site does not have it, and the live site is NOT part of the first go; the first test
+  does not need it): `web/src/lib/androidApp.ts` reads `app=android&pkg=...` once, validates the id (reverse-domain form only), keeps it
   in `sessionStorage`. `FinanceView` ("Money > My money") then shows one row, **Read payments from bank apps**, only when that id
   exists. A browser tab or the old web icon never shows it.
 - **The link**: the row opens `intent://reader#Intent;scheme=hq360;package=<id>;end`. `ReaderActivity` has a VIEW/BROWSABLE filter for
   `hq360://reader`. It takes no parameters.
 - **Later, for the version that sends**: pairing by a one-time code made in HQ and typed in the reader. Not built.
-- **Unverified (needs a phone)**: that Chrome opens an `intent:` link from a TWA page; that sign-in is shared between the
+- **Unverified (needs a phone)**: that the first start opens the reader and the long-press shortcut shows; that Chrome opens an `intent:` link from a TWA page; that sign-in is shared between the
   installed web icon, Chrome and the app; that the Telegram Login widget works inside a TWA. No WebView fallback exists on
   purpose: if the Telegram login does not work in the TWA, the plan changes before anything else is built.
 
@@ -37,6 +42,9 @@ invented.** No bank's real format has been seen.
   "unknown": no parser yet) and `assets/rules/common.json`. `<queries>` lists one package per bank (no `QUERY_ALL_PACKAGES`).
 - **Filter order**: not allowed (bank off/unknown) > empty > **hard sensitive rules** (a code, even next to an amount) > if the text
   has no amount in a currency: soft rules (login alerts) and advert rules. Rule ids (never text) show in the Dropped list.
+  **Soft rule `number-without-currency`**: a text with no amount in a currency but with a separate number of 4-10 digits is no payment,
+  so it drops with that id (also visible if a bank ever writes amounts without a currency). Dates, times and card tails (`*1234`) are not
+  separate numbers.
 - **Code rules (25 Dec)**: a phrase that means "a code for you" drops on its own, with no number needed (ru, Uzbek Latin, Uzbek
   Cyrillic, English); a bare code word drops with 4-10 digits that may be split by spaces or hyphens; "QR-code" alone is not a code
   word; terminal / merchant / receipt / order numbers are not codes. **When a payment and a code rule conflict, dropping the
@@ -47,6 +55,8 @@ invented.** No bank's real format has been seen.
 - Mask for shared examples: every Unicode digit becomes `#`; sharing goes through a preview dialog.
 - **Stored on the phone only**: caught list (max 50), dropped list (max 100, no text), heartbeat times. `allowBackup=false` plus
   explicit rules for cloud backup and device transfer. "Delete everything" clears the app's preferences and returns to the consent page.
+- Settings buttons just start the system screen and, if the phone has none or refuses (`ActivityNotFoundException`, `SecurityException`),
+  show the manual path in words. They do not ask the package manager first (that can answer "none" on Android 11+ although the screen exists).
 - Texts: English, Russian, Uzbek (Latin). The ru and uz texts were written by an AI and need a native reader.
 
 ## 4. Android traps handled in the text (no maker deep links, only steps in words)
@@ -57,6 +67,9 @@ Android); notification access can be switched off by the system, so the app asks
 - GitHub Actions workflow `.github/workflows/android.yml`: runs only for pushes to `feat/android` that touch `android/` (or the
   workflow), plus a manual start that does nothing outside that branch. Read-only token, no secrets, actions pinned to full
   hashes, Gradle 9.9.4, AGP 9.5.3 (built-in Kotlin), JDK 17, compile/target SDK 36. It makes a **debug** APK.
+- **Every build has a different throwaway debug key**, so a new build cannot update the one installed: he must UNINSTALL the old one and
+  set it up again (consent, banks, access) each time. Fine for the first test. No key is created now; a stable upload key (kept outside
+  this repository) comes with a release build.
 - **`pages.yml` (the website deploy) runs on pushes to `main` and on a manual start.** A push to `feat/android` does not deploy. A
   manual start of `pages.yml` from `feat/android` WOULD deploy this branch's web code; the only difference today is the hidden row,
   but a one-line `if: github.ref == 'refs/heads/main'` on its deploy job would close that. Not changed here.
@@ -100,12 +113,16 @@ and the Play account type; liability for a wrong parse; trademark check of the n
 and uz texts; real notification examples from each bank.
 
 ## 11. What he does on his phone (first test, after he says go)
-Install the debug APK (allow install from this source once); open HQ360; check he is signed in; Money > My money > Read
-payments from bank apps; accept the consent page; switch ON the one bank he uses; allow notification access (on Android 13+ first
-allow restricted settings in App info, three-dot menu); follow the steps for the phone maker; make a normal payment and look at
-Caught/Dropped.
+1. If an older HQ360 test build is installed: uninstall it first (the debug key changes with every build; see section 5).
+2. Install the debug APK (allow installing from that source once). Open HQ360: **the reader opens by itself** (consent page).
+3. Read the page, tap Agree. Switch ON the one bank he uses. Tap the access button, allow notification access (on Android 13+ first
+   allow restricted settings: App info, three-dot menu). Follow the steps for the phone maker. If a button finds no system screen, a
+   message names the path to take by hand.
+4. Tap **Open HQ**: the HQ website opens full screen. Check he is signed in (an address bar on top is expected until assetlinks exists).
+5. Later: long-press the HQ360 icon, tap **Payments**: the reader opens. Make a normal payment and look at Caught and Dropped.
+Nothing here needs the new web row; it comes with a later web release.
 
 ## 12. Not checked
-Kotlin compile; JUnit; AGP 9.5.3 with built-in Kotlin; the merged manifest; TWA launch and the `intent:` link; sign-in sharing;
+Kotlin compile; JUnit; AGP 9.5.3 with built-in Kotlin; the merged manifest; first-start flow and the long-press shortcut; TWA launch and the `intent:` link; sign-in sharing;
 Telegram login in a TWA; ICU-versus-JVM regex differences; layout on small phones and large fonts; ru/uz wording; every bank's
 real notification format.

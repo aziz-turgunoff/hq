@@ -46,7 +46,7 @@ class NotificationFilterTest {
             val enabled = (strings(c.optJSONArray("enabled")) ?: strings(data.optJSONArray("enabled")) ?: listOf(data.getString("bank"))).toSet()
             val bank = withDemo.banks.firstOrNull { c.getString("pkg") in it.packages } ?: continue
             if (bank.id !in enabled) continue
-            val hard = c.getString("verdict") == "SENSITIVE" && c.optString("rule") != "login-word"
+            val hard = c.getString("verdict") == "SENSITIVE" && withDemo.common.sensitiveSoft.none { it.id == c.optString("rule") }
             assertEquals(file + ": " + c.getString("name"), hard, NotificationFilter.neverSend(c.getString("text"), withDemo, bank))
         }
     }

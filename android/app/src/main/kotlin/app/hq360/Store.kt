@@ -22,6 +22,10 @@ class Store(context: Context) {
     fun consented(): Boolean = prefs.getInt("consent_version", 0) == CONSENT_VERSION
     fun setConsented() = prefs.edit().putInt("consent_version", CONSENT_VERSION).apply()
 
+    // --- first start: the reader opens by itself once, so it can be reached without the website ---
+    fun firstStartDone(): Boolean = prefs.getBoolean("first_start_done", false)
+    fun setFirstStartDone() = prefs.edit().putBoolean("first_start_done", true).apply()
+
     // --- banks: all off until the user switches one on ---
     fun enabledBanks(): Set<String> = prefs.getStringSet("enabled_banks", emptySet())?.toSet() ?: emptySet()
 

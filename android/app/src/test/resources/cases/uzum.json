@@ -521,10 +521,11 @@
       "verdict": "CATCH"
     },
     {
-      "name": "ru: QR-code and a bare number",
+      "name": "ru: QR-code word is not a code, but a bare number without a currency is no payment",
       "pkg": "uz.kapitalbank.android",
       "text": "Покупка по QR-код 50000",
-      "verdict": "CATCH"
+      "verdict": "SENSITIVE",
+      "rule": "number-without-currency"
     },
     {
       "name": "uz-latin: QR-kod payment, amount only",
@@ -581,6 +582,59 @@
       "name": "uz-latin: a shop whose name starts with Kod",
       "pkg": "uz.kapitalbank.android",
       "text": "Kodak Express 5 000 so'm xarid",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "a bare number after the bank's name, no currency (hub)",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Uzum: 482193",
+      "verdict": "SENSITIVE",
+      "rule": "number-without-currency"
+    },
+    {
+      "name": "en: your verification number (hub)",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Your verification number is 4821",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-en"
+    },
+    {
+      "name": "amounts written without a currency are no payment for the filter: visible in the skipped list",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Списание 50 000. Баланс 120 000",
+      "verdict": "SENSITIVE",
+      "rule": "number-without-currency"
+    },
+    {
+      "name": "an order number with no amount",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Заявка №12345 принята",
+      "verdict": "SENSITIVE",
+      "rule": "number-without-currency"
+    },
+    {
+      "name": "ru: verification word near a number",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Верификация: 482193",
+      "verdict": "SENSITIVE",
+      "rule": "confirm-near-number"
+    },
+    {
+      "name": "a date and a time are not a separate number",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Операция 25.12.2026 17:45 одобрена",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "a card tail alone is not a separate number",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Karta *1234 bloklandi",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "a date and a time next to an amount in a currency",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Платёж 1 000 сум, 25.12.2026 17:45",
       "verdict": "CATCH"
     }
   ]

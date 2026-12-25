@@ -29,18 +29,28 @@
              the origin; until it exists Chrome shows an address bar on top. That is expected for the first test). -->
         <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
 
-        <!-- The icon on the home screen: opens the HQ website. The start URL carries ?app=android&pkg=<applicationId>: the web
-             page reads it to show the "Read payments" row and to build the link back to ReaderActivity. -->
+        <!-- The ONE launcher icon. StartActivity opens the reader on the very first start, the HQ website afterwards, and
+             publishes the long-press shortcut "Read payments" (see StartActivity.kt). No second icon. -->
         <activity
-            android:name="com.google.androidbrowserhelper.trusted.LauncherActivity"
+            android:name=".StartActivity"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL" android:value="${hqStartUrl}" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+
+        <!-- The HQ website as a Trusted Web Activity. Internal: only StartActivity and the reader's "Open HQ" button start it.
+             The start URL carries ?app=android&pkg=<applicationId>: the web page reads it to show the "Read payments" row (a
+             later web release) and to build the link back to ReaderActivity. -->
+        <activity
+            android:name="com.google.androidbrowserhelper.trusted.LauncherActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL" android:value="${hqStartUrl}" />
         </activity>
 
         <!-- The native setup screen. Opened from the website by the link hq360://reader (an intent: link). It takes no
