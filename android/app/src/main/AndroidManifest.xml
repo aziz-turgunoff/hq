@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HQ360 for Android = the existing HQ website opened full screen as a Trusted Web Activity (library
+     android-browser-helper, Apache-2.0) + a native part that reads bank-app notifications (ReaderActivity, CatchService).
+     NO permission element is declared here: no internet, no SMS, no accessibility, no QUERY_ALL_PACKAGES. Chrome loads the
+     website, so the app itself needs no internet permission (to be proven on a build: the CI step "permission gate" fails the
+     build if the MERGED manifest of the APK holds anything but the one signature permission that androidx adds).
+     <queries>: one entry per supported bank package, so the app can tell which are installed. A Node check keeps this list
+     identical to assets/banks/*.json. (The library adds its own <queries> for https browsers when merged.)
+     Backup: allowBackup=false, plus explicit rules for cloud backup AND device-to-device transfer. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <queries>
+        <package android:name="uz.agrobank.mobile" />
+        <package android:name="air.com.ssdsoftwaresolutions.clickuz" />
+        <package android:name="uz.davrbank.mobile" />
+        <package android:name="uz.dida.payme" />
+        <package android:name="uz.kapitalbank.android" />
+    </queries>
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/AppTheme"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules">
+
+        <!-- Proves the app side of the Digital Asset Link (the website side needs /.well-known/assetlinks.json at the ROOT of
+             the origin; until it exists Chrome shows an address bar on top. That is expected for the first test). -->
+        <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
+
+        <!-- The icon on the home screen: opens the HQ website. The start URL carries ?app=android&pkg=<applicationId>: the web
+             page reads it to show the "Read payments" row and to build the link back to ReaderActivity. -->
+        <activity
+            android:name="com.google.androidbrowserhelper.trusted.LauncherActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL" android:value="${hqStartUrl}" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- The native setup screen. Opened from the website by the link hq360://reader (an intent: link). It takes no
+             parameters and shows only this app's own screens. -->
+        <activity
+            android:name=".ReaderActivity"
+            android:exported="true"
+            android:label="@string/reader_title">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="hq360" android:host="reader" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".CatchService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

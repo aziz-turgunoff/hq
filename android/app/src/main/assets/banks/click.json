@@ -1,0 +1,16 @@
+{
+  "id": "click",
+  "displayName": "Click",
+  "kind": "wallet",
+  "country": "UZ",
+  "packages": [
+    "air.com.ssdsoftwaresolutions.clickuz"
+  ],
+  "packageConfirmedOn": "2026-12-25",
+  "packageSource": "Google Play page https://play.google.com/store/apps/details?id=air.com.ssdsoftwaresolutions.clickuz (publisher shown there: Click JSC)",
+  "formatStatus": "unknown",
+  "extraSensitive": [],
+  "extraAdvert": [],
+  "formats": [],
+  "_note": "Format of this app's notifications has NOT been seen. Only the shared drop rules apply. Nothing here is read until the user switches this bank on."
+}

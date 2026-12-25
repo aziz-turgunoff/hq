@@ -1,0 +1,67 @@
+{
+  "_note": "ALL TEXTS BELOW ARE INVENTED to exercise the filter. They are NOT Uzum's real format, which is not known yet.",
+  "bank": "demo",
+  "enabled": [
+    "demo"
+  ],
+  "judge": [
+    {
+      "name": "demo: ordinary payment is kept",
+      "pkg": "com.example.demobank",
+      "text": "Purchase 5 000.00 UZS, DEMO SHOP",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "demo: second package of the same bank is read too",
+      "pkg": "com.example.demobank.lite",
+      "text": "Purchase 5 000.00 UZS, DEMO SHOP",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "demo: the bank's own sensitive rule applies",
+      "pkg": "com.example.demobank",
+      "text": "Hello secretword",
+      "verdict": "SENSITIVE",
+      "rule": "demo-only-word"
+    },
+    {
+      "name": "demo: the bank's own advert rule applies only without an amount",
+      "pkg": "com.example.demobank",
+      "text": "flashsale today",
+      "verdict": "ADVERT",
+      "rule": "demo-only-ad"
+    },
+    {
+      "name": "demo: own advert word with an amount is kept",
+      "pkg": "com.example.demobank",
+      "text": "Purchase 5 000.00 UZS flashsale shop",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "demo: shared rules still apply",
+      "pkg": "com.example.demobank",
+      "text": "Your code: 482913. Do not share it.",
+      "verdict": "SENSITIVE",
+      "rule": "strong-phrase"
+    },
+    {
+      "name": "demo: demo rule does not leak into another bank",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Purchase 5 000.00 UZS secretword",
+      "verdict": "CATCH",
+      "enabled": [
+        "uzum",
+        "demo"
+      ]
+    },
+    {
+      "name": "demo off: its package is never read",
+      "pkg": "com.example.demobank",
+      "text": "Purchase 5 000.00 UZS",
+      "verdict": "NOT_ALLOWED",
+      "enabled": [
+        "uzum"
+      ]
+    }
+  ]
+}

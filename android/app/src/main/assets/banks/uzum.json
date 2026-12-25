@@ -1,0 +1,16 @@
+{
+  "id": "uzum",
+  "displayName": "Uzum Bank",
+  "kind": "bank",
+  "country": "UZ",
+  "packages": [
+    "uz.kapitalbank.android"
+  ],
+  "packageConfirmedOn": "2026-12-25",
+  "packageSource": "Google Play page https://play.google.com/store/apps/details?id=uz.kapitalbank.android (publisher shown there: Uzum)",
+  "formatStatus": "unknown",
+  "extraSensitive": [],
+  "extraAdvert": [],
+  "formats": [],
+  "_note": "First supported bank. The package id was given by the hub and matches the Google Play page title 'Uzum Bank onlayn'. Format NOT seen yet."
+}

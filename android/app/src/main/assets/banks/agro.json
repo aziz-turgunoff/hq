@@ -1,0 +1,16 @@
+{
+  "id": "agro",
+  "displayName": "Agrobank",
+  "kind": "bank",
+  "country": "UZ",
+  "packages": [
+    "uz.agrobank.mobile"
+  ],
+  "packageConfirmedOn": "2026-12-25",
+  "packageSource": "Google Play page https://play.google.com/store/apps/details?id=uz.agrobank.mobile (publisher shown there: AGROBANK, ATB)",
+  "formatStatus": "unknown",
+  "extraSensitive": [],
+  "extraAdvert": [],
+  "formats": [],
+  "_note": "Format of this app's notifications has NOT been seen. Only the shared drop rules apply. Nothing here is read until the user switches this bank on."
+}

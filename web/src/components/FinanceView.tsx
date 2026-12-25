@@ -7,6 +7,7 @@ import { useMemo, useState } from 'react';
 import type { Currency, MoneyAccount, MoneyEntry, MoneyTransfer, Uuid } from '../../../shared/types';
 import { tashkentDay } from '../../../shared/rank';
 import { getLang, t } from '../i18n';
+import { androidAppId, readerIntentUrl } from '../lib/androidApp';
 import {
   ageParts,
   balanceOf,
@@ -85,6 +86,7 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
   const [editTransfer, setEditTransfer] = useState<MoneyTransfer | null>(null);
   const [editBalance, setEditBalance] = useState<readonly MoneyAccount[] | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const androidPkg = useMemo(() => androidAppId(), []); // set only when this page was opened from the Android app
   const [editSort, setEditSort] = useState<MoneySortLine | null>(null);
   const saved = (message: string) => {
     setEditEntry(null);
@@ -282,6 +284,16 @@ export function FinanceView({ data, now, onChanged }: { data: FinanceData; now: 
         <ListGroup header={t('fin.cards')} className="money-groups fin-cards">
           {groups.map(groupRow)}
           <ListRow onClick={() => setAddOpen(true)} icon="plus" iconColor="var(--tint)" title={t('fin.addAccount')} />
+          {androidPkg && (
+            <ListRow
+              href={readerIntentUrl(androidPkg)}
+              icon="inbox"
+              iconColor="var(--tint)"
+              title={t('fin.readBankApps')}
+              subtitle={t('fin.readBankAppsHint')}
+              chevron
+            />
+          )}
         </ListGroup>
       </div>
 

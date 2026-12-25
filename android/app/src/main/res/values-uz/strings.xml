@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Uzbek, Latin script (language tag "uz"). TRANSLATION BY AN AI: needs review by a native speaker before any release. Keys are the same in all three files (a Node check enforces it). -->
+<resources>
+    <string name="app_name">HQ360</string>
+    <string name="reader_title">Bank ilovalaridan toʻlovlarni oʻqish</string>
+    <string name="consent_title">Boshlashdan oldin: HQ360 nimalarni oʻqiydi</string>
+    <string name="consent_body">HQ360 shu telefondagi bank ilovalarining bildirishnomalarini oʻqishi mumkin, shunda karta toʻlovlari pullaringizda qoʻlda kiritmasdan paydo boʻladi.\n\nNIMA OʻQILADI\nFaqat siz shu ilovada yoqqan bank ilovalarining bildirishnomalari. Bildirishnomada summalar, kartaning oxirgi raqamlari, doʻkon nomlari, qoldiq va oʻtkazmalardagi shaxslar ismlari boʻlishi mumkin. Boshqa barcha ilovalarning bildirishnomalari hech qachon ochilmaydi.\n\nNIMA TASHLAB YUBORILADI\nKodlar, parollar va kirish haqidagi ogohlantirishlar hamda reklama darhol tashlab yuboriladi. Faqat vaqti va qoida nomi saqlanadi, matni emas.\n\nNIMA SAQLANADI\nTutilgan toʻlov bildirishnomalari: faqat shu telefonda, ilovaning yopiq xotirasida, zaxira nusxalardan tashqarida. Bu versiyada ilovada internetga ruxsat yoʻq, shuning uchun bank oʻqiydigan qism hech narsani hech qayerga yubormaydi (HQ sayti avvalgidek Chrome orqali ochiladi). Maʼlumot telefondan faqat siz oʻzingiz namuna tanlab, ulashganingizdagina chiqadi (uni oldindan koʻrasiz). Keyingi versiya toʻlovlarni oʻz HQ tizimingizga yuborishni taklif qilishi mumkin; u avval sizdan yana soʻraydi.\n\nSIZNING NAZORATINGIZ\nHar bir bankni shu ilovada yoqish va oʻchirish mumkin. Oʻqishni istalgan payt Android sozlamalaridagi bildirishnomalarga kirish boʻlimida toʻxtatish mumkin. Bosh ekrandagi «Hammasini oʻchirish» tugmasi ilova saqlagan hamma narsani yoʻq qiladi.\n\nDavom etish uchun «Roziman» tugmasini bosing. Keyin Android bildirishnomalarga kirishni oʻzingiz yoqishingizni soʻraydi.</string>
+    <string name="consent_agree">Roziman</string>
+    <string name="consent_decline">Yoʻq, rahmat</string>
+    <string name="consent_declined">Hech narsa oʻqilmaydi. Fikringiz oʻzgarsa, ilovani qayta oching.</string>
+    <string name="status_access_on">Bildirishnomalarga kirish: YOQILGAN</string>
+    <string name="status_access_off">Bildirishnomalarga kirish: Oʻchirilgan (birinchi tugmani bosing)</string>
+    <string name="status_banks_on">Yoqilgan banklar: %1$d</string>
+    <string name="status_times">Ulangan: %1$s. Yoqilgan bankning oxirgi bildirishnomasi: %2$s.</string>
+    <string name="status_never">hech qachon</string>
+    <string name="status_no_internet">Bu versiya hech narsa yubormaydi: ilovada internetga ruxsat yoʻq.</string>
+    <string name="banks_title">Qoʻllab-quvvatlanadigan banklar (siz yoqmaguningizcha hammasi oʻchiq)</string>
+    <string name="banks_none">Bu telefonda qoʻllab-quvvatlanadigan bank ilovasi topilmadi. Qoʻllab-quvvatlanadi: %1$s.</string>
+    <string name="bank_kind_wallet">%1$s (toʻlov ilovasi)</string>
+    <string name="bank_installed">Oʻrnatilgan. Bu test versiyada xabar formati hali tushunilmaydi.</string>
+    <string name="bank_not_installed">Bu telefonda oʻrnatilmagan.</string>
+    <string name="btn_access">1. Bildirishnomalarga kirish (oʻzingiz yoqing)</string>
+    <string name="btn_restricted">Agar bosilmasa: ilova haqida maʼlumot, soʻng «Cheklangan sozlamalarga ruxsat»</string>
+    <string name="btn_battery">Batareya: ilovaga fonda ishlashga ruxsat bering</string>
+    <string name="setup_title">Telefoningizda ishlashi uchun</string>
+    <string name="setup_restricted">Agar bildirishnomalarga kirish tugmasi bosilmasa (Android 13 va yangi, ilova Google Play dan oʻrnatilmagan): «Ilova haqida» ni oching, yuqori oʻngdagi menyuni bosing, «Cheklangan sozlamalarga ruxsat» ni tanlang, soʻng qaytib urinib koʻring.</string>
+    <string name="setup_maker_header">Telefoningiz uchun qadamlar (%1$s):</string>
+    <string name="maker_label_plain">Android</string>
+    <string name="setup_general">Boshqa telefonlar: sozlamalarda «Batareya», «Avtoishga tushirish», «Fon faoliyati» yoki «Himoyalangan ilovalar» ni topib, HQ360 ga ruxsat bering. Bir muddatdan keyin bildirishnomalar kelmay qolsa, telefonning quvvat tejash rejimi ilovani toʻxtatgan: bu qadamlarni takrorlang.</string>
+    <string name="steps_samsung">1. Sozlamalar &gt; Batareya (yoki «Batareya va qurilma parvarishi») &gt; Fonda ishlash cheklovlari.\n2. «Foydalanilmayotgan ilovalarni uxlatish» ni oʻchiring.\n3. «Hech qachon uxlamaydigan ilovalar» ni oching va HQ360 ni qoʻshing.\n4. Sozlamalar &gt; Ilovalar &gt; HQ360 &gt; Batareya &gt; «Cheklovsiz» ni tanlang.\n(Menyu nomlari One UI versiyalariga qarab farq qiladi.)</string>
+    <string name="steps_xiaomi">1. Sozlamalar &gt; Ilovalar &gt; Ilovalarni boshqarish &gt; HQ360 &gt; «Avtoishga tushirish» ni yoqing.\n2. Shu ekranda «Quvvat tejash» ni ochib, «Cheklovsiz» ni tanlang.\n3. Oxirgi ilovalar ekranini ochib, HQ360 ni qulflang (kartasini bosib turing, qulf belgisini bosing).\n(Menyu nomlari MIUI va HyperOS versiyalariga qarab farq qiladi.)</string>
+    <string name="steps_huawei">1. Sozlamalar &gt; Batareya &gt; Ilovani ishga tushirish &gt; HQ360: «Qoʻlda boshqarish» ni tanlang.\n2. «Avtoishga tushirish», «Ikkilamchi ishga tushirish» va «Fonda ishlash» ni yoqing.\n3. Sozlamalar &gt; Ilovalar &gt; HQ360 &gt; Batareya: taklif qilinsa, fon faoliyatiga ruxsat bering.\n(Menyu nomlari EMUI va Magic UI versiyalariga qarab farq qiladi.)</string>
+    <string name="steps_oppo">1. Sozlamalar &gt; Batareya &gt; HQ360 ni toping &gt; fon faoliyatiga ruxsat bering / cheklovsiz.\n2. Sozlamalar &gt; Ilovalar &gt; Ilovalarni boshqarish &gt; HQ360 &gt; avtoishga tushirishga ruxsat bering (Vivo da: Sozlamalar &gt; Batareya &gt; Fondagi sarf &gt; ruxsat).\n3. Oxirgi ilovalar ekranini ochib, HQ360 ni qulflang.\n(Menyu nomlari ColorOS, Realme UI, Funtouch va OriginOS versiyalariga qarab farq qiladi.)</string>
+    <string name="steps_tecno">1. Sozlamalar &gt; Batareya (yoki Phone Master ilovasi) &gt; Ishga tushirishni boshqarish / Avtoishga tushirish &gt; HQ360 ga ruxsat bering.\n2. Sozlamalar &gt; Ilovalar &gt; HQ360 &gt; Batareya &gt; «Cheklovsiz» ni tanlang.\n3. Oxirgi ilovalar ekranini ochib, HQ360 ni qulflang.\n(Menyu nomlari HiOS, XOS va itel OS versiyalariga qarab farq qiladi.)</string>
+    <string name="steps_plain">1. Sozlamalar &gt; Ilovalar &gt; HQ360 &gt; Batareya &gt; «Cheklovsiz» (yoki «Optimallashtirilmasin») ni tanlang.\n2. HQ360 uchun vazifalarni toʻxtatuvchi yoki «tozalovchi» ilovalardan foydalanmang.</string>
+    <string name="caught_title">Tutilganlar (ulashmoqchilarini belgilang)</string>
+    <string name="caught_empty">Hozircha hech narsa tutilmadi.</string>
+    <string name="btn_share">Belgilanganlarni koʻrish va ulashish (raqamlar yashirilgan)</string>
+    <string name="dropped_title">Tashlab yuborilganlar: faqat vaqt va qoida, matn saqlanmaydi</string>
+    <string name="dropped_empty">Hozircha hech narsa tashlab yuborilmadi.</string>
+    <string name="dropped_row">%1$s, %2$s, qoida: %3$s</string>
+    <string name="share_title">Bu namunalarni ulashasizmi?</string>
+    <string name="share_note">Faqat RAQAMLAR yashirilgan (#). Doʻkon nomlari, oʻtkazmalardagi shaxslar ismlari va boshqa barcha soʻzlar yashirilmaydi. Avval oʻqing; shaxsiy narsa koʻrinsa, «Bekor qilish» ni bosing.</string>
+    <string name="share_ok">Ulashish</string>
+    <string name="cancel">Bekor qilish</string>
+    <string name="share_chooser">Raqamlari yashirilgan namunalarni ulashish</string>
+    <string name="btn_delete_all">Hammasini oʻchirish</string>
+    <string name="delete_message">Bu ilova telefonda saqlagan hamma narsani oʻchiradi: tutilgan bildirishnomalar, tashlab yuborilganlar roʻyxati, yoqilgan banklar va roziligingiz. Oʻqish toʻxtaydi. Qaytarib boʻlmaydi.</string>
+    <string name="delete_confirm">Oʻchirish</string>
+    <string name="delete_done">Hammasi oʻchirildi. Ilovani bildirishnomalarga kirish roʻyxatidan chiqarish uchun uni Android sozlamalarida oʻchiring yoki ilovani olib tashlang.</string>
+    <string name="btn_ok">OK</string>
+    <string name="not_available">Bu ekranni bu telefonda ilovadan ochib boʻlmaydi. Qoʻlda oching: %1$s</string>
+    <string name="path_access">Sozlamalar &gt; Bildirishnomalar &gt; Bildirishnomalarga kirish (nomi telefonlarda farq qiladi)</string>
+    <string name="path_app_info">Sozlamalar &gt; Ilovalar &gt; HQ360</string>
+    <string name="path_battery">Sozlamalar &gt; Batareya (yoki Ilovalar &gt; HQ360 &gt; Batareya)</string>
+</resources>

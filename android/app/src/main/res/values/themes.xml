@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light by day. No colours are set in code: the system theme decides, so large fonts and contrast settings are respected. -->
+    <style name="AppTheme" parent="android:Theme.DeviceDefault.Light" />
+</resources>

@@ -1,0 +1,13 @@
+# Build outputs and local settings
+/build/
+/app/build/
+/.gradle/
+/local.properties
+/permissions.txt
+*.apk
+*.aab
+# Signing keys and secrets must never be in this repository
+*.jks
+*.keystore
+keystore.properties
+google-services.json

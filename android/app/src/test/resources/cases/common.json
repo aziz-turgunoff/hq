@@ -1,0 +1,77 @@
+{
+  "_note": "ALL TEXTS BELOW ARE INVENTED to exercise the filter. They are NOT Uzum's real format, which is not known yet.",
+  "mask": [
+    {
+      "in": "Purchase: 50 000.00 UZS, card *1234",
+      "out": "Purchase: ## ###.## UZS, card *####"
+    },
+    {
+      "in": "Покупка 50 000,00 UZS",
+      "out": "Покупка ## ###,## UZS"
+    },
+    {
+      "in": "no digits here",
+      "out": "no digits here"
+    },
+    {
+      "in": "",
+      "out": ""
+    },
+    {
+      "in": "Сумма ٣٤٥ و １２３",
+      "out": "Сумма ### و ###"
+    },
+    {
+      "in": "To DEMO PERSON 1 000 so'm",
+      "out": "To DEMO PERSON # ### so'm"
+    }
+  ],
+  "judge": [
+    {
+      "name": "bank switched OFF is never read (nothing enabled)",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Платёж 1 000 сум",
+      "verdict": "NOT_ALLOWED",
+      "enabled": []
+    },
+    {
+      "name": "bank switched OFF is never read, a code text too",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Your code is 123456",
+      "verdict": "NOT_ALLOWED",
+      "enabled": []
+    },
+    {
+      "name": "another supported bank is ON but this one is OFF",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Платёж 1 000 сум",
+      "verdict": "NOT_ALLOWED",
+      "enabled": [
+        "payme"
+      ]
+    },
+    {
+      "name": "a package that is in no bank file is never read even if ids are enabled",
+      "pkg": "com.example.unknownbank",
+      "text": "Платёж 1 000 сум",
+      "verdict": "NOT_ALLOWED",
+      "enabled": [
+        "uzum",
+        "payme",
+        "click",
+        "davr",
+        "agro",
+        "nothing"
+      ]
+    },
+    {
+      "name": "bank ON: the same text is kept",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Платёж 1 000 сум",
+      "verdict": "CATCH",
+      "enabled": [
+        "uzum"
+      ]
+    }
+  ]
+}

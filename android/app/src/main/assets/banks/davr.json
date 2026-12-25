@@ -1,0 +1,16 @@
+{
+  "id": "davr",
+  "displayName": "Davr Bank",
+  "kind": "bank",
+  "country": "UZ",
+  "packages": [
+    "uz.davrbank.mobile"
+  ],
+  "packageConfirmedOn": "2026-12-25",
+  "packageSource": "Google Play page https://play.google.com/store/apps/details?id=uz.davrbank.mobile (publisher shown there: Davrbank)",
+  "formatStatus": "unknown",
+  "extraSensitive": [],
+  "extraAdvert": [],
+  "formats": [],
+  "_note": "Format of this app's notifications has NOT been seen. Only the shared drop rules apply. Nothing here is read until the user switches this bank on."
+}

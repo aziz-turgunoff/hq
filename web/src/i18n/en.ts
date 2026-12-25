@@ -281,6 +281,8 @@ export const en = {
   'fin.balanceFailedLeft': 'The account was created but its balance was not saved, and removing it failed too. Open it in the list and type the balance, or tell me.',
   'fin.savedAccount': 'Account added',
   'fin.addAccount': 'Add card, cash or savings',
+  'fin.readBankApps': 'Read payments from bank apps',
+  'fin.readBankAppsHint': 'Set up in the HQ360 app on this phone',
   'fin.addAccountSave': 'Add',
   'fin.accountName': 'Name',
   'fin.accountKind': 'Kind',

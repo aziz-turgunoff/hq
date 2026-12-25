@@ -1,0 +1,74 @@
+# Builds the HQ360 Android app (android/). Runs ONLY for pushes to the branch feat/android that touch android/ or this file,
+# and for a manual start (workflow_dispatch). It never touches the website: pages.yml is a separate workflow that
+# deploys on pushes to main only.
+# Read-only token, no secrets, no signing key: the APK it makes is a DEBUG build (debug-signed by Gradle's own throwaway key).
+# A store release needs a real upload key that lives outside this repository.
+name: android
+
+on:
+  push:
+    branches: [feat/android]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # A manual start from any other branch (main included) does nothing: this workflow must not run from a branch that has not been reviewed for it.
+    if: github.ref == 'refs/heads/feat/android'
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      # Actions are pinned to full commit hashes (versions read from the official release pages on 25 Dec 2026).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '9.9.4'
+
+      - name: Plain-file checks (rules, cases, strings, manifest)
+        run: node --test check/filter-rules.test.mjs check/resources.test.mjs
+
+      - name: Unit tests (the same case files, run through the real Kotlin code)
+        run: gradle --no-daemon :app:testDebugUnitTest
+
+      - name: Build the debug APK
+        run: gradle --no-daemon :app:assembleDebug
+
+      # The first build must send nothing: the APK must hold NO permission except the one signature permission AndroidX adds for
+      # itself. INTERNET, SMS, accessibility, QUERY_ALL_PACKAGES and anything else fail the build. This reads the MERGED manifest
+      # inside the APK, so a permission that a library adds is caught too.
+      - name: Permission gate (merged manifest)
+        run: |
+          set -eu
+          AAPT2="$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
+          APK="$(ls app/build/outputs/apk/debug/*.apk | head -1)"
+          echo "aapt2: $AAPT2"; echo "apk: $APK"
+          "$AAPT2" dump permissions "$APK" | tee permissions.txt
+          APPID="$("$AAPT2" dump packagename "$APK")"
+          BAD="$(grep -E '^uses-permission' permissions.txt | grep -v "name='${APPID}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'" || true)"
+          if [ -n "$BAD" ]; then echo "::error::Unexpected permissions in the merged manifest:"; echo "$BAD"; exit 1; fi
+          echo "Permission gate passed: only the AndroidX signature permission is present."
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hq360-test-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

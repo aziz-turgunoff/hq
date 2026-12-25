@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- English (default). Keys are the same in all three files (a Node check enforces it). -->
+<resources>
+    <string name="app_name">HQ360</string>
+    <string name="reader_title">Read payments from bank apps</string>
+    <string name="consent_title">Before you start: what HQ360 reads</string>
+    <string name="consent_body">HQ360 can read the notifications of your bank apps on this phone, so that card payments can show up in your money without typing.\n\nWHAT IT READS\nOnly the notifications of the bank apps that you switch on in this app. A notification can contain amounts, the last digits of a card, shop names, balances and names of people in transfers. Notifications of all other apps are never opened.\n\nWHAT IT DROPS\nMessages with codes, passwords or sign-in alerts, and adverts, are dropped at once. Only the time and the name of the rule that dropped them are kept, never the text.\n\nWHAT IT STORES\nThe payment notices it caught, on this phone only, in the app\'s private storage, outside any backup. In this version the app has no internet permission, so the bank-reading part cannot send anything anywhere (the HQ website itself opens in Chrome, as before). Data leaves the phone only if you choose an example and share it yourself (you see it first). A later version may offer to send payments to your own HQ; it would ask you again first.\n\nYOUR CONTROL\nSwitch each bank on or off in this app. Stop the reading at any time in Android\'s notification access settings. The button \"Delete everything\" on the main screen erases all that this app has stored.\n\nTap \"I agree\" to continue. Android will then ask you to switch on notification access yourself.</string>
+    <string name="consent_agree">I agree</string>
+    <string name="consent_decline">No thanks</string>
+    <string name="consent_declined">Nothing is read. Open the app again if you change your mind.</string>
+    <string name="status_access_on">Notification access: ON</string>
+    <string name="status_access_off">Notification access: OFF (use the first button)</string>
+    <string name="status_banks_on">Banks switched on: %1$d</string>
+    <string name="status_times">Connected: %1$s. Last notice of a switched-on bank: %2$s.</string>
+    <string name="status_never">never</string>
+    <string name="status_no_internet">This version sends nothing: the app has no internet permission.</string>
+    <string name="banks_title">Supported banks (all off until you switch them on)</string>
+    <string name="banks_none">No supported bank app was found on this phone. Supported: %1$s.</string>
+    <string name="bank_kind_wallet">%1$s (payment app)</string>
+    <string name="bank_installed">Installed. Message format not understood yet in this test version.</string>
+    <string name="bank_not_installed">Not installed on this phone.</string>
+    <string name="btn_access">1. Notification access (switch it on yourself)</string>
+    <string name="btn_restricted">If it is greyed out: App info, then Allow restricted settings</string>
+    <string name="btn_battery">Battery: let this app run in the background</string>
+    <string name="setup_title">Keep it working on your phone</string>
+    <string name="setup_restricted">If the notification access switch is greyed out (Android 13 and newer, app not installed from Google Play): open App info, tap the menu at the top right, choose \"Allow restricted settings\", then come back and try again.</string>
+    <string name="setup_maker_header">Steps for your phone (%1$s):</string>
+    <string name="maker_label_plain">Android</string>
+    <string name="setup_general">Other phones: in Settings look for Battery, Autostart, Background activity or Protected apps and allow HQ360 there. If notices stop arriving after a while, the phone\'s battery saver has stopped the app: repeat these steps.</string>
+    <string name="steps_samsung">1. Settings &gt; Battery (or Battery and device care) &gt; Background usage limits.\n2. Turn OFF \"Put unused apps to sleep\".\n3. Open \"Never sleeping apps\" and add HQ360.\n4. Settings &gt; Apps &gt; HQ360 &gt; Battery &gt; choose Unrestricted.\n(Menu names differ between One UI versions.)</string>
+    <string name="steps_xiaomi">1. Settings &gt; Apps &gt; Manage apps &gt; HQ360 &gt; turn ON Autostart.\n2. On the same screen open Battery saver and choose No restrictions.\n3. Open the recent-apps screen and lock HQ360 (long-press its card, tap the lock icon).\n(Menu names differ between MIUI and HyperOS versions.)</string>
+    <string name="steps_huawei">1. Settings &gt; Battery &gt; App launch &gt; HQ360: switch to Manage manually.\n2. Turn ON Auto-launch, Secondary launch and Run in background.\n3. Settings &gt; Apps &gt; HQ360 &gt; Battery: allow background activity if it is offered.\n(Menu names differ between EMUI and Magic UI versions.)</string>
+    <string name="steps_oppo">1. Settings &gt; Battery &gt; find HQ360 &gt; allow background activity / no restrictions.\n2. Settings &gt; Apps &gt; App management &gt; HQ360 &gt; allow Auto-launch (on Vivo: Settings &gt; Battery &gt; Background power consumption &gt; allow).\n3. Open the recent-apps screen and lock HQ360.\n(Menu names differ between ColorOS, Realme UI, Funtouch and OriginOS versions.)</string>
+    <string name="steps_tecno">1. Settings &gt; Battery (or the Phone Master app) &gt; App launch management / Autostart &gt; allow HQ360.\n2. Settings &gt; Apps &gt; HQ360 &gt; Battery &gt; choose No restrictions.\n3. Open the recent-apps screen and lock HQ360.\n(Menu names differ between HiOS, XOS and itel OS versions.)</string>
+    <string name="steps_plain">1. Settings &gt; Apps &gt; HQ360 &gt; Battery &gt; choose Unrestricted (or Not optimized).\n2. Do not use task-killer or \"cleaner\" apps on HQ360.</string>
+    <string name="caught_title">Caught (tick the ones to share)</string>
+    <string name="caught_empty">Nothing caught yet.</string>
+    <string name="btn_share">Preview and share ticked (digits masked)</string>
+    <string name="dropped_title">Dropped: time and rule only, the text is never kept</string>
+    <string name="dropped_empty">Nothing dropped yet.</string>
+    <string name="dropped_row">%1$s, %2$s, rule: %3$s</string>
+    <string name="share_title">Share these examples?</string>
+    <string name="share_note">Only DIGITS are hidden (#). Shop names, names of people in transfers and all other words are NOT hidden. Read it first; tap Cancel if anything private is visible.</string>
+    <string name="share_ok">Share</string>
+    <string name="cancel">Cancel</string>
+    <string name="share_chooser">Share masked examples</string>
+    <string name="btn_delete_all">Delete everything</string>
+    <string name="delete_message">This erases everything this app stored on the phone: caught notices, the dropped list, which banks are on, and your agreement. Reading stops. It cannot be undone.</string>
+    <string name="delete_confirm">Delete</string>
+    <string name="delete_done">Everything was deleted. To stop Android from keeping this app on the notification access list, switch it off in Android settings or uninstall the app.</string>
+    <string name="btn_ok">OK</string>
+    <string name="not_available">This screen cannot be opened from the app on this phone. Open it by hand: %1$s</string>
+    <string name="path_access">Settings &gt; Notifications &gt; Device and app notifications (the name differs between phones)</string>
+    <string name="path_app_info">Settings &gt; Apps &gt; HQ360</string>
+    <string name="path_battery">Settings &gt; Battery (or Apps &gt; HQ360 &gt; Battery)</string>
+</resources>

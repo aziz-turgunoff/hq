@@ -1,0 +1,79 @@
+{
+  "_note": "GUESSES. No real Uzum notification text has been seen yet. Every pattern below is invented and will be tuned from the examples he chooses to share. A word alone never drops a text (a payment can say 'confirmed', 'QR code', 'cashback'): a code counts only next to a real code number (4-8 digits, not an amount, not a card tail, not a date), or with a phrase that only a code message has. A text with a real code stays dropped even if it also has an amount (3-D Secure). An advert word drops a text only when it has no amount with a currency. When unsure the rule drops, and the screen says which rule dropped it. These rules are shared by every bank; a bank file may add its own. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-8 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-8 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins. Code rules (25 Dec): a phrase that means 'a code for you' drops on its own, with no number needed; a bare code word counts with 4-10 digits that may be split by spaces or hyphens; 'QR-code' alone is not a code word; words like terminal / check / metro are not codes. When a payment and a code rule conflict, dropping the code wins.",
+  "amount": {
+    "id": "amount-with-currency",
+    "pattern": "(?:[0-9][0-9 \\u00a0.,]*\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€)|(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€)\\s?[0-9])",
+    "flags": "i"
+  },
+  "sensitive": [
+    {
+      "id": "strong-phrase",
+      "pattern": "(никому не сообщ|не сообщайте|не называйте|не говорите|одноразов|ҳеч кимга|hech kimga|hech kimlarga|bir martalik|one-time|one time|do not share|don't share|never share)",
+      "flags": "i"
+    },
+    {
+      "id": "code-phrase-ru",
+      "pattern": "(?<![a-zа-яёқғҳў])(?:ваш[a-zа-яёқғҳў]*\\s+код|(?:смс|sms)[\\s-]*код|(?:проверочн|секретн|одноразов)[a-zа-яёқғҳў]*\\s+код|(?<!qr[-\\s]?)код\\s+(?:из\\s+(?:смс|sms)|подтвержд[a-zа-яёқғҳў]*|доступа|авторизаци[a-zа-яёқғҳў]*|безопасности|активации|регистрации|входа|верификации|сброса|смены|для\\s+(?:подтвержд|вход|оплат|плат[её]ж|операци|перевод|авториз|регистрац|сброс|смен|верификац)[a-zа-яёқғҳў]*))",
+      "flags": "i"
+    },
+    {
+      "id": "code-phrase-uz-latin",
+      "pattern": "(?<![a-zа-яёқғҳў])(?:kodni\\s+(?:kiriting|ayting|bering|ko['ʻʼ’‘`]rsating)[a-zа-яёқғҳў]*|(?:tasdiq|tasdiqlash|kirish|xavfsizlik|faollashtirish)\\s+kod[a-zа-яёқғҳў]*|tasdiq[a-zа-яёқғҳў]*\\s+uchun\\s+kod[a-zа-яёқғҳў]*|kod[a-zа-яёқғҳў]*\\s+(?:tasdiqlash|kirish)|kodingiz|sizning\\s+kod[a-zа-яёқғҳў]*|sms[\\s-]*kod)",
+      "flags": "i"
+    },
+    {
+      "id": "code-phrase-uz-cyrillic",
+      "pattern": "(?<![a-zа-яёқғҳў])(?:кодни\\s+(?:киритинг|айтинг|беринг)[a-zа-яёқғҳў]*|(?:тасдиқ[a-zа-яёқғҳў]*|кириш|хавфсизлик|фаоллаштириш)\\s+код[a-zа-яёқғҳў]*|тасдиқ[a-zа-яёқғҳў]*\\s+учун\\s+код[a-zа-яёқғҳў]*|код[a-zа-яёқғҳў]*\\s+(?:тасдиқлаш|кириш)|кодингиз|сизнинг\\s+код[a-zа-яёқғҳў]*|смс[\\s-]*код)",
+      "flags": "i"
+    },
+    {
+      "id": "code-phrase-en",
+      "pattern": "(?<![a-zа-яёқғҳў])(?:your\\s+(?:(?:verification|security|login|one-time|confirmation|authentication|sign-in|access)\\s+)?code|(?:verification|security|confirmation|authentication|login|access)\\s+code|enter\\s+(?:the\\s+|this\\s+)?code)",
+      "flags": "i"
+    },
+    {
+      "id": "secret-word",
+      "pattern": "(парол|\\bparol|\\bpassword|\\bpasscode|пин-код|\\bpin\\b|\\botp\\b|\\bcvv2?\\b|\\bcvc\\b|3-?d ?secure|\\b3ds\\b)",
+      "flags": "i"
+    },
+    {
+      "id": "code-near-number",
+      "pattern": "(?<![a-zа-яёқғҳў])(?<!qr[-\\s]?)(?:код|кода|коди|кодни|кодом|kod|kodi|kodni|kodingiz|code)(?![a-zа-яёқғҳў])(?!\\s*(?:терминал|мерчант|магазин|чек|товар|услуг|заказ))\\D{0,25}(?<![0-9.,*•·])(?<![0-9][ \\u00a0-])(?<!(?:карта|карты|karta|card)\\s)[0-9](?:[ \\u00a0-]?[0-9]){3,9}(?![ \\u00a0-]?[0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))|(?<![0-9.,*•·])(?<![0-9][ \\u00a0-])(?<!(?:карта|карты|karta|card)\\s)[0-9](?:[ \\u00a0-]?[0-9]){3,9}(?![ \\u00a0-]?[0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))\\D{0,25}(?<![a-zа-яёқғҳў])(?<!qr[-\\s]?)(?:код|кода|коди|кодни|кодом|kod|kodi|kodni|kodingiz|code)(?![a-zа-яёқғҳў])",
+      "flags": "i"
+    },
+    {
+      "id": "confirm-near-number",
+      "pattern": "\\buse\\s+(?<![0-9.,*•·])(?<!(?:карта|карты|karta|card)\\s)(?:[0-9]{5,8}|(?!19|20)[0-9]{4})(?![0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))\\s+to\\s+(?:confirm|verify|log|sign|authori|complete)|(?:подтвержд|\\btasdiq|тасдиқ|введите|введи|\\benter\\b|\\bkiriting|киритинг)\\D{0,25}(?<![0-9.,*•·])(?<!(?:карта|карты|karta|card)\\s)(?:[0-9]{5,8}|(?!19|20)[0-9]{4})(?![0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))|(?<![0-9.,*•·])(?<!(?:карта|карты|karta|card)\\s)(?:[0-9]{5,8}|(?!19|20)[0-9]{4})(?![0-9])(?![.,][0-9])(?!\\s?(?:сум|сўм|so['’‘ʻ`]?m|som|sum|uzs|usd|\\$|€))\\D{0,25}(?:подтвержд|\\btasdiq|тасдиқ)",
+      "flags": "i"
+    },
+    {
+      "id": "grouped-digit-code",
+      "pattern": "(?<!(?:чек|chek|check|receipt|заказ|№|#)[\\s:]{0,2})\\b[0-9]{3}-[0-9]{3}\\b",
+      "flags": "i"
+    }
+  ],
+  "sensitiveSoft": [
+    {
+      "id": "login-word",
+      "pattern": "(\\blogin\\b|\\blog in\\b|\\bsign in\\b|вход в|логин|\\bkirish\\b|кириш)",
+      "flags": "i"
+    }
+  ],
+  "advert": [
+    {
+      "id": "advert-word-cyrillic",
+      "pattern": "(скидк|акци[яиюе]|аксия|кэшбэк|кешбэк|кэшбек|промокод|бонус|розыгрыш|выигра|чегирма|ютуқ|совға)",
+      "flags": "i"
+    },
+    {
+      "id": "advert-word-latin",
+      "pattern": "\\b(chegirma|aksiya|promokod|bonus|cashback|keshbek|sovg'?a|yutuq|discount|promo)\\b",
+      "flags": "i"
+    },
+    {
+      "id": "percent-off",
+      "pattern": "[0-9]+ ?% ?(off|скидк|chegirma|чегирма)",
+      "flags": "i"
+    }
+  ]
+}

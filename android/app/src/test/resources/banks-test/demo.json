@@ -1,0 +1,27 @@
+{
+  "id": "demo",
+  "displayName": "Demo Bank (test only, invented)",
+  "kind": "bank",
+  "country": "ZZ",
+  "packages": [
+    "com.example.demobank",
+    "com.example.demobank.lite"
+  ],
+  "formatStatus": "unknown",
+  "extraSensitive": [
+    {
+      "id": "demo-only-word",
+      "pattern": "\\bsecretword\\b",
+      "flags": "i"
+    }
+  ],
+  "extraAdvert": [
+    {
+      "id": "demo-only-ad",
+      "pattern": "\\bflashsale\\b",
+      "flags": "i"
+    }
+  ],
+  "formats": [],
+  "_note": "INVENTED bank used only by unit tests of the multi-bank logic."
+}

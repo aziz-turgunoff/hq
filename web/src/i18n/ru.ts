@@ -283,6 +283,8 @@ export const ru: Record<keyof typeof en, string> = {
   'fin.balanceFailedLeft': 'Счёт создан, но остаток не сохранился, и убрать счёт тоже не вышло. Откройте его в списке и введите остаток или скажите мне.',
   'fin.savedAccount': 'Счёт добавлен',
   'fin.addAccount': 'Добавить карту, наличные или накопления',
+  'fin.readBankApps': 'Читать платежи из банковских приложений',
+  'fin.readBankAppsHint': 'Настройка в приложении HQ360 на этом телефоне',
   'fin.addAccountSave': 'Добавить',
   'fin.accountName': 'Название',
   'fin.accountKind': 'Вид',

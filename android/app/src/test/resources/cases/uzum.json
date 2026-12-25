@@ -1,0 +1,587 @@
+{
+  "_note": "ALL TEXTS BELOW ARE INVENTED to exercise the filter. They are NOT Uzum's real format, which is not known yet.",
+  "bank": "uzum",
+  "judge": [
+    {
+      "name": "other app, payment-like text, is not allowed",
+      "pkg": "com.example.shop",
+      "text": "Payment 50 000 UZS at DEMO SHOP",
+      "verdict": "NOT_ALLOWED"
+    },
+    {
+      "name": "other app, code text, is not allowed (and never read)",
+      "pkg": "com.example.chat",
+      "text": "Your code is 123456",
+      "verdict": "NOT_ALLOWED"
+    },
+    {
+      "name": "the shop app of the same company is not the bank",
+      "pkg": "uz.uzum.app",
+      "text": "Order shipped",
+      "verdict": "NOT_ALLOWED"
+    },
+    {
+      "name": "empty text",
+      "pkg": "uz.kapitalbank.android",
+      "text": "  ",
+      "verdict": "EMPTY",
+      "rule": "empty"
+    },
+    {
+      "name": "ru: payment confirmed",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Платёж подтверждён: 1 000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: payment confirmed, card tail",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Платёж подтверждён: 1 000 сум, карта *1234",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: payment confirmed with a date",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Платёж подтверждён 25.12.2025 15:30, 1 000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: payment confirmed, amount without spaces",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Платёж подтверждён: 1000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: payment confirmed, amount with tiyin",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Платёж подтверждён: 1000,00 UZS",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: QR-code payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Покупка QR-код 1 000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: payment with cashback line",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Оплата 1 000 сум, DEMO SHOP. Кэшбэк 10 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: purchase with balance",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Покупка 50 000,00 UZS, DEMO MARKET, карта *1234, доступно 1 000 000,00",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-latin: payment confirmed",
+      "pkg": "uz.kapitalbank.android",
+      "text": "To'lov tasdiqlandi: 1 000 so'm",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-latin: payment confirmed, curly apostrophe",
+      "pkg": "uz.kapitalbank.android",
+      "text": "To‘lov tasdiqlandi: 1 000 so‘m, karta *1234",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-latin: QR-kod payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Xarid QR-kod 1 000 so‘m",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-latin: payment with cashback line",
+      "pkg": "uz.kapitalbank.android",
+      "text": "To'lov 1 000 so'm, DEMO DO'KON. Keshbek 10 so'm",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-latin: purchase",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Xarid: 50 000.00 UZS, DEMO DO'KON, karta *1234",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-cyrillic: payment confirmed",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Тўлов тасдиқланди: 1 000 сўм",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-cyrillic: QR-code payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Харид QR-код 1 000 сўм",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-cyrillic: payment with cashback line",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Тўлов 1 000 сўм. Кэшбэк 10 сўм",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "en: purchase",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Purchase: 50 000.00 UZS, DEMO SHOP, card *1234, balance 1 000 000.00 UZS",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "en: incoming money",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Incoming transfer 200 000.00 UZS from DEMO PERSON",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "amounts grouped by spaces are not a code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Purchase 482 913.00 UZS, DEMO SHOP, balance 123 456 789.00 UZS",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "words that only contain a rule word are not matched",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Purchase 5 000.00 UZS, SHOPPING MALL KODAK, card *1234",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "en: one-time code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Your code: 482913. Do not share it.",
+      "verdict": "SENSITIVE",
+      "rule": "strong-phrase"
+    },
+    {
+      "name": "en: code and number only",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Verification code 482913",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-en"
+    },
+    {
+      "name": "ru: confirmation code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код подтверждения 482913",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-ru"
+    },
+    {
+      "name": "ru: never share",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Никому не сообщайте этот код: 482913",
+      "verdict": "SENSITIVE",
+      "rule": "strong-phrase"
+    },
+    {
+      "name": "ru: enter the code for a payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Для подтверждения платежа 1 000 сум введите 482913",
+      "verdict": "SENSITIVE",
+      "rule": "confirm-near-number"
+    },
+    {
+      "name": "ru: 3-D Secure, code AND amount stays dropped",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код 3-D Secure 482913. Оплата 1 000 сум, DEMO SHOP",
+      "verdict": "SENSITIVE",
+      "rule": "secret-word"
+    },
+    {
+      "name": "ru: code and amount, no special word",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Оплата 1 000 сум, DEMO SHOP. Код 482913",
+      "verdict": "SENSITIVE",
+      "rule": "code-near-number"
+    },
+    {
+      "name": "ru: one-time password",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Ваш одноразовый пароль",
+      "verdict": "SENSITIVE",
+      "rule": "strong-phrase"
+    },
+    {
+      "name": "ru: password changed",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Ваш пароль был изменён",
+      "verdict": "SENSITIVE",
+      "rule": "secret-word"
+    },
+    {
+      "name": "ru: new login",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Вход в приложение с нового устройства",
+      "verdict": "SENSITIVE",
+      "rule": "login-word"
+    },
+    {
+      "name": "uz-latin: confirmation code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Tasdiqlash kodi: 482913",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-uz-latin"
+    },
+    {
+      "name": "uz-latin: do not give to anyone",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Kodni hech kimga bermang: 482913",
+      "verdict": "SENSITIVE",
+      "rule": "strong-phrase"
+    },
+    {
+      "name": "uz-latin: code and amount stays dropped",
+      "pkg": "uz.kapitalbank.android",
+      "text": "To'lov 1 000 so'm, tasdiqlash kodi 4829",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-uz-latin"
+    },
+    {
+      "name": "uz-latin: 3-D Secure",
+      "pkg": "uz.kapitalbank.android",
+      "text": "3-D Secure kodi 482913, to'lov 1 000 so'm",
+      "verdict": "SENSITIVE",
+      "rule": "secret-word"
+    },
+    {
+      "name": "uz-latin: enter",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Tasdiqlash uchun 482913 kiriting",
+      "verdict": "SENSITIVE",
+      "rule": "confirm-near-number"
+    },
+    {
+      "name": "uz-cyrillic: confirmation code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Тасдиқлаш коди: 482913",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-uz-cyrillic"
+    },
+    {
+      "name": "uz-cyrillic: do not give to anyone",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Кодни ҳеч кимга берманг 482913",
+      "verdict": "SENSITIVE",
+      "rule": "strong-phrase"
+    },
+    {
+      "name": "uz-cyrillic: code and amount stays dropped",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Тўлов 1 000 сўм, код 4829",
+      "verdict": "SENSITIVE",
+      "rule": "code-near-number"
+    },
+    {
+      "name": "uz-cyrillic: enter",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Тасдиқлаш учун 482913 киритинг",
+      "verdict": "SENSITIVE",
+      "rule": "confirm-near-number"
+    },
+    {
+      "name": "grouped code without a word",
+      "pkg": "uz.kapitalbank.android",
+      "text": "482-913",
+      "verdict": "SENSITIVE",
+      "rule": "grouped-digit-code"
+    },
+    {
+      "name": "en: new login",
+      "pkg": "uz.kapitalbank.android",
+      "text": "New login to your account from a new device",
+      "verdict": "SENSITIVE",
+      "rule": "login-word"
+    },
+    {
+      "name": "code beats advert",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Promo code OTP 482913",
+      "verdict": "SENSITIVE",
+      "rule": "secret-word"
+    },
+    {
+      "name": "ru: advert",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Скидка 20% в DEMO SHOP только сегодня",
+      "verdict": "ADVERT",
+      "rule": "advert-word-cyrillic"
+    },
+    {
+      "name": "ru: cashback advert",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Кэшбэк 5% на все покупки",
+      "verdict": "ADVERT",
+      "rule": "advert-word-cyrillic"
+    },
+    {
+      "name": "uz-latin: advert",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Chegirma 20% DEMO DO'KON",
+      "verdict": "ADVERT",
+      "rule": "advert-word-latin"
+    },
+    {
+      "name": "uz-cyrillic: advert",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Чегирма 20% DEMO DO'KON",
+      "verdict": "ADVERT",
+      "rule": "advert-word-cyrillic"
+    },
+    {
+      "name": "en: advert",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Get 10% off with promo at DEMO SHOP",
+      "verdict": "ADVERT",
+      "rule": "advert-word-latin"
+    },
+    {
+      "name": "ru: your code, digits grouped by a space",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Ваш код 123 456",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-ru"
+    },
+    {
+      "name": "ru: bare code word, digits split by a space",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код 12 34",
+      "verdict": "SENSITIVE",
+      "rule": "code-near-number"
+    },
+    {
+      "name": "ru: code for confirming an operation, an amount sits between the word and the code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код для подтверждения операции на сумму 1 000 сум: 482193",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-ru"
+    },
+    {
+      "name": "ru: confirmation code with a card tail and an amount before the code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код подтверждения операции по карте *1234 на сумму 1 000 сум - 4821",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-ru"
+    },
+    {
+      "name": "uz-latin: enter the code, digits split by hyphens",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Kodni kiriting: 48-21-93",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-uz-latin"
+    },
+    {
+      "name": "ru: bare code word, single digits split by spaces",
+      "pkg": "uz.kapitalbank.android",
+      "text": "код 1 2 3 4 5 6",
+      "verdict": "SENSITIVE",
+      "rule": "code-near-number"
+    },
+    {
+      "name": "ru: sms code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "СМС-код: 4821",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-ru"
+    },
+    {
+      "name": "ru: code from sms",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Введите код из СМС",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-ru"
+    },
+    {
+      "name": "ru: code for login",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код для входа 482193",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-ru"
+    },
+    {
+      "name": "ru: code for payment, amount first",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Оплата 1 000 сум. Код для оплаты: 4821",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-ru"
+    },
+    {
+      "name": "ru: bare code after the number",
+      "pkg": "uz.kapitalbank.android",
+      "text": "482193 - код",
+      "verdict": "SENSITIVE",
+      "rule": "code-near-number"
+    },
+    {
+      "name": "ru: terminal code but also a real code phrase",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код терминала 12345678. Ваш код 482193",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-ru"
+    },
+    {
+      "name": "uz-latin: your code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Sizning kodingiz 482193",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-uz-latin"
+    },
+    {
+      "name": "uz-latin: code to confirm payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "To'lovni tasdiqlash uchun kod: 4821",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-uz-latin"
+    },
+    {
+      "name": "uz-latin: bare kod with split digits",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Kod 48 21 93",
+      "verdict": "SENSITIVE",
+      "rule": "code-near-number"
+    },
+    {
+      "name": "uz-cyrillic: enter the code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Кодни киритинг: 48-21-93",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-uz-cyrillic"
+    },
+    {
+      "name": "uz-cyrillic: your code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Сизнинг кодингиз 482193",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-uz-cyrillic"
+    },
+    {
+      "name": "uz-cyrillic: confirmation code with an amount",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Тўлов 1 000 сўм. Тасдиқлаш коди 4821",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-uz-cyrillic"
+    },
+    {
+      "name": "uz-cyrillic: bare code with split digits",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код 48 21",
+      "verdict": "SENSITIVE",
+      "rule": "code-near-number"
+    },
+    {
+      "name": "en: your verification code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Your verification code 482193",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-en"
+    },
+    {
+      "name": "en: enter the code",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Enter the code 4821 to confirm",
+      "verdict": "SENSITIVE",
+      "rule": "code-phrase-en"
+    },
+    {
+      "name": "ru: login alert without an amount",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Вход в приложение с нового устройства",
+      "verdict": "SENSITIVE",
+      "rule": "login-word"
+    },
+    {
+      "name": "ru: terminal code in a payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код терминала 12345678. Списание 1 000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: receipt number in a payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Чек 104-223, 1 000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: metro entry is not a login",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Вход в метро 1 700 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: a shop called Login Cafe",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Оплата Login Cafe 1 000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: QR-code payment with its purpose",
+      "pkg": "uz.kapitalbank.android",
+      "text": "QR-код для оплаты 1 000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: QR-code and a bare number",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Покупка по QR-код 50000",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-latin: QR-kod payment, amount only",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Xarid QR-kod 1 000 so'm",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-cyrillic: QR-code payment, amount only",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Харид QR-код 1 000 сўм",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-latin: receipt number in a payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Chek 104-223, 1 000 so'm",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: merchant code in a payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код мерчанта 1234567. Оплата 1 000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "ru: code written with the word 'кодом' (instrumental)",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Подтвердите платёж кодом 4821",
+      "verdict": "SENSITIVE",
+      "rule": "code-near-number"
+    },
+    {
+      "name": "ru: nine-digit code after the word",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Код 123456789",
+      "verdict": "SENSITIVE",
+      "rule": "code-near-number"
+    },
+    {
+      "name": "en: use the number to confirm",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Use 4821 to confirm",
+      "verdict": "SENSITIVE",
+      "rule": "confirm-near-number"
+    },
+    {
+      "name": "ru: a shop called KOD in a payment",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Оплата ТЦ КОД 1 000 сум",
+      "verdict": "CATCH"
+    },
+    {
+      "name": "uz-latin: a shop whose name starts with Kod",
+      "pkg": "uz.kapitalbank.android",
+      "text": "Kodak Express 5 000 so'm xarid",
+      "verdict": "CATCH"
+    }
+  ]
+}
