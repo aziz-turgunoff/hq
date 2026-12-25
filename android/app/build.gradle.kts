@@ -20,6 +20,7 @@ android {
         // Digital Asset Links statement for the app-to-site direction.
         resValue("string", "asset_statements", "[{\\\"relation\\\": [\\\"delegate_permission/common.handle_all_urls\\\"], \\\"target\\\": {\\\"namespace\\\": \\\"web\\\", \\\"site\\\": \\\"$webOrigin\\\"}}]")
     }
+    buildFeatures { resValues = true } // AGP 9 turns generated resource values off by default; asset_statements is one
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 
